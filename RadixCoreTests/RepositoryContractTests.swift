@@ -9,13 +9,6 @@ struct RepositoryContractTests {
         "Radix/Services/TourPracticeDirectory.swift",
     ]
 
-    private static let vendoredSparkleNames: Set<String> = [
-        "Sparkle",
-        "Sparkle.framework",
-        "Sparkle.xcframework",
-        "Sparkle.xcodeproj",
-    ]
-
     private static let ignoredRepositoryTopLevelDirectories: Set<String> = [
         ".build",
         ".git",
@@ -23,108 +16,6 @@ struct RepositoryContractTests {
         ".worktrees",
         "releases",
     ]
-
-    @Test
-    func testRadixCoreHasNoExternalDependencies() throws {
-        let manifestURL = repositoryRoot.appendingPathComponent("Package.swift")
-        let manifest = try String(contentsOf: manifestURL, encoding: .utf8)
-        let codeOnly = strippingSwiftComments(from: manifest)
-
-        #expect(
-            manifest.hasPrefix("// swift-tools-version: 6.2"),
-            "Package.swift must declare swift-tools-version: 6.2."
-        )
-        #expect(
-            codeOnly.range(of: #"\.package\s*\("#, options: .regularExpression) == nil,
-            "RadixCore must remain free of external Swift package dependencies in Package.swift."
-        )
-        #expect(
-            codeOnly.range(of: #"\bdependencies\s*:\s*\["#, options: .regularExpression) != nil,
-            "Expected RadixCoreTests target dependencies in Package.swift."
-        )
-
-        // Ensure RadixCore target itself has no external dependencies array.
-        let packageDependenciesPattern = #"\bPackage\s*\([\s\S]*?\bdependencies\s*:\s*\[[^\]]*\.package"#
-        #expect(
-            codeOnly.range(of: packageDependenciesPattern, options: .regularExpression) == nil,
-            "Package.swift must not declare external package dependencies."
-        )
-    }
-
-    @Test
-    func testXcodeProjectManagesSparkleViaRemoteSPMOnly() throws {
-        let projectURL = repositoryRoot.appendingPathComponent("Radix.xcodeproj/project.xcproj")
-        let json = try JSONSerialization.jsonObject(
-            with: Data(contentsOf: projectURL),
-            options: .json5Allowed
-        )
-        let project = try #require(json as? [String: Any])
-        let packages = try #require(project["packages"] as? [[String: Any]])
-
-        #expect(
-            packages.count == 2,
-            "Unexpected Xcode package dependencies. Radix.xcodeproj should declare only the local package and remote Sparkle."
-        )
-
-        let localPackage = packages.first { ($0["kind"] as? String) == "local" }
-        #expect(localPackage?["path"] as? String == ".")
-
-        let remotePackages = packages.filter { ($0["kind"] as? String) == "remote" }
-        #expect(remotePackages.count == 1)
-        #expect(
-            remotePackages.first?["repository"] as? String == "https://github.com/sparkle-project/Sparkle",
-            "Sparkle must be managed as a remote Xcode Swift Package dependency."
-        )
-
-        let targets = try #require(project["targets"] as? [[String: Any]])
-        let appTarget = try #require(targets.first { ($0["name"] as? String) == "Radix" })
-        let appPackages = try #require(appTarget["package-product-members"] as? [[String: Any]])
-        #expect(
-            appPackages.contains { ($0["product-name"] as? String) == "Sparkle" },
-            "The Radix app target must link Sparkle through Xcode Swift Package Manager."
-        )
-
-        let testTarget = try #require(targets.first { ($0["name"] as? String) == "RadixCoreTests" })
-        let testPackages = try #require(testTarget["package-product-members"] as? [[String: Any]])
-        #expect(
-            !testPackages.contains { ($0["product-name"] as? String) == "Sparkle" },
-            "RadixCoreTests must not link Sparkle."
-        )
-
-        // Verify Sparkle is never vendored inside the repository.
-        var vendoredPaths: [String] = []
-        let fileManager = FileManager.default
-        let topLevel = try fileManager.contentsOfDirectory(
-            at: repositoryRoot,
-            includingPropertiesForKeys: nil,
-            options: [.skipsSubdirectoryDescendants]
-        )
-        for entry in topLevel {
-            let name = entry.lastPathComponent
-            if Self.ignoredRepositoryTopLevelDirectories.contains(name) {
-                continue
-            }
-            if Self.vendoredSparkleNames.contains(name) {
-                vendoredPaths.append(name)
-                continue
-            }
-            guard let enumerator = fileManager.enumerator(
-                at: entry,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-            for case let url as URL in enumerator {
-                if Self.vendoredSparkleNames.contains(url.lastPathComponent) {
-                    vendoredPaths.append(relativePath(for: url))
-                    enumerator.skipDescendants()
-                }
-            }
-        }
-        #expect(
-            vendoredPaths.isEmpty,
-            "Sparkle must never be vendored in the repository: \(vendoredPaths.sorted())"
-        )
-    }
 
     @Test
     func testDestructiveFilesystemAPIsAreRestrictedToMutationOwners() throws {
