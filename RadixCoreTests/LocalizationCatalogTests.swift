@@ -29,13 +29,15 @@ struct LocalizationCatalogTests {
             fragmentKeys.isEmpty,
             "Localize complete phrases instead of whitespace-dependent fragments: \(fragmentKeys.sorted())")
 
-        let supportedLocaleSet = Set(supportedLocales)
         for (key, value) in strings {
             let entry = try #require(value as? [String: Any], "Invalid catalog entry for \(key)")
             #expect(entry["extractionState"] as? String != "stale", "Stale localization key \(key)")
             let localizations = try #require(
                 entry["localizations"] as? [String: Any], "Missing localizations for \(key)")
-            #expect(supportedLocaleSet.isSubset(of: Set(localizations.keys)), "Missing supported locale for \(key)")
+            let missingLocales = supportedLocales.filter { localizations[$0] == nil }
+            #expect(
+                missingLocales.isEmpty,
+                "Missing supported locales \(missingLocales) for \(key) (required: en, \(supportedLocales.joined(separator: ", ")))")
 
             for locale in supportedLocales {
                 let localization = try #require(localizations[locale] as? [String: Any])
@@ -104,7 +106,7 @@ struct LocalizationCatalogTests {
             missing.isEmpty,
             Comment(
                 rawValue: missing.map {
-                    "\($0.file):\($0.line): missing key in \($0.table) for \(String(reflecting: $0.value))"
+                    "\($0.file):\($0.line): missing key in Radix/\($0.table).xcstrings for \(String(reflecting: $0.value)) (required locales: en, \(supportedLocales.joined(separator: ", ")))"
                 }
                 .joined(separator: "\n")))
     }
