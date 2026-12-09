@@ -1714,28 +1714,6 @@ nonisolated struct FileTreeStore: Sendable {
         )
     }
 
-    nonisolated func removingSubtree(
-        id targetID: String,
-        cancellationCheck: () throws -> Void
-    ) throws -> FileTreeStore? {
-        try cancellationCheck()
-        guard let targetIndex = nodeIndex(id: targetID),
-              parentIndex(of: targetIndex) != nil else {
-            return nil
-        }
-        if logicalScope != nil {
-            return try compactedSubtree(
-                rootedAt: activeRootIndex,
-                excludingSubtreesAt: [targetIndex],
-                cancellationCheck: cancellationCheck
-            )
-        }
-        return try compactedStore(
-            removingSubtreesAt: [targetIndex],
-            cancellationCheck: cancellationCheck
-        )
-    }
-
     private nonisolated func compactedStore(
         removingSubtreesAt removalRootIndices: [FileTreeNodeIndex],
         cancellationCheck: () throws -> Void
