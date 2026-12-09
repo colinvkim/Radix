@@ -57,7 +57,7 @@ struct ScanningWorkspaceState: View {
                         .controlSize(.small)
                         .frame(width: 260)
                 } else {
-                    ProgressView(value: scanProgressFraction, total: 1)
+                    ProgressView(value: progress.metrics.progressFraction, total: 1)
                         .frame(width: 260)
 
                     Text(progressPercentageText)
@@ -105,7 +105,7 @@ struct ScanningWorkspaceState: View {
             if !isPreparingIncremental {
                 ScanCurrentPathText(
                     path: progress.metrics.currentPath,
-                    isFinalizing: isFinalizingScan
+                    isFinalizing: progress.metrics.isFinalizing
                 )
 
                 Text(itemCountText)
@@ -134,20 +134,12 @@ struct ScanningWorkspaceState: View {
         }
     }
 
-    private var isFinalizingScan: Bool {
-        progress.metrics.isFinalizing
-    }
-
-    private var scanProgressFraction: Double {
-        progress.metrics.progressFraction
-    }
-
     private var progressPercentageText: String {
         let fraction = Double(progress.metrics.progressPercentage) / 100
         let percentage = fraction.formatted(
             .percent.precision(.fractionLength(0))
         )
-        guard isFinalizingScan else { return percentage }
+        guard progress.metrics.isFinalizing else { return percentage }
         return String(
             localized: "Finishing \(percentage)",
             comment: "Progress percentage shown while a scan is finalizing."

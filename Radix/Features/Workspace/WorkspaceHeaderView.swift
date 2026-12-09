@@ -24,7 +24,7 @@ struct WorkspaceHeaderView: View {
                         }
                     }
 
-                    Text(statusSubtitle)
+                    Text(snapshot.target.url.path)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -68,10 +68,6 @@ struct WorkspaceHeaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-    }
-
-    private var statusSubtitle: String {
-        snapshot.target.url.path
     }
 
     private var metrics: some View {
