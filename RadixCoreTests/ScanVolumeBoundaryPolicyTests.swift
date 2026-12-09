@@ -117,7 +117,7 @@ struct ScanVolumeBoundaryPolicyTests {
 
         let outcome = try ScanDirectoryDescriptorPool().openRoot(
             at: dataEntry.url,
-            expectedIdentity: dataEntry.metadata?.fileIdentity
+            expectedIdentity: try #require(dataEntry.metadata?.fileIdentity)
         )
         guard case .lease(let lease) = outcome else {
             Issue.record("The Data volume mount point should open without a fallback.")
@@ -316,9 +316,14 @@ private struct RAMDiskVolume {
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
+        guard exited.wait(timeout: .now() + 60) == .success else {
+            process.terminate()
+            throw TestFixtureError("\(executablePath) \(arguments.joined(separator: " ")) did not exit within 60 s")
+        }
         let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw TestFixtureError(
                 "\(executablePath) \(arguments.joined(separator: " ")) exited with \(process.terminationStatus)")
