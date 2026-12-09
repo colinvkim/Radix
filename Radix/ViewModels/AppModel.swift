@@ -287,7 +287,7 @@ final class AppModel: ObservableObject {
     private static let viewUpdateDeferralDelay: Duration = .milliseconds(1)
     private static let scanPreferencePersistenceDebounce: RunLoop.SchedulerTimeType.Stride = .milliseconds(50)
     private var cancellables = Set<AnyCancellable>()
-    private enum DeferredWorkKind {
+    private enum DeferredWorkKind: CaseIterable {
         case scanStart
         case sidebarSelection
         case navigationAction
@@ -296,13 +296,8 @@ final class AppModel: ObservableObject {
     }
 
     private struct DeferredWorkBox {
-        var id: UUID?
+        let id: UUID
         var task: Task<Void, Never>?
-
-        mutating func cancel() {
-            task?.cancel()
-            self = DeferredWorkBox()
-        }
     }
 
     private var deferredWorkBoxes: [DeferredWorkKind: DeferredWorkBox] = [:]
@@ -451,11 +446,7 @@ final class AppModel: ObservableObject {
         workspaceTour.stop()
         finishWorkspaceTour()
         flushPendingScanPreferences()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredVisualizationModeUpdate()
-        cancelDeferredNavigationContextUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelPostTrashSnapshotRemoval()
         trashFlow.cancelConfirmedTrashMoves()
         sidebarScanCacheController.resetTransientState()
@@ -486,11 +477,7 @@ final class AppModel: ObservableObject {
         isWorkspaceActive = false
         updateAutomaticFolderRefresh()
         workspaceTour.stop()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredVisualizationModeUpdate()
-        cancelDeferredNavigationContextUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelPostTrashSnapshotRemoval()
         trashFlow.cancelConfirmedTrashMoves()
         sidebarScanCacheController.clearActiveScanTracking()
@@ -695,11 +682,7 @@ final class AppModel: ObservableObject {
     func startWorkspaceTour() {
         guard canStartWorkspaceTour else { return }
         preemptAutomaticFolderRefresh()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
-        cancelDeferredVisualizationModeUpdate()
+        cancelAllDeferredWork()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         quickLookController.closePreview()
         tourSession.begin(returningTo: .init(
@@ -723,11 +706,7 @@ final class AppModel: ObservableObject {
 
     private func finishWorkspaceTour() {
         guard let saved = tourSession.savedWorkspace else { return }
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
-        cancelDeferredVisualizationModeUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelConfirmedTrashMoves()
         trashFlow.cancelPostTrashSnapshotRemoval()
         pendingTrashSelection = nil
@@ -1692,9 +1671,7 @@ final class AppModel: ObservableObject {
 
     private func scheduleScanStart(_ target: ScanTarget, intent: ScanStartIntent) {
         cancelArchiveOperation()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
 
@@ -1707,32 +1684,17 @@ final class AppModel: ObservableObject {
 
     private func cancelDeferrals(_ kinds: DeferredWorkKind...) {
         for kind in kinds {
-            deferredWorkBoxes[kind]?.cancel()
-            deferredWorkBoxes[kind] = nil
+            deferredWorkBoxes.removeValue(forKey: kind)?.task?.cancel()
         }
         if kinds.contains(.navigationContext) {
             deferredNavigationContextSnapshotID = nil
         }
     }
 
-    private func cancelDeferredScanStart() {
-        cancelDeferrals(.scanStart)
-    }
-
-    private func cancelDeferredSidebarSelection() {
-        cancelDeferrals(.sidebarSelection)
-    }
-
-    private func cancelDeferredNavigationAction() {
-        cancelDeferrals(.navigationAction)
-    }
-
-    private func cancelDeferredVisualizationModeUpdate() {
-        cancelDeferrals(.visualizationMode)
-    }
-
-    private func cancelDeferredNavigationContextUpdate() {
-        cancelDeferrals(.navigationContext)
+    private func cancelAllDeferredWork() {
+        for kind in DeferredWorkKind.allCases {
+            cancelDeferrals(kind)
+        }
     }
 
     private func scheduleDeferredNavigationContextUpdate(for snapshotID: UUID) {
@@ -1773,7 +1735,7 @@ final class AppModel: ObservableObject {
     }
 
     func setScanVisualizationModeAfterViewUpdate(_ mode: ScanVisualizationMode) {
-        cancelDeferredVisualizationModeUpdate()
+        cancelDeferrals(.visualizationMode)
         guard scanVisualizationMode != mode else { return }
 
         scheduleDeferredViewUpdate(
@@ -1885,10 +1847,7 @@ final class AppModel: ObservableObject {
             return
         }
         folderRefreshController?.pauseCurrentRefresh()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationAction, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         trashFlow.clearOptimisticTrashVisibility()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
@@ -1901,12 +1860,12 @@ final class AppModel: ObservableObject {
     }
 
     func select(nodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.select(nodeID))
     }
 
     func select(nodeIDs: Set<String>, primaryNodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.selectMultiple(nodeIDs, primary: primaryNodeID))
     }
 
@@ -1919,7 +1878,7 @@ final class AppModel: ObservableObject {
     }
 
     func focus(nodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.focus(nodeID))
     }
 
@@ -1932,7 +1891,7 @@ final class AppModel: ObservableObject {
     }
 
     func clearSelection() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.clearSelection)
     }
 
@@ -1984,7 +1943,7 @@ final class AppModel: ObservableObject {
               !scanCoordinator.isForegroundScanOperationInProgress,
               canUseWorkspaceCommands, !workspaceTour.isActive,
               isVisibleNavigationNode(node.id) else { return false }
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         fileBrowser?.showCurrentContents()
         let contentsAreUnavailable = FileBrowserPackageContents.areHidden(for: node, fileTreeStore: snapshot.treeStore)
             || (node.isAutoSummarized && !snapshot.treeStore.containsChildren(id: node.id))
@@ -2014,27 +1973,27 @@ final class AppModel: ObservableObject {
     }
 
     func navigateBack() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateBack)
     }
 
     func navigateForward() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateForward)
     }
 
     func navigateToParent() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateToParent)
     }
 
     func resetFocusToRoot() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.resetFocusToRoot)
     }
 
     private func scheduleDeferredNavigationAction(_ action: NavigationAction) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
 
         scheduleDeferredViewUpdate(
             .navigationAction
@@ -2098,7 +2057,7 @@ final class AppModel: ObservableObject {
     }
 
     func selectSidebarTargetAfterViewUpdate(id: String?) {
-        cancelDeferredSidebarSelection()
+        cancelDeferrals(.sidebarSelection)
 
         scheduleDeferredViewUpdate(
             .sidebarSelection
@@ -3164,10 +3123,7 @@ final class AppModel: ObservableObject {
 
     private func restoreImportedSnapshot(_ snapshot: ScanSnapshot) {
         workspaceTour.stop()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationAction, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         sidebarScanCacheController.clearActiveScanTracking()
@@ -3311,7 +3267,7 @@ final class AppModel: ObservableObject {
                     return
                 }
 
-                cancelDeferredNavigationContextUpdate()
+                cancelDeferrals(.navigationContext)
                 navigationModel.updateScanContext(snapshot: snapshot)
             }
             .store(in: &cancellables)
@@ -3364,7 +3320,7 @@ final class AppModel: ObservableObject {
                 self?.sidebarModel.activeTargetID == target.id
             },
             cancelDeferredScanStart: { [weak self] in
-                self?.cancelDeferredScanStart()
+                self?.cancelDeferrals(.scanStart)
             },
             restoreSnapshot: { [weak self] snapshot, target in
                 self?.restoreSidebarSnapshot(snapshot, target: target)
