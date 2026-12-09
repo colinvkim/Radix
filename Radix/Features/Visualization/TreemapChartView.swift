@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 struct TreemapChartView: View {
@@ -21,7 +22,7 @@ struct TreemapChartView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var chartModel: TreemapChartModel
-    @State private var tooltipAnchor: CGPoint?
+    @State private var tooltipAnchor = TreemapTooltipAnchor()
     private var viewport = ChartViewportState()
     @State private var layoutRetryGeneration = 0
 
@@ -106,6 +107,7 @@ struct TreemapChartView: View {
             let layoutPresentation = layoutPresentationState
             let canAdjustViewport = layoutPresentation.canUseRenderedLayout
                 && !chartModel.renderedSegments.isEmpty
+            let tooltipContent = self.tooltipContent
             ZStack {
                 TreemapRenderedChartLayer(
                     layout: chartModel.renderedLayout,
@@ -201,7 +203,7 @@ struct TreemapChartView: View {
             .clipped()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Treemap disk usage chart")
-            .accessibilityValue(accessibilityValue)
+            .accessibilityValue(accessibilityValue(tooltipContent: tooltipContent))
             .accessibilityHint("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Use the breadcrumb or press Command-Up Arrow to go up.")
             .accessibilityAction(named: String(localized: "Zoom In", comment: "Accessibility action for zooming into the disk map.")) {
                 handleViewportAction(.zoomIn, in: baseChartFrame)
@@ -213,23 +215,13 @@ struct TreemapChartView: View {
                 handleViewportAction(.reset, in: baseChartFrame)
             }
             .overlay(alignment: .topLeading) {
-                if layoutPresentation.canUseRenderedLayout,
-                   let tooltipContent,
-                   let tooltipAnchor {
-                    let bounds = CGRect(origin: .zero, size: geometry.size)
-                    let controlsFrame = canAdjustViewport ? viewportControlsFrame(in: geometry.size) : nil
-                    TreemapHoverTooltip(content: tooltipContent)
-                        .frame(width: 272)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .visualEffect { effect, tooltip in
-                            let origin = TreemapTooltipPlacement.origin(
-                                for: tooltipAnchor, tooltipSize: tooltip.size, in: bounds, avoiding: controlsFrame
-                            )
-                            return effect.offset(x: origin.x, y: origin.y)
-                        }
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
+                if layoutPresentation.canUseRenderedLayout, let tooltipContent {
+                    TreemapTooltipLayer(
+                        content: tooltipContent,
+                        anchor: tooltipAnchor,
+                        bounds: CGRect(origin: .zero, size: geometry.size),
+                        controlsFrame: canAdjustViewport ? viewportControlsFrame(in: geometry.size) : nil
+                    )
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -342,7 +334,7 @@ struct TreemapChartView: View {
         "\(layoutID)|retry:\(layoutRetryGeneration)"
     }
 
-    private var accessibilityValue: String {
+    private func accessibilityValue(tooltipContent: TreemapTooltipContent?) -> String {
         if let tooltipContent {
             return tooltipContent.accessibilityDescription
         }
@@ -398,7 +390,7 @@ struct TreemapChartView: View {
             return
         }
 
-        tooltipAnchor = location
+        tooltipAnchor.location = location
         chartModel.setHoveredSegmentID(segment.id)
     }
 
@@ -541,8 +533,38 @@ struct TreemapChartView: View {
     }
 
     private func clearHover() {
-        tooltipAnchor = nil
+        tooltipAnchor.location = nil
         chartModel.setHoveredSegmentID(nil)
+    }
+}
+
+/// Holds the pointer position outside the chart's state, so a mouse move
+/// inside one tile updates only the tooltip, not the whole chart body.
+private final class TreemapTooltipAnchor: ObservableObject {
+    @Published var location: CGPoint?
+}
+
+private struct TreemapTooltipLayer: View {
+    let content: TreemapTooltipContent
+    @ObservedObject var anchor: TreemapTooltipAnchor
+    let bounds: CGRect
+    let controlsFrame: CGRect?
+
+    var body: some View {
+        if let location = anchor.location {
+            TreemapHoverTooltip(content: content)
+                .frame(width: 272)
+                .fixedSize(horizontal: false, vertical: true)
+                .visualEffect { [bounds, controlsFrame] effect, tooltip in
+                    let origin = TreemapTooltipPlacement.origin(
+                        for: location, tooltipSize: tooltip.size, in: bounds, avoiding: controlsFrame
+                    )
+                    return effect.offset(x: origin.x, y: origin.y)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .transition(.opacity)
+        }
     }
 }
 
