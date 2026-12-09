@@ -52,15 +52,6 @@ final class SidebarModel: ObservableObject {
         activeTargetID = id
     }
 
-    func clearActiveTargetIfNeededAfterRemovingRecentTarget(_ target: ScanTarget) {
-        guard activeTargetID == target.id,
-              !smartTargetRows.contains(where: { $0.id == target.id }) else {
-            return
-        }
-
-        activeTargetID = nil
-    }
-
     func target(id: String) -> ScanTarget? {
         availableTargets.first { $0.id == id }
             ?? recentScanTargetRows.first { $0.id == id }?.target

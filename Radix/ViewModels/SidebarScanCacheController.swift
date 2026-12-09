@@ -278,8 +278,7 @@ final class SidebarScanCacheController {
         retainTransferTracking(for: keys)
         guard !transferValidationByKey.isEmpty else { return false }
         transferGeneration += 1
-        for key in transferValidationByKey.keys {
-            guard var validation = transferValidationByKey[key] else { continue }
+        for (key, var validation) in transferValidationByKey {
             switch validation.phase {
             case .followUpPending:
                 continue
@@ -599,14 +598,14 @@ final class SidebarScanCacheController {
                     completedScanCache.store(baseline, for: containingKey)
                     let retainedEntries = completedScanCache.retainedEntries
                     let originalParent = containingKeyByScope[containingKey]
-                    let canonicalKey = (retainedEntries.first { entry in
+                    let scopeParentKey = (retainedEntries.first { entry in
                         entry.key == originalParent && entry.snapshot.treeStore.node(id: target.id) != nil
                     } ?? retainedEntries.first { entry in
                         entry.key.options == options
                             && entry.snapshot.treeStore.node(id: target.id) != nil
                             && entry.snapshot.treeStore.backingStorageID == baseline.treeStore.backingStorageID
                     })?.key ?? containingKey
-                    containingKeyByScope[ScanCacheKey(target: target, options: options)] = canonicalKey
+                    containingKeyByScope[ScanCacheKey(target: target, options: options)] = scopeParentKey
                     restoreScopedSidebarTarget(scopedSnapshot, target: target, options: options, restoreSnapshot: restoreSnapshot)
                     return
                 }

@@ -901,7 +901,6 @@ final class AppModel: ObservableObject {
 
     func removeRecentTarget(_ target: ScanTarget) {
         recentTargets = dependencies.recentTargets.remove(target, currentTargets: recentTargets)
-        sidebarModel.clearActiveTargetIfNeededAfterRemovingRecentTarget(target)
     }
 
     func expandSummarizedNode(_ node: FileNodeRecord, completion: @escaping () -> Void) {

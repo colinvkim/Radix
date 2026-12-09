@@ -395,6 +395,5 @@ nonisolated final class FSEventStreamLifetime: @unchecked Sendable {
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
-        _ = queue
     }
 }
