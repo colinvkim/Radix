@@ -17,6 +17,15 @@ struct TrashSafetyPolicyTests {
         #expect(policy.blockReason(for: parent) == nil)
     }
 
+    @Test(arguments: ["/etc", "/tmp", "/var", "/private/etc", "/private/tmp", "/private/var"])
+    func testSystemFoldersAreProtectedUnderBothSpellings(path: String) {
+        let home = URL(filePath: "/Users/alex")
+        let policy = TrashSafetyPolicy(homeDirectory: home, mountedVolumeURLs: [], firmlinkEntries: [])
+
+        #expect(policy.blockReason(for: URL(filePath: path, directoryHint: .isDirectory)) != nil)
+        #expect(policy.blocksPermanentDeletion(at: URL(filePath: path, directoryHint: .isDirectory), isDirectory: true))
+    }
+
     @Test
     func testFirmlinkParserHandlesCommentsWhitespaceAndDefaultDataPaths() {
         let entries = TrashSafetyPolicy.parseFirmlinkEntries("""
