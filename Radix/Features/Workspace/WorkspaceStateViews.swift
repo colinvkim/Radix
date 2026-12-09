@@ -371,8 +371,6 @@ private struct ScanItemCounts: Equatable {
 }
 
 private struct ScanCurrentPathText: View {
-    private static let finalizingSummary = String(localized: "Summarizing results…", comment: "Progress text shown while a scan is finalizing.")
-
     let path: String
     let isFinalizing: Bool
 
@@ -400,7 +398,7 @@ private struct ScanCurrentPathText: View {
     }
 
     private var shouldShimmer: Bool {
-        isFinalizing && path == Self.finalizingSummary && !reduceMotion
+        isFinalizing && !reduceMotion
     }
 }
 
