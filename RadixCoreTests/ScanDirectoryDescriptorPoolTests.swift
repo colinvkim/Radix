@@ -134,6 +134,7 @@ struct ScanDirectoryDescriptorPoolTests {
         try await waitUntil("lease eviction workers to finish") {
             workers.allSatisfy(\.isFinished)
         }
+        #expect(tracker.openDescriptorCount == 0)
     }
 
     @Test
