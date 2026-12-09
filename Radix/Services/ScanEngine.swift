@@ -137,8 +137,6 @@ nonisolated final class ScanEngine: Sendable {
 
     struct ScanBehavior: Sendable {
         let excludesStartupVolumeInternals: Bool
-
-        static let standard = ScanBehavior(excludesStartupVolumeInternals: false)
     }
 
     nonisolated struct ScanMountedFileSystem: Sendable {
@@ -366,36 +364,6 @@ nonisolated final class ScanEngine: Sendable {
         #if DEBUG
         let elapsedNanoseconds: UInt64
         let diagnosticDetail: String
-        #endif
-
-        #if DEBUG
-        init(
-            item: ScanWorkItem,
-            itemKey: Int,
-            metadata: NodeMetadata,
-            warning: ScanWarning,
-            elapsedNanoseconds: UInt64,
-            diagnosticDetail: String
-        ) {
-            self.item = item
-            self.itemKey = itemKey
-            self.metadata = metadata
-            self.warning = warning
-            self.elapsedNanoseconds = elapsedNanoseconds
-            self.diagnosticDetail = diagnosticDetail
-        }
-        #else
-        init(
-            item: ScanWorkItem,
-            itemKey: Int,
-            metadata: NodeMetadata,
-            warning: ScanWarning
-        ) {
-            self.item = item
-            self.itemKey = itemKey
-            self.metadata = metadata
-            self.warning = warning
-        }
         #endif
     }
 
@@ -2276,7 +2244,7 @@ nonisolated final class ScanEngine: Sendable {
         directoryDescriptorPool?.invalidate()
         return store
         } catch {
-            directoryDescriptorPool?.cancel()
+            directoryDescriptorPool?.invalidate()
             await atomicSummaryPool.cancelAndFinish(with: error)
             throw error
         }
@@ -3183,11 +3151,5 @@ nonisolated final class ScanEngine: Sendable {
 extension FileManager.DirectoryEnumerator: nonisolated ScanEngine.DirectoryObjectEnumerating {}
 
 nonisolated struct ScanEmissionState: Sendable {
-    var lastProgressEmission: Date
-
-    nonisolated init(
-        lastProgressEmission: Date = .distantPast
-    ) {
-        self.lastProgressEmission = lastProgressEmission
-    }
+    var lastProgressEmission: Date = .distantPast
 }

@@ -65,9 +65,6 @@ nonisolated enum BulkDirectoryEnumerator {
     }
 
     /// Owns one native directory descriptor and closes it exactly once.
-    ///
-    /// The handle is lock-protected so future descriptor-relative work can pass
-    /// leases between tasks without racing a cancellation or cursor teardown.
     final class NativeDirectoryHandle: @unchecked Sendable {
         private let lock = NSLock()
         private var descriptor: Int32
@@ -264,8 +261,6 @@ nonisolated enum BulkDirectoryEnumerator {
                     nonASCIINativeNameByDecodedName: &nonASCIINativeNameByDecodedName,
                     cancellationCheck: cancellationCheck
                 ) else {
-                    isFinished = true
-                    closeDescriptor()
                     throw StreamError.unavailable
                 }
             } catch {
@@ -406,11 +401,7 @@ nonisolated enum BulkDirectoryEnumerator {
         cancellationCheck: CancellationCheck,
         forcedFailure: ForcedFailure? = nil
     ) throws -> Cursor {
-        do {
-            try cancellationCheck()
-        } catch {
-            throw error
-        }
+        try cancellationCheck()
         guard descriptorLease.isOpen else {
             throw StreamError.unavailable
         }
@@ -421,38 +412,6 @@ nonisolated enum BulkDirectoryEnumerator {
             metadataLoader: metadataLoader,
             entryInclusion: entryInclusion,
             descriptorLease: descriptorLease,
-            forcedFailure: forcedFailure
-        )
-    }
-
-    /// Creates a cursor that takes ownership of an already-open directory handle.
-    /// The handle is closed on exhaustion, invalidation, error, or cursor deinit.
-    static func makeCursor(
-        at directoryURL: URL,
-        owning directoryHandle: NativeDirectoryHandle,
-        includeHiddenFiles: Bool,
-        loadsPackageMetadata: Bool = true,
-        metadataLoader: ScanMetadataLoader,
-        entryInclusion: EntryInclusion? = nil,
-        cancellationCheck: CancellationCheck,
-        forcedFailure: ForcedFailure? = nil
-    ) throws -> Cursor {
-        do {
-            try cancellationCheck()
-        } catch {
-            directoryHandle.close()
-            throw error
-        }
-        guard directoryHandle.isOpen else {
-            throw StreamError.unavailable
-        }
-        return Cursor(
-            directoryURL: directoryURL,
-            includeHiddenFiles: includeHiddenFiles,
-            loadsPackageMetadata: loadsPackageMetadata,
-            metadataLoader: metadataLoader,
-            entryInclusion: entryInclusion,
-            directoryHandle: directoryHandle,
             forcedFailure: forcedFailure
         )
     }

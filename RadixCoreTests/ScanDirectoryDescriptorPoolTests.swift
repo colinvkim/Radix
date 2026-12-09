@@ -158,7 +158,7 @@ struct ScanDirectoryDescriptorPoolTests {
                 relativeTo: rootLease
             ))
 
-        pool.cancel()
+        pool.invalidate()
 
         #expect(!(rootLease.isOpen))
         #expect(!(childLease.isOpen))
@@ -189,7 +189,7 @@ struct ScanDirectoryDescriptorPoolTests {
                 close: underlying.close
             )
         )
-        cancellation.install { pool.cancel() }
+        cancellation.install { pool.invalidate() }
 
         #expect(throws: CancellationError.self) {
             try pool.openRoot(at: URL(filePath: "/virtual/root", directoryHint: .isDirectory))

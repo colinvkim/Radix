@@ -205,10 +205,6 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
         leases.forEach { $0.close() }
     }
 
-    func cancel() {
-        invalidate()
-    }
-
     private func reserveDescriptor() -> Bool {
         lock.lock()
         defer { lock.unlock() }
