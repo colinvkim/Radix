@@ -24,7 +24,7 @@ struct PermanentDeletionTests {
         let childNode = try scannedNode(at: child)
         let folderNode = try scannedNode(at: folder)
 
-        let outcome = try await PermanentDeletion.remove(folderNode, at: folder) { matches in
+        let outcome = try await PermanentDeletion.remove(folderNode, at: folder, unchangedSince: .now) { matches in
             matches(childNode, "Nested/child") ? [childNode] : []
         }
 
@@ -49,7 +49,7 @@ struct PermanentDeletionTests {
         try contents.write(to: target)
         try fileManager.createSymbolicLink(atPath: link.path, withDestinationPath: target.lastPathComponent)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: link), at: link) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(scannedNode(at: link), at: link, unchangedSince: .now) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The confirmed symbolic link was not removed.")
@@ -73,7 +73,7 @@ struct PermanentDeletionTests {
         try fileManager.moveItem(at: target, to: moved)
         try replacement.write(to: target)
 
-        let outcome = try await PermanentDeletion.remove(node, at: target) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
 
         guard case .unchanged(.mismatch) = outcome else {
             Issue.record("Deletion must reject the replacement and report a changed identity.")
@@ -100,7 +100,7 @@ struct PermanentDeletionTests {
             fileIdentity: FileIdentity(resourceIdentifier: identifier, birthTime: birthTime)
         )
 
-        let outcome = try await PermanentDeletion.remove(node, at: target) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
 
         guard case .unchanged(.missingScannedIdentity) = outcome else {
             Issue.record("Permanent deletion requires scan evidence tied to a native file identity.")
@@ -120,7 +120,7 @@ struct PermanentDeletionTests {
         try contents.write(to: target)
         try fileManager.linkItem(at: target, to: retained)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The selected hard link was not removed.")
@@ -146,7 +146,7 @@ struct PermanentDeletionTests {
         try Data().write(to: child)
         try #require(chmod(locked.path, 0o500) == 0)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
 
         guard case .incomplete(let error) = outcome else {
             Issue.record("The partially removed folder must be reported as incomplete.")
@@ -171,7 +171,7 @@ struct PermanentDeletionTests {
 
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await PermanentDeletion.remove(node, at: target) { _ in [] }
+            return try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
         }
 
         await #expect(throws: CancellationError.self) { try await task.value }
@@ -191,7 +191,7 @@ struct PermanentDeletionTests {
         let node = try scannedNode(at: folder)
 
         let task = Task {
-            try await PermanentDeletion.remove(node, at: folder) { _ in
+            try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in
                 withUnsafeCurrentTask { $0?.cancel() }
                 return []
             }
@@ -216,7 +216,7 @@ struct PermanentDeletionTests {
         try contents.write(to: child)
         let node = try scannedNode(at: selected)
 
-        let outcome = try await PermanentDeletion.remove(node, at: selected) { _ in
+        let outcome = try await PermanentDeletion.remove(node, at: selected, unchangedSince: .now) { _ in
             let original = moveParent ? parent : selected
             do {
                 try FileManager.default.moveItem(at: original, to: moved)
@@ -256,7 +256,7 @@ struct PermanentDeletionTests {
             close(file)
         }
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target) { _ in [] }
+        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The deeply nested folder was not removed.")
@@ -277,7 +277,7 @@ struct PermanentDeletionTests {
         try Data().write(to: child)
         let childNode = try scannedNode(at: child)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target) { matches in
+        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { matches in
             matches(childNode, "covered") ? [childNode] : []
         }
 
@@ -287,6 +287,77 @@ struct PermanentDeletionTests {
         }
         #expect(marks.map(\.id) == [childNode.id])
         #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path).isEmpty)
+    }
+
+    enum TreeChange: CaseIterable {
+        case added, removed, rewritten, renamed
+    }
+
+    @Test(arguments: TreeChange.allCases)
+    func contentsChangedSeesChangesDeepInTheTree(change: TreeChange) throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        let deep = folder.appending(path: "a/b/c", directoryHint: .isDirectory)
+        let file = deep.appending(path: "file")
+        try manager.createDirectory(at: deep, withIntermediateDirectories: true)
+        try manager.createDirectory(at: folder.appending(path: "sibling"), withIntermediateDirectories: false)
+        try Data([1]).write(to: file)
+        let scannedAt = Date.now
+        #expect(try !PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+
+        switch change {
+        case .added: try Data().write(to: deep.appending(path: "added"))
+        case .removed: try manager.removeItem(at: file)
+        case .rewritten: try Data([2]).write(to: file)
+        case .renamed: try manager.moveItem(at: file, to: deep.appending(path: "renamed"))
+        }
+
+        #expect(try PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+    }
+
+    @Test
+    func contentsChangedIgnoresChangesBehindLinksAndCountsMissingItems() throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        let outside = root.appending(path: "outside", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        try manager.createDirectory(at: outside, withIntermediateDirectories: false)
+        try manager.createSymbolicLink(at: folder.appending(path: "link"), withDestinationURL: outside)
+        let scannedAt = Date.now
+
+        try Data().write(to: outside.appending(path: "added"))
+        #expect(try !PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+
+        try manager.removeItem(at: folder)
+        #expect(try PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+    }
+
+    @Test
+    func leavesFolderIntactWhenItChangedAfterConfirmation() async throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        let scanned = folder.appending(path: "nested/scanned")
+        let added = folder.appending(path: "nested/added")
+        try manager.createDirectory(at: scanned.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: scanned)
+        let node = try scannedNode(at: folder)
+        let confirmedAt = Date.now
+        try Data([2]).write(to: added)
+
+        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: confirmedAt) { _ in [] }
+
+        guard case .unchanged(.mismatch) = outcome else {
+            Issue.record("A folder that changed after confirmation should be reported as changed.")
+            return
+        }
+        #expect(manager.fileExists(atPath: scanned.path))
+        #expect(manager.fileExists(atPath: added.path))
     }
 
     private func makeCanonicalTemporaryDirectory() throws -> URL {

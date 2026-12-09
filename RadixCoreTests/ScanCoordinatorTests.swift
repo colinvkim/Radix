@@ -967,7 +967,7 @@ struct ScanCoordinatorTests {
         }
         let baseline = snapshot(resourceIdentifier: Data([1]))
         let marked = try #require(baseline.treeStore.node(id: fileID))
-        let pile = DiscardPileState(marks: [.init(node: marked, treeID: baseline.treeStore.contentID)])
+        let pile = DiscardPileState(marks: [.init(node: marked, treeID: baseline.treeStore.contentID, scannedAt: baseline.startedAt)])
         coordinator.restoreCompletedSnapshot(baseline)
         try #require(pile.matchingNodeIDs(in: coordinator.snapshot) == [fileID])
 

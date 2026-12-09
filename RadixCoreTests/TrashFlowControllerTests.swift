@@ -40,8 +40,8 @@ struct TrashFlowControllerTests {
         #expect(controller.discardPile.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
         #expect(controller.discardPile.nodes == [nativeNode])
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: controller.discardPile.nodes, trashSafetyPolicy: .live(),
-            verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: controller.discardPile.marks, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, contentsChanged: { _, _ in false }
         )
         #expect(preview.nodes == (replaced ? [] : [nativeNode]))
         #expect(preview.discardPileBatch?.unavailable.map(\.node) == (replaced ? [nativeNode] : []))
@@ -82,7 +82,8 @@ struct TrashFlowControllerTests {
         try #require(original.fileIdentity == distinctEntries[0].fileIdentity)
         let marks = [original, alias] + distinctEntries
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: marks, trashSafetyPolicy: .live(), verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: marks.map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, contentsChanged: { _, _ in false }
         )
         #expect(preview.nodes == [original] + distinctEntries)
         let batch = try #require(preview.discardPileBatch)
@@ -112,7 +113,8 @@ struct TrashFlowControllerTests {
         let originalStillResolves = manager.fileExists(atPath: originalURL.path)
 
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: [original, renamed], trashSafetyPolicy: .live(), verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: [original, renamed].map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, contentsChanged: { _, _ in false }
         )
 
         #expect(preview.nodes == [originalStillResolves ? original : renamed])
@@ -133,10 +135,11 @@ struct TrashFlowControllerTests {
             id: "/scope/folder-other/file", name: "file", fileIdentity: FileIdentity(device: 1, inode: 4)
         )
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: [child, folder, unavailable, sibling], trashSafetyPolicy: .live()
-        ) {
-            $0 == unavailable ? .missingCurrentItem : .matches
-        }
+            marks: [child, folder, unavailable, sibling].map { DiscardPileState.Mark(node: $0, scannedAt: .now) },
+            trashSafetyPolicy: .live(),
+            verifyIdentity: { $0 == unavailable ? .missingCurrentItem : .matches },
+            contentsChanged: { _, _ in false }
+        )
         #expect(preview.nodes == [folder, sibling])
         let batch = try #require(preview.discardPileBatch)
         #expect(batch.unavailable.map(\.node) == [unavailable])
@@ -224,9 +227,52 @@ struct TrashFlowControllerTests {
         #expect(!(controller.discardPileUndoManager.canRedo))
     }
 
+    @Test
+    func testPermanentDeletionPreviewFlagsChangedItemsAndHoldsBackUncheckedOnes() throws {
+        func identity(_ inode: UInt64) -> FileIdentity {
+            FileIdentity(device: 1, inode: inode, birthTime: Date(timeIntervalSince1970: 1))
+        }
+        let changed = makeTestDirectoryNode(
+            id: "/scope/changed", name: "changed", children: [], fileIdentity: identity(1)
+        )
+        let unchanged = makeTestDirectoryNode(
+            id: "/scope/unchanged", name: "unchanged", children: [], fileIdentity: identity(2)
+        )
+        let unreadable = makeTestDirectoryNode(
+            id: "/scope/unreadable", name: "unreadable", children: [], fileIdentity: identity(3)
+        )
+        let covered = makeTestFileNode(
+            id: "/scope/unreadable/file", name: "file", fileIdentity: identity(4)
+        )
+        let scannedAt = Date(timeIntervalSince1970: 1_000)
+        let marks = [changed, unchanged, unreadable, covered].map { DiscardPileState.Mark(node: $0, scannedAt: scannedAt) }
+
+        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
+            marks: marks, action: .deletePermanently, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        ) { url, date in
+            #expect(date == scannedAt)
+            if url.path == unreadable.id { throw CocoaError(.fileReadNoPermission) }
+            return url.path == changed.id
+        }
+
+        #expect(preview.nodes == [changed, unchanged])
+        let batch = try #require(preview.discardPileBatch)
+        #expect(batch.changedSinceScan == [changed.id])
+        #expect(batch.unavailable.map(\.node) == [unreadable, covered])
+        #expect(batch.preparedAt > scannedAt)
+
+        let trashPreview = try TrashFlowController.prepareDiscardPileTrashRequest(
+            marks: marks, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        ) { _, _ in
+            Issue.record("Moving to the Trash can be undone, so it does not check for changes.")
+            return true
+        }
+        #expect(trashPreview.discardPileBatch?.changedSinceScan.isEmpty == true)
+    }
+
     private func makePile(_ names: [String]) -> DiscardPileState {
         DiscardPileState(marks: names.map {
-            .init(node: makeTestFileNode(id: "/" + $0, name: $0))
+            .init(node: makeTestFileNode(id: "/" + $0, name: $0), scannedAt: .distantPast)
         })
     }
 

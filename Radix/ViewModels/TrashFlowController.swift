@@ -11,14 +11,18 @@ struct DiscardPileState: Equatable, Sendable {
 
         let node: FileNodeRecord
         let unidentifiedTreeID: UUID?
+        /// When the scan that recorded `node` started.
+        let scannedAt: Date
 
-        init(node: FileNodeRecord, treeID: UUID? = nil) {
+        init(node: FileNodeRecord, treeID: UUID? = nil, scannedAt: Date) {
             self.node = node
             unidentifiedTreeID = node.fileIdentity == nil ? treeID : nil
+            self.scannedAt = scannedAt
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.node == rhs.node && lhs.unidentifiedTreeID == rhs.unidentifiedTreeID
+                && lhs.scannedAt == rhs.scannedAt
                 && lhs.node.fileIdentity?.birthTime == rhs.node.fileIdentity?.birthTime
                 && lhs.node.fileIdentity?.trashResourceIdentifier == rhs.node.fileIdentity?.trashResourceIdentifier
         }
@@ -106,6 +110,10 @@ final class TrashFlowController {
         let unavailable: [Unavailable]
         let resolvedURLsByOperationID: [FileNodeRecord.ID: URL]
         let coveredMarks: [FileNodeRecord.ID: [CoveredMark]]
+        /// A permanent deletion stops if anything in an operation changed after this time.
+        let preparedAt: Date
+        /// Operations whose contents changed between their scan and `preparedAt`.
+        let changedSinceScan: Set<FileNodeRecord.ID>
 
         func plannedNodes(for operations: [FileNodeRecord]) -> [FileNodeRecord] {
             operations + operations.flatMap { coveredMarks[$0.id]?.map(\.node) ?? [] }
@@ -336,12 +344,15 @@ final class TrashFlowController {
     }
 
     nonisolated static func prepareDiscardPileTrashRequest(
-        nodes: [FileNodeRecord],
+        marks: [DiscardPileState.Mark],
         action: DiscardPileCleanupAction = .moveToTrash,
         trashSafetyPolicy: TrashSafetyPolicy,
-        verifyIdentity: (FileNodeRecord) -> TrashIdentityVerificationResult
+        verifyIdentity: (FileNodeRecord) -> TrashIdentityVerificationResult,
+        contentsChanged: (URL, Date) throws -> Bool
     ) throws -> PendingTrashSelection {
-        guard !nodes.isEmpty else { throw FileActionError.noSelection }
+        guard !marks.isEmpty else { throw FileActionError.noSelection }
+        let preparedAt = Date.now
+        let nodes = marks.map(\.node)
 
         var unavailable: [DiscardPileTrashBatch.Unavailable] = []
         var eligible: [(node: FileNodeRecord, resolvedURL: URL)] = []
@@ -406,12 +417,34 @@ final class TrashFlowController {
                 coveredMarks[covering.id, default: []].append(.init(node: node, relativePath: relativePath))
             }
         }
+
+        var changedSinceScan: Set<FileNodeRecord.ID> = []
+        if action == .deletePermanently {
+            let scanDates = Dictionary(uniqueKeysWithValues: marks.map { ($0.node.id, $0.scannedAt) })
+            var checked: [(node: FileNodeRecord, resolvedURL: URL)] = []
+            for (node, resolvedURL) in operations {
+                do {
+                    if try contentsChanged(resolvedURL, scanDates[node.id] ?? .distantPast) {
+                        changedSinceScan.insert(node.id)
+                    }
+                    checked.append((node, resolvedURL))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let skipped = [node] + (coveredMarks.removeValue(forKey: node.id) ?? []).map(\.node)
+                    unavailable += skipped.map { .init(node: $0, message: error.localizedDescription) }
+                }
+            }
+            operations = checked
+        }
         return PendingTrashSelection(
             nodes: operations.map(\.node),
             scope: .discardPile(action, DiscardPileTrashBatch(
                 unavailable: unavailable,
                 resolvedURLsByOperationID: Dictionary(uniqueKeysWithValues: operations.map { ($0.node.id, $0.resolvedURL) }),
-                coveredMarks: coveredMarks
+                coveredMarks: coveredMarks,
+                preparedAt: preparedAt,
+                changedSinceScan: changedSinceScan
             ))
         )
     }
@@ -437,7 +470,7 @@ final class TrashFlowController {
         var offsets = Dictionary(uniqueKeysWithValues: updated.enumerated().map { ($0.element.node.id, $0.offset) })
         var addedNodeIDs: Set<FileNodeRecord.ID> = []
         for node in validatedNodes {
-            let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID)
+            let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID, scannedAt: snapshot.startedAt)
             if let offset = offsets[node.id] {
                 guard !updated[offset].matches(node, treeID: tree.contentID) else { continue }
                 updated[offset] = mark
@@ -693,7 +726,7 @@ final class TrashFlowController {
                     guard let url = batch.resolvedURLsByOperationID[node.id] else {
                         throw FileActionError.unsupported
                     }
-                    switch try await delete(node, url, { batch.verifyCoveredMarks(for: node, matches: $0) }) {
+                    switch try await delete(node, url, batch.preparedAt, { batch.verifyCoveredMarks(for: node, matches: $0) }) {
                     case .removed(let coveredMarks):
                         completed.removedNodes.append(node)
                         completed.removedNodes.append(contentsOf: coveredMarks)

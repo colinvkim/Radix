@@ -27,7 +27,7 @@ enum ScanOpenPanel {
 @MainActor
 struct AppSystemActions {
     typealias DeletePermanently = @MainActor (
-        FileNodeRecord, URL, @escaping PermanentDeletion.VerifyCoveredMarks
+        FileNodeRecord, URL, _ unchangedSince: Date, @escaping PermanentDeletion.VerifyCoveredMarks
     ) async throws -> PermanentDeletion.Outcome
 
     var open: (URL) throws -> Void
@@ -49,6 +49,7 @@ struct AppSystemActions {
     var presentComparisonSnapshotPanel: () async -> URL?
     var fileExists: (URL) -> Bool
     var verifyTrashIdentity: @Sendable (FileNodeRecord) -> TrashIdentityVerificationResult
+    var contentsChangedSince: @Sendable (URL, Date) throws -> Bool
     var isExistingDirectory: (URL) -> Bool
     var preferredSmartTargetIDs: () -> [String]
     var mountedVolumeEvents: () -> AnyPublisher<Void, Never>
@@ -114,6 +115,9 @@ struct AppSystemActions {
         },
         verifyTrashIdentity: { node in
             SystemIntegration.verifyTrashIdentity(node)
+        },
+        contentsChangedSince: { url, date in
+            try PermanentDeletion.contentsChanged(at: url, since: date)
         },
         isExistingDirectory: { url in
             Self.isExistingDirectoryURL(url)

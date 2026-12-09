@@ -32,6 +32,7 @@ nonisolated enum PermanentDeletion {
     static func remove(
         _ node: FileNodeRecord,
         at confirmedURL: URL,
+        unchangedSince: Date,
         verifiedCoveredMarks: VerifyCoveredMarks
     ) async throws -> Outcome {
         try Task.checkCancellation()
@@ -77,6 +78,9 @@ nonisolated enum PermanentDeletion {
 
             let parentStatus = try descriptorStatus(parent)
             guard original.st_dev == parentStatus.st_dev else { throw FileActionError.unsupported }
+            if try treeChanged(in: parent, name: Array(leaf.utf8CString), root: original, after: unchangedSince) {
+                return .unchanged(.mismatch)
+            }
 
             let coveredMarks = verifiedCoveredMarks { mark, relativePath in
                 matches(mark, relativePath: relativePath, in: parent, leaf: leaf, original: original)
@@ -97,6 +101,85 @@ nonisolated enum PermanentDeletion {
                 let current = SystemIntegration.verifyTrashIdentity($0)
                 return current == .missingCurrentItem || current == .mismatch
             })
+        }
+    }
+
+    /// Whether any entry at or below `url` changed after `date`. A missing item counts as changed.
+    static func contentsChanged(at url: URL, since date: Date) throws -> Bool {
+        let leaf = Array(url.lastPathComponent.utf8CString)
+        guard let parentPath = url.deletingLastPathComponent().withUnsafeFileSystemRepresentation({ path in
+            path.map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
+        }) else { throw FileActionError.unsupported }
+        let parent = open(parentPath, directoryFlags | O_NOFOLLOW_ANY)
+        guard parent != -1 else { throw posixError(errno, path: url.path) }
+        defer { close(parent) }
+        let root: stat
+        do {
+            root = try entryStatus(in: parent, name: leaf)
+        } catch is EntryChanged {
+            return true
+        }
+        return try treeChanged(in: parent, name: leaf, root: root, after: date)
+    }
+
+    // Compares status-change times, which cover added, removed, renamed, and
+    // rewritten entries. An entry that moves during the walk counts as a change.
+    // The walk follows no links, stays on one volume, and keeps a fixed number
+    // of descriptors open however deep the tree is.
+    private static func treeChanged(in parent: Int32, name: [CChar], root: stat, after date: Date) throws -> Bool {
+        let seconds = date.timeIntervalSince1970.rounded(.down)
+        let limit = (Int(seconds), Int((date.timeIntervalSince1970 - seconds) * 1_000_000_000))
+        func changed(_ status: stat) -> Bool {
+            (status.st_ctimespec.tv_sec, status.st_ctimespec.tv_nsec) > limit
+        }
+        // Returns the subdirectories to visit, or nil when an entry changed.
+        func subdirectories(of descriptor: Int32) throws -> [DirectoryEntry]? {
+            let stream = try directoryStream(owning: dup(descriptor))
+            defer { closedir(stream) }
+            var result: [DirectoryEntry] = []
+            while let name = try nextName(in: stream) {
+                try Task.checkCancellation()
+                let status = try entryStatus(in: descriptor, name: name)
+                if changed(status) { return nil }
+                if status.st_mode & S_IFMT == S_IFDIR, status.st_dev == root.st_dev {
+                    result.append(DirectoryEntry(name: name, status: status))
+                }
+            }
+            return result
+        }
+
+        if changed(root) { return true }
+        guard root.st_mode & S_IFMT == S_IFDIR else { return false }
+        do {
+            var current = try openDirectory(in: parent, name: name, expected: root)
+            defer { close(current) }
+            var currentStatus = root
+            guard var pending = try subdirectories(of: current) else { return true }
+            var ancestors: [(status: stat, pending: [DirectoryEntry])] = []
+            while true {
+                if let next = pending.popLast() {
+                    let child = try openDirectory(in: current, name: next.name, expected: next.status)
+                    let childPending: [DirectoryEntry]?
+                    do { childPending = try subdirectories(of: child) } catch { close(child); throw error }
+                    guard let childPending else { close(child); return true }
+                    if childPending.isEmpty { close(child); continue }
+                    ancestors.append((currentStatus, pending))
+                    close(current)
+                    current = child
+                    currentStatus = next.status
+                    pending = childPending
+                } else if let ancestor = ancestors.popLast() {
+                    let enclosing = try openDirectory(in: current, name: Array("..".utf8CString), expected: ancestor.status)
+                    close(current)
+                    current = enclosing
+                    currentStatus = ancestor.status
+                    pending = ancestor.pending
+                } else {
+                    return false
+                }
+            }
+        } catch is EntryChanged {
+            return true
         }
     }
 

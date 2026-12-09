@@ -2417,13 +2417,15 @@ final class AppModel: ObservableObject {
             guard canUseWorkspaceCommands, !trashFlow.isMovingFiles else { throw FileActionError.unsupported }
 
             let pile = discardPile
-            let nodes = pile.nodes
+            let marks = pile.marks
             let policy = scanCoordinator.trashSafetyPolicy
             let verifyIdentity = dependencies.systemActions.verifyTrashIdentity
+            let contentsChanged = dependencies.systemActions.contentsChangedSince
             let id = UUID()
             let task = Task.detached(priority: .userInitiated) {
                 try TrashFlowController.prepareDiscardPileTrashRequest(
-                    nodes: nodes, action: action, trashSafetyPolicy: policy, verifyIdentity: verifyIdentity
+                    marks: marks, action: action, trashSafetyPolicy: policy,
+                    verifyIdentity: verifyIdentity, contentsChanged: contentsChanged
                 )
             }
             discardPilePreparation = (id, task)
