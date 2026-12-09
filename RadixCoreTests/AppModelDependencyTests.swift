@@ -436,8 +436,10 @@ struct AppModelDependencyTests {
             )
         )
 
+        model.sidebar.setActiveTargetID(removed.id)
         model.removeRecentTarget(removed)
 
+        #expect(model.sidebar.activeTargetID == nil)
         #expect(model.recentTargets == [first, last])
         #expect(model.sidebar.recentScanTargetRows.map(\.target) == [first, last])
         #expect(recentPersistence.savedTargets == [[first, last]])
