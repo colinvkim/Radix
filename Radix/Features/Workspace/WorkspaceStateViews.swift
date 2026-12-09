@@ -43,7 +43,7 @@ struct EmptyWorkspaceState: View {
 
 struct ScanningWorkspaceState: View {
     @ObservedObject var progress: ScanProgressState
-    @StateObject private var throttledItemCounts = ThrottledScanItemCounts()
+    @State private var itemCounts = ScanItemCounts()
     @State private var isFallbackExplanationPresented = false
 
     let selectedTarget: ScanTarget?
@@ -110,7 +110,7 @@ struct ScanningWorkspaceState: View {
 
                 Text(itemCountText)
                     .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.2), value: throttledItemCounts.counts)
+                    .animation(.easeOut(duration: 0.2), value: itemCounts)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -121,15 +121,15 @@ struct ScanningWorkspaceState: View {
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            throttledItemCounts.bind(to: progress)
-        }
-        .onDisappear {
-            throttledItemCounts.cancel()
-        }
-        .onChange(of: progress.executionMode) { _, mode in
-            if case .some(.fullFallback) = mode {
-                throttledItemCounts.bind(to: progress)
+        .task(id: progress.executionMode) {
+            itemCounts = ScanItemCounts(metrics: progress.metrics)
+            let throttledCounts = progress.$metrics
+                .map(ScanItemCounts.init(metrics:))
+                .removeDuplicates()
+                .throttle(for: .milliseconds(325), scheduler: RunLoop.main, latest: true)
+                .values
+            for await counts in throttledCounts {
+                itemCounts = counts
             }
         }
     }
@@ -148,11 +148,11 @@ struct ScanningWorkspaceState: View {
 
     private var itemCountText: String {
         let files = String(
-            localized: "\(throttledItemCounts.counts.filesVisited) files",
+            localized: "\(itemCounts.filesVisited) files",
             comment: "File count shown while scanning."
         )
         let folders = String(
-            localized: "\(throttledItemCounts.counts.directoriesVisited) folders",
+            localized: "\(itemCounts.directoriesVisited) folders",
             comment: "Folder count shown while scanning."
         )
         return String(
@@ -399,31 +399,5 @@ private struct ScanCurrentPathText: View {
 
     private var shouldShimmer: Bool {
         isFinalizing && !reduceMotion
-    }
-}
-
-@MainActor
-private final class ThrottledScanItemCounts: ObservableObject {
-    @Published private(set) var counts = ScanItemCounts()
-
-    private let updateInterval: RunLoop.SchedulerTimeType.Stride = .milliseconds(325)
-    private var cancellable: AnyCancellable?
-
-    func bind(to progress: ScanProgressState) {
-        cancel()
-        counts = ScanItemCounts(metrics: progress.metrics)
-
-        cancellable = progress.$metrics
-            .map(ScanItemCounts.init(metrics:))
-            .removeDuplicates()
-            .throttle(for: updateInterval, scheduler: RunLoop.main, latest: true)
-            .sink { [weak self] counts in
-                self?.counts = counts
-            }
-    }
-
-    func cancel() {
-        cancellable?.cancel()
-        cancellable = nil
     }
 }
