@@ -118,22 +118,19 @@ nonisolated enum SunburstLayout {
             visibleNodeIDs: grouped.lazy.compactMap(\.nodeID),
             cancellationCheck: cancellationCheck
         )
-        let siblingIndexes = try colorableIndexes(for: grouped, cancellationCheck: cancellationCheck)
-        let siblingCount = max(siblingIndexes.count, 1)
         var cursor = startAngle
         for entry in grouped {
             try cancellationCheck()
             let proportion = Double(entry.layoutWeight) / safeDenominator
             let segmentEnd = cursor + (totalAngle * proportion)
-            let siblingIndex = siblingIndexes[entry.id] ?? 0
             let branch = branchContext ?? colorBranchContext.branch(forNodeID: entry.nodeID)
-                ?? DiskMapColorBranch(id: entry.colorID, index: siblingIndex)
+                ?? DiskMapColorBranch(id: entry.colorID, index: 0)
             let colorToken = SunburstColorToken(
                 branchID: branch.id,
                 localID: entry.colorID,
                 branchIndex: branch.index,
-                siblingIndex: siblingIndex,
-                siblingCount: siblingCount,
+                siblingIndex: 0,
+                siblingCount: 1,
                 depth: depth,
                 role: colorRole(for: entry)
             )
@@ -283,21 +280,6 @@ nonisolated enum SunburstLayout {
             return .freeSpace
         }
         return .normal
-    }
-
-    private nonisolated static func colorableIndexes(
-        for entries: [GroupEntry],
-        cancellationCheck: CancellationCheck
-    ) throws -> [String: Int] {
-        var indexes: [String: Int] = [:]
-        indexes.reserveCapacity(entries.count)
-
-        for entry in entries where !entry.isAggregate {
-            try cancellationCheck()
-            indexes[entry.id] = indexes.count
-        }
-
-        return indexes
     }
 
     private nonisolated struct GroupEntry {
