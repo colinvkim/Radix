@@ -177,15 +177,11 @@ private struct InspectorSelectedItemsSection: View {
 
     @State private var showsAllItems = false
     @State private var isPresentingAllItems = false
-    @State private var selectedItemOrder: [String] = []
 
     private let defaultVisibleCount = 3
     private let maximumInlineCount = 12
 
     var body: some View {
-        // Read the state here so SwiftUI refreshes the popover closure when the order changes.
-        let popoverItemOrder = selectedItemOrder
-
         Section("Selected Items") {
             ForEach(visibleNodes) { node in
                 InspectorSelectedItemRow(node: node)
@@ -194,7 +190,6 @@ private struct InspectorSelectedItemsSection: View {
             if summary.selectedCount > defaultVisibleCount {
                 Button {
                     if usesPopover {
-                        selectedItemOrder = summary.selectedNodesByAllocatedSize.map(\.id)
                         isPresentingAllItems = true
                     } else {
                         showsAllItems.toggle()
@@ -215,7 +210,7 @@ private struct InspectorSelectedItemsSection: View {
                 .popover(isPresented: $isPresentingAllItems, arrowEdge: .trailing) {
                     InspectorSelectedItemsPopover(
                         selectionTitle: selectionTitle,
-                        nodes: selectedNodesForPopover(orderedBy: popoverItemOrder)
+                        nodes: summary.selectedNodesByAllocatedSize
                     )
                 }
             }
@@ -223,7 +218,6 @@ private struct InspectorSelectedItemsSection: View {
         .onChange(of: summary.selectedNodes.map(\.id)) { _, _ in
             showsAllItems = false
             isPresentingAllItems = false
-            selectedItemOrder = []
         }
     }
 
@@ -258,13 +252,6 @@ private struct InspectorSelectedItemsSection: View {
             return nil
         }
         return showsAllItems ? "chevron.up" : "chevron.down"
-    }
-
-    private func selectedNodesForPopover(orderedBy itemOrder: [String]) -> [FileNodeRecord] {
-        let nodesByID = Dictionary(
-            uniqueKeysWithValues: summary.selectedNodes.map { ($0.id, $0) }
-        )
-        return itemOrder.compactMap { nodesByID[$0] }
     }
 }
 
