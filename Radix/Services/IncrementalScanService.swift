@@ -88,10 +88,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
                         target: target, options: options, preservingBehaviorOf: target, materialization: materialization
                     ) {
                         if case .finished(let snapshot) = event {
-                            continuation.yield(.finished(self.snapshot(
-                                snapshot,
-                                checkpoint: checkpoint
-                            )))
+                            continuation.yield(.finished(snapshot.with(id: snapshot.id, incrementalCheckpoint: checkpoint)))
                         } else {
                             continuation.yield(event)
                         }
@@ -764,26 +761,6 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             return .ineligible(.targetIdentityChanged)
         }
         return .eligible(checkpoint)
-    }
-
-    private nonisolated func snapshot(
-        _ snapshot: ScanSnapshot,
-        checkpoint: ScanIncrementalCheckpoint?
-    ) -> ScanSnapshot {
-        ScanSnapshot(
-            id: snapshot.id,
-            target: snapshot.target,
-            treeStore: snapshot.treeStore,
-            startedAt: snapshot.startedAt,
-            finishedAt: snapshot.finishedAt,
-            scanWarnings: snapshot.scanWarnings,
-            isComplete: snapshot.isComplete,
-            scanOptions: snapshot.scanOptions,
-            volumeCapacity: snapshot.volumeCapacity,
-            source: snapshot.source,
-            incrementalCheckpoint: checkpoint,
-            preservingExpansionsFrom: snapshot
-        )
     }
 
     private nonisolated func refreshedSnapshot(
