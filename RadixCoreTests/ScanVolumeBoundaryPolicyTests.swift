@@ -161,6 +161,61 @@ struct ScanVolumeBoundaryPolicyTests {
     }
 
     @Test
+    func testSystemVolumesMountPointsStopFolderScanOfSystem() throws {
+        let systemURL = URL(filePath: "/System", directoryHint: .isDirectory)
+        let volumesURL = URL(filePath: "/System/Volumes", directoryHint: .isDirectory)
+        let metadataLoader = ScanMetadataLoader()
+        let policy = ScanEngine.ScanVolumeBoundaryPolicy.resolve(
+            rootPath: systemURL.path,
+            rootDeviceID: try #require(metadataLoader.fileSystemIdentity(at: systemURL).fileSystemDeviceID),
+            mountedFileSystems: ScanEngine.defaultMountedFileSystems()
+        )
+        let result = try #require(
+            try BulkDirectoryEnumerator.directoryEntries(
+                at: volumesURL,
+                includeHiddenFiles: true,
+                metadataLoader: metadataLoader,
+                cancellationCheck: {}
+            ))
+        let dataEntry = try #require(result.entries.first { $0.url.lastPathComponent == "Data" })
+        let dataDeviceID = try #require(dataEntry.metadata?.fileIdentity?.fileSystemDeviceID)
+
+        #expect(
+            policy.descentBoundaryError(for: dataEntry.url, childDeviceID: dataDeviceID) != nil,
+            "A folder scan of /System must not count the Data volume mounted at \(dataEntry.url.path).")
+    }
+
+    @Test
+    func testSameContainerMountInsideScannedFolderBecomesLeaf() async throws {
+        let volumes: NestedAPFSVolumes
+        do {
+            volumes = try NestedAPFSVolumes()
+        } catch {
+            try Test.cancel("This test needs to create an APFS container on a RAM disk: \(error)")
+        }
+        defer { volumes.detach() }
+        try Data(repeating: 0x5A, count: 64 * 1_024).write(to: volumes.innerURL.appending(path: "inner.bin"))
+
+        var finalSnapshot: ScanSnapshot?
+        for try await event in ScanEngine().scan(target: ScanTarget(url: volumes.scannedURL), options: ScanOptions()) {
+            if case .finished(let snapshot) = event {
+                finalSnapshot = snapshot
+            }
+        }
+
+        let snapshot = try #require(finalSnapshot)
+        let mountNode = try #require(
+            snapshot.treeStore.children(of: snapshot.root.id).first { $0.name == volumes.innerURL.lastPathComponent })
+        #expect(!snapshot.treeStore.containsChildren(id: mountNode.id))
+        #expect(snapshot.root.allocatedSize == 0)
+        let boundaryMessage = ScanWarningFactory.makeWarning(
+            for: volumes.innerURL,
+            error: NSError(domain: NSPOSIXErrorDomain, code: Int(EXDEV))
+        ).message
+        #expect(snapshot.scanWarnings.map(\.message) == [boundaryMessage])
+    }
+
+    @Test
     func testForeignContainerMountsBecomeLeaves() {
         let policy = ScanEngine.ScanVolumeBoundaryPolicy.resolve(
             rootPath: "/",
@@ -309,7 +364,7 @@ private struct RAMDiskVolume {
     }
 
     @discardableResult
-    private static func run(_ executablePath: String, _ arguments: String...) throws -> String {
+    static func run(_ executablePath: String, _ arguments: String...) throws -> String {
         let process = Process()
         process.executableURL = URL(filePath: executablePath)
         process.arguments = arguments
@@ -329,5 +384,56 @@ private struct RAMDiskVolume {
                 "\(executablePath) \(arguments.joined(separator: " ")) exited with \(process.terminationStatus)")
         }
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// Two APFS volumes of one RAM disk container: the inner volume is mounted on
+/// a directory inside a folder of the outer volume.
+private struct NestedAPFSVolumes {
+    let scannedURL: URL
+    let innerURL: URL
+    private let device: String
+
+    init() throws {
+        let attachOutput = try RAMDiskVolume.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://1056768")
+        guard let device = attachOutput.split(whereSeparator: \.isWhitespace).first else {
+            throw TestFixtureError("hdiutil attach printed no device: \(attachOutput)")
+        }
+        self.device = String(device)
+        do {
+            let container = try Self.operationDisk(
+                RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "createContainer", self.device))
+            let name = "RadixBoundary-\(UUID().uuidString.prefix(8))"
+            let outer = try Self.operationDisk(
+                RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "addVolume", container, "APFS", name, "-nomount"))
+            let inner = try Self.operationDisk(
+                RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "addVolume", container, "APFS", name + "-Inner", "-nomount"))
+            try RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", outer)
+            let scannedURL = URL(filePath: "/Volumes/\(name)/Scanned", directoryHint: .isDirectory)
+            let innerURL = scannedURL.appending(path: "Mounted", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: innerURL, withIntermediateDirectories: true)
+            try RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", "-mountPoint", innerURL.path, inner)
+            self.scannedURL = scannedURL
+            self.innerURL = innerURL
+        } catch {
+            Self.detach(self.device)
+            throw error
+        }
+    }
+
+    func detach() {
+        Self.detach(device)
+    }
+
+    private static func detach(_ device: String) {
+        _ = try? RAMDiskVolume.run("/usr/bin/hdiutil", "detach", device, "-force")
+    }
+
+    private static func operationDisk(_ output: String) throws -> String {
+        guard let line = output.split(separator: "\n").first(where: { $0.hasPrefix("Disk from APFS operation: ") }),
+              let disk = line.split(separator: " ").last else {
+            throw TestFixtureError("diskutil apfs printed no disk: \(output)")
+        }
+        return String(disk)
     }
 }
