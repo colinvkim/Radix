@@ -378,6 +378,84 @@ struct FileTransferReconciliationCoordinatorTests {
         try await waitUntil("volume refreshed") { !harness.scan.isScanOperationInProgress }
         #expect(harness.scan.snapshot?.treeStore.node(id: fixture.sourceFile.id) == nil)
     }
+
+    @Test
+    func volumeTransferFromAFolderWithKnownHardLinksRescansTheVolumeFirst() async throws {
+        let path = "/transfer/root"
+        let sourceTarget = makeTestTarget(path + "/Source")
+        let file = makeTestFileNode(id: sourceTarget.id + "/payload.dat", name: "payload.dat", size: 10)
+        let linked = makeTestFileNode(id: sourceTarget.id + "/linked.dat", name: "linked.dat", linkCount: 2)
+        let source = makeTestDirectoryNode(id: sourceTarget.id, name: "Source", children: [file, linked])
+        let root = makeTestDirectoryNode(id: path, name: "root", children: [source])
+        let snapshot = makeTransferSnapshot(
+            target: makeTestTarget(path, kind: .volume),
+            store: FileTreeStore(root: root, childrenByID: [root.id: [source], source.id: [file, linked]]),
+            options: ScanOptions(includeHiddenFiles: true)
+        )
+        let harness = TransferReconciliationHarness()
+        defer { harness.cleanup() }
+        harness.storeAndDisplay(snapshot)
+        harness.reconciliation.fileTransferDidEnd(FileTransfer(snapshot: snapshot, nodes: [file], operation: .move))
+        try await waitUntil("volume refresh starts") { !harness.service.requests.isEmpty }
+        let request = try #require(harness.service.requests.first)
+        #expect(request.target == snapshot.target)
+        #expect(request.baseline?.id == snapshot.id)
+    }
+
+    @Test
+    func volumeTransferFromOutsideTheVolumeRescansTheVolume() async throws {
+        let fixture = makeTransferFixture(kind: .volume)
+        let outside = makeTransferFixture(path: "/elsewhere/root")
+        let harness = TransferReconciliationHarness()
+        defer { harness.cleanup() }
+        harness.storeAndDisplay(fixture.snapshot)
+        harness.reconciliation.fileTransferDidEnd(
+            FileTransfer(snapshot: fixture.snapshot, nodes: [outside.sourceFile], operation: .move)
+        )
+        try await waitUntil("volume refresh starts or settles") {
+            !harness.service.requests.isEmpty
+                || harness.cache.fileTransferReconciliationRequest(for: fixture.snapshot) == nil
+        }
+        let request = try #require(harness.service.requests.first)
+        #expect(request.target == fixture.snapshot.target)
+        #expect(request.baseline?.id == fixture.snapshot.id)
+
+        harness.service.finish(index: 0, snapshot: makeTransferFixture(kind: .volume, moved: true).snapshot)
+        try await waitUntil("volume refreshed") { !harness.scan.isScanOperationInProgress }
+        let refreshed = try #require(harness.scan.snapshot)
+        #expect(refreshed.treeStore.node(id: "/transfer/root/Destination/file.dat") != nil)
+        #expect(harness.cache.fileTransferReconciliationRequest(for: refreshed) == nil)
+    }
+
+    @Test
+    func volumeTransferWhoseSourceFolderVanishedRescansTheVolume() async throws {
+        let fixture = makeTransferFixture(kind: .volume)
+        let harness = TransferReconciliationHarness()
+        defer { harness.cleanup() }
+        harness.storeAndDisplay(fixture.snapshot)
+        harness.reconciliation.fileTransferDidEnd(fixture.transfer)
+        try await waitUntil("source folder refresh starts") { !harness.service.requests.isEmpty }
+        try #require(harness.service.requests[0].target == fixture.sourceTarget)
+
+        harness.service.fail(index: 0)
+        try await waitUntil("volume refresh starts or settles") {
+            harness.service.requests.count == 2 || !harness.scan.isScanOperationInProgress
+        }
+        #expect(harness.scan.scanErrorMessage == nil)
+        try #require(harness.service.requests.count == 2)
+        #expect(harness.service.requests[1].target == fixture.snapshot.target)
+        #expect(harness.service.requests[1].baseline?.id == fixture.snapshot.id)
+
+        let remaining = try fixture.snapshot.treeStore.removingSubtrees(rootedAt: [fixture.sourceTarget.id]) {}
+        harness.service.finish(index: 1, snapshot: makeTransferSnapshot(
+            target: fixture.snapshot.target, store: remaining, options: fixture.options
+        ))
+        try await waitUntil("volume refreshed") { !harness.scan.isScanOperationInProgress }
+        let refreshed = try #require(harness.scan.snapshot)
+        #expect(harness.scan.scanErrorMessage == nil)
+        #expect(refreshed.treeStore.node(id: fixture.sourceTarget.id) == nil)
+        #expect(harness.cache.fileTransferReconciliationRequest(for: refreshed) == nil)
+    }
 }
 
 enum TransferExpansionOutcome: CaseIterable, Sendable {
