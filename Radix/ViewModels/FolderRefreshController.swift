@@ -216,7 +216,6 @@ final class FolderRefreshController {
         }
     }
 
-    @concurrent
     private nonisolated static func prepareWatch(
         watcher: any FileSystemChangeWatching,
         targetURL: URL,
@@ -225,7 +224,13 @@ final class FolderRefreshController {
         rootPath: String,
         makeExclusionMatcher: @escaping @Sendable ([String], String) -> ScanExclusionMatcher
     ) async -> (AsyncThrowingStream<[FileSystemEventRecord], Error>, ScanExclusionMatcher) {
-        (watcher.changes(for: targetURL, since: checkpoint), makeExclusionMatcher(patterns, rootPath))
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let changes = watcher.changes(for: targetURL, since: checkpoint)
+                let matcher = makeExclusionMatcher(patterns, rootPath)
+                continuation.resume(returning: (changes, matcher))
+            }
+        }
     }
 
     private func receive(
