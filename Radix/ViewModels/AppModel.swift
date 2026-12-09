@@ -321,7 +321,7 @@ final class AppModel: ObservableObject {
     init(
         dependencies: AppDependencies = .live,
         completedScanCacheMaxTotalNodeCount: Int = 250_000,
-        currentAppVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        currentAppVersion: String? = AppModel.bundleShortVersion
     ) {
         self.dependencies = dependencies
         self.scanCoordinator = ScanCoordinator(scanService: dependencies.scanService)
@@ -733,7 +733,7 @@ final class AppModel: ObservableObject {
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
         showsDiscardPileReview = false
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         quickLookController.closePreview()
         scanCoordinator.restoreWorkspace(saved.scan)
         navigationModel.restore(saved.navigation)
@@ -841,13 +841,13 @@ final class AppModel: ObservableObject {
 
     private func dismissPresentation(_ kind: AppPresentationCoordinator.DestinationKind) {
         if let sourceURL = presentationCoordinator.cancel(kind: kind, canStartArchiveImport: canStartDeferredArchiveImport) {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
     private func resumeDeferredArchiveImportIfPossible() {
         if let sourceURL = presentationCoordinator.advance(canStartArchiveImport: canStartDeferredArchiveImport) {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
@@ -1041,7 +1041,7 @@ final class AppModel: ObservableObject {
         let progressReporter = ScanArchiveProgressReporter()
         let archiveService = dependencies.scanArchiveService
         let exportOptions = ScanArchiveExportOptions(
-            appVersion: Self.currentAppVersion(),
+            appVersion: Self.bundleShortVersion ?? "unknown",
             progressReporter: progressReporter
         )
         archiveWorkflow.start(
@@ -1098,20 +1098,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importScanSnapshot(from sourceURL: URL) {
-        beginImportScanSnapshot(from: sourceURL)
-    }
-
     /// Handles a document-open event. Unlike an explicit in-app import command,
     /// macOS can deliver this while another modal flow (notably onboarding) is
     /// active, so document opens are serialized instead of rejected or overlaid.
     func openScanSnapshotArchive(_ sourceURL: URL) {
         if presentationCoordinator.requestArchiveImport(sourceURL, canStartArchiveImport: canStartDeferredArchiveImport) == .startNow {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
-    private func beginImportScanSnapshot(from sourceURL: URL) {
+    func importScanSnapshot(from sourceURL: URL) {
         guard canImportScanSnapshot else {
             presentErrorMessage(importUnavailableMessage)
             return
@@ -1756,10 +1752,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func clearOptimisticTrashVisibility() {
-        trashFlow.clearOptimisticTrashVisibility()
-    }
-
     private func scheduleDeferredViewUpdate(
         _ kind: DeferredWorkKind,
         perform: @MainActor @Sendable @escaping (AppModel) -> Void
@@ -1898,7 +1890,7 @@ final class AppModel: ObservableObject {
         cancelDeferredNavigationAction()
         cancelDeferredNavigationContextUpdate()
         trashFlow.cancelPostTrashSnapshotRemoval()
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         sidebarScanCacheController.clearActiveScanTracking()
         if resetState, scanCoordinator.snapshot == nil {
@@ -2950,10 +2942,6 @@ final class AppModel: ObservableObject {
         node.isPackage && (node.descendantFileCount > 0 || node.allocatedSize > 0 || node.logicalSize > 0)
     }
 
-    private func validatedSelection(requiresDirectory: Bool = false) throws -> FileNodeRecord {
-        try validatedSelection(requiresDirectory: requiresDirectory, requiresLivePath: true)
-    }
-
     private func validatedSelection(
         requiresDirectory: Bool = false,
         requiresLivePath: Bool
@@ -3165,7 +3153,7 @@ final class AppModel: ObservableObject {
         pendingImportPreview = nil
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         sidebarModel.setActiveTargetID(isTourTarget ? nil : target.id)
 
         if !isTourTarget {
@@ -3201,7 +3189,7 @@ final class AppModel: ObservableObject {
         pendingImportPreview = nil
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         sidebarModel.setActiveTargetID(nil)
         quickLookController.closePreview()
     }
@@ -3474,9 +3462,7 @@ final class AppModel: ObservableObject {
         return sanitizedName.hasPrefix(".") ? "Radix \(sanitizedName)" : sanitizedName
     }
 
-    private static func currentAppVersion() -> String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-    }
+    static let bundleShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 }
 
 extension AppModel: AppQuickLookControllerDelegate {

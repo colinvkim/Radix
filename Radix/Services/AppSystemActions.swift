@@ -146,19 +146,6 @@ struct AppSystemActions {
 
     nonisolated static func isExistingDirectoryURL(_ url: URL) -> Bool {
         var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return false
-        }
-
-        if isDirectory.boolValue {
-            return true
-        }
-
-        do {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey])
-            return values.isDirectory == true
-        } catch {
-            return false
-        }
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 }
