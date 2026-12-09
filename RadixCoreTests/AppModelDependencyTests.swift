@@ -4164,7 +4164,8 @@ private final class NeverFinishingScanService: ScanEventStreaming, @unchecked Se
     func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
+        from baseline: ScanSnapshot,
+        relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
         scan(target: target, options: options)
     }
@@ -4214,7 +4215,8 @@ private final class ControlledAppModelScanService: ScanEventStreaming, @unchecke
     func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
+        from baseline: ScanSnapshot,
+        relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
         scan(target: target, options: options)
     }

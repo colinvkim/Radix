@@ -110,19 +110,6 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
     nonisolated func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
-    ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
-        rescan(
-            target: target,
-            options: options,
-            from: baseline,
-            relistingDirectoryPaths: []
-        )
-    }
-
-    nonisolated func rescan(
-        target: ScanTarget,
-        options: ScanOptions,
         from baseline: ScanSnapshot,
         relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {

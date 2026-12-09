@@ -481,12 +481,6 @@ private final class TransferControlledScanService: ScanEventStreaming, @unchecke
     }
 
     func rescan(
-        target: ScanTarget, options: ScanOptions, from baseline: ScanSnapshot
-    ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
-        rescan(target: target, options: options, from: baseline, relistingDirectoryPaths: [])
-    }
-
-    func rescan(
         target: ScanTarget, options: ScanOptions, from baseline: ScanSnapshot,
         relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {

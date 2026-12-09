@@ -21,11 +21,6 @@ nonisolated protocol ScanEventStreaming: Sendable {
     nonisolated func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
-    ) -> AsyncThrowingStream<ScanProgressEvent, Error>
-    nonisolated func rescan(
-        target: ScanTarget,
-        options: ScanOptions,
         from baseline: ScanSnapshot,
         relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error>
@@ -39,10 +34,9 @@ extension ScanEventStreaming {
     nonisolated func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot,
-        relistingDirectoryPaths: [String]
+        from baseline: ScanSnapshot
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
-        rescan(target: target, options: options, from: baseline)
+        rescan(target: target, options: options, from: baseline, relistingDirectoryPaths: [])
     }
 }
 
@@ -143,7 +137,7 @@ final class ScanCoordinator: ObservableObject {
             if oldValue != nil, expandingNodeID == nil { notifyWhenIdle() }
         }
     }
-    @Published private(set) var trashSafetyPolicy: TrashSafetyPolicy
+    @Published var trashSafetyPolicy: TrashSafetyPolicy
     @Published private(set) var scanCompletionNotice: ScanCompletionNotice?
     @Published private(set) var folderRescanState: FolderRescanState?
     @Published private(set) var backgroundRefreshManualRescanNodeIDs: Set<FileNodeRecord.ID> = []
@@ -266,10 +260,6 @@ final class ScanCoordinator: ObservableObject {
 
     var fileTreeStore: FileTreeStore? {
         snapshot?.treeStore
-    }
-
-    func replaceTrashSafetyPolicy(_ policy: TrashSafetyPolicy) {
-        trashSafetyPolicy = policy
     }
 
     func canRescanFolder(id nodeID: FileNodeRecord.ID) -> Bool {
@@ -638,7 +628,7 @@ final class ScanCoordinator: ObservableObject {
         scanErrorMessage = nil
         progress.executionMode = nil
         resetProgressThrottling()
-        apply(snapshot: snapshot)
+        publishSnapshot(snapshot, startsNewContext: true)
         completedScanSnapshot = snapshot.source.allowsFileMutation ? snapshot : nil
 
         var metrics = ScanMetrics()
@@ -691,8 +681,6 @@ final class ScanCoordinator: ObservableObject {
                 }
                 return true
             }
-            return false
-        } catch is CancellationError {
             return false
         } catch {
             return false
@@ -1147,7 +1135,7 @@ final class ScanCoordinator: ObservableObject {
         let onCompletion = activeScanCompletion
         let folderNodeID = folderRescanState?.origin.nodeID
         flushPendingProgress(operationID: scanID)
-        apply(snapshot: snapshot)
+        publishSnapshot(snapshot, startsNewContext: true)
         completedScanSnapshot = snapshot
 
         var completedMetrics = scanMetrics
@@ -1203,10 +1191,6 @@ final class ScanCoordinator: ObservableObject {
             self?.scanCompletionNotice = nil
             self?.completionNoticeDismissTask = nil
         }
-    }
-
-    private func apply(snapshot: ScanSnapshot) {
-        publishSnapshot(snapshot, startsNewContext: true)
     }
 
     private func publishSnapshot(
