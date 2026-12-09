@@ -118,7 +118,7 @@ struct TreemapChartView: View {
                     chartFrame: baseChartFrame,
                     contentFrame: viewportContentFrame
                 )
-                .id(chartModel.renderedLayoutVersion)
+                .id(chartModel.layoutReadiness.renderedLayoutID)
                 .transition(chartTransition)
                 .allowsHitTesting(false)
 
@@ -251,7 +251,7 @@ struct TreemapChartView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(chartTransitionAnimation, value: chartModel.renderedLayoutVersion)
+            .animation(chartTransitionAnimation, value: chartModel.layoutReadiness.renderedLayoutID)
             .onDisappear { viewport.stopAnimation() }
             .onChange(of: baseChartFrame) { _, nextFrame in
                 viewport.setTransform(
