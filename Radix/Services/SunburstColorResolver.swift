@@ -4,6 +4,16 @@ nonisolated enum SunburstColorRole: Hashable, Sendable {
     case normal
     case aggregate
     case freeSpace
+
+    init(nodeID: String?, isAggregate: Bool) {
+        if isAggregate {
+            self = .aggregate
+        } else if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
+            self = .freeSpace
+        } else {
+            self = .normal
+        }
+    }
 }
 
 nonisolated struct SunburstColorToken: Hashable, Sendable {

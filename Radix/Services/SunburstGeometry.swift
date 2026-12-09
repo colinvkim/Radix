@@ -132,7 +132,7 @@ nonisolated enum SunburstLayout {
                 siblingIndex: 0,
                 siblingCount: 1,
                 depth: depth,
-                role: colorRole(for: entry)
+                role: SunburstColorRole(nodeID: entry.nodeID, isAggregate: entry.isAggregate)
             )
             let segment = SunburstSegment(
                 id: entry.id,
@@ -190,97 +190,40 @@ nonisolated enum SunburstLayout {
         minimumAngle: Double,
         cancellationCheck: CancellationCheck
     ) throws -> [GroupEntry] {
-        guard children.count > 1 else {
-            return children.map {
-                GroupEntry(
-                    id: $0.id,
-                    nodeID: $0.id,
-                    label: $0.displayName,
-                    totalSize: max($0.allocatedSize, 0),
-                    layoutWeight: max($0.allocatedSize, 1),
-                    isAggregate: false,
-                    colorID: $0.id,
-                    node: $0
-                )
-            }
+        let (visible, grouped) = try DiskMapChildGrouping.group(
+            children,
+            cancellationCheck: cancellationCheck
+        ) { child in
+            totalAngle * (Double(max(child.allocatedSize, 1)) / max(denominator, 1)) < minimumAngle
         }
-
-        var visible: [GroupEntry] = []
-        var groupedCount = 0
-        var onlyGroupedChild: FileNodeRecord?
-        var groupedSize: Int64 = 0
-        var groupedLayoutWeight: Int64 = 0
-
-        for child in children {
-            try cancellationCheck()
-            let size = max(child.allocatedSize, 0)
-            let layoutWeight = max(size, 1)
-            let angle = totalAngle * (Double(layoutWeight) / max(denominator, 1))
-            if angle < minimumAngle {
-                groupedCount += 1
-                if groupedCount == 1 {
-                    onlyGroupedChild = child
-                } else {
-                    onlyGroupedChild = nil
-                }
-                groupedSize = ScanIntegerMath.addingClamped(groupedSize, size)
-                groupedLayoutWeight = ScanIntegerMath.addingClamped(groupedLayoutWeight, layoutWeight)
-            } else {
-                visible.append(
-                    GroupEntry(
-                        id: child.id,
-                        nodeID: child.id,
-                        label: child.displayName,
-                        totalSize: size,
-                        layoutWeight: layoutWeight,
-                        isAggregate: false,
-                        colorID: child.id,
-                        node: child
-                    )
-                )
-            }
-        }
-
-        if groupedCount > 1 {
+        var entries = visible.map(entry(for:))
+        if let grouped {
             let aggregateID = "aggregate-\(children[0].id)"
-            visible.append(
-                GroupEntry(
-                    id: aggregateID,
-                    nodeID: nil,
-                    label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
-                    totalSize: groupedSize,
-                    layoutWeight: groupedLayoutWeight,
-                    isAggregate: true,
-                    colorID: aggregateID,
-                    node: nil
-                )
-            )
-        } else if let onlyGroupedChild {
-            visible.append(
-                GroupEntry(
-                    id: onlyGroupedChild.id,
-                    nodeID: onlyGroupedChild.id,
-                    label: onlyGroupedChild.displayName,
-                    totalSize: max(onlyGroupedChild.allocatedSize, 0),
-                    layoutWeight: max(onlyGroupedChild.allocatedSize, 1),
-                    isAggregate: false,
-                    colorID: onlyGroupedChild.id,
-                    node: onlyGroupedChild
-                )
-            )
+            entries.append(GroupEntry(
+                id: aggregateID,
+                nodeID: nil,
+                label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
+                totalSize: grouped.size,
+                layoutWeight: grouped.layoutWeight,
+                isAggregate: true,
+                colorID: aggregateID,
+                node: nil
+            ))
         }
-
-        return visible
+        return entries
     }
 
-    private nonisolated static func colorRole(for entry: GroupEntry) -> SunburstColorRole {
-        if entry.isAggregate {
-            return .aggregate
-        }
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(entry.nodeID) {
-            return .freeSpace
-        }
-        return .normal
+    private nonisolated static func entry(for node: FileNodeRecord) -> GroupEntry {
+        GroupEntry(
+            id: node.id,
+            nodeID: node.id,
+            label: node.displayName,
+            totalSize: max(node.allocatedSize, 0),
+            layoutWeight: max(node.allocatedSize, 1),
+            isAggregate: false,
+            colorID: node.id,
+            node: node
+        )
     }
 
     private nonisolated struct GroupEntry {

@@ -139,7 +139,7 @@ nonisolated enum TreemapLayout {
                 siblingIndex: siblingIndex,
                 siblingCount: siblingCount,
                 depth: depth,
-                role: colorRole(for: entry)
+                role: SunburstColorRole(nodeID: entry.nodeID, isAggregate: entry.isAggregate)
             )
             segments.append(TreemapSegment(
                 id: entry.id,
@@ -200,47 +200,27 @@ nonisolated enum TreemapLayout {
             totalWeight += Double(max(child.allocatedSize, 1))
         }
         let availableArea = max(bounds.width * bounds.height, 1)
-        var visible: [Entry] = []
-        var groupedCount = 0
-        var onlyGroupedChild: FileNodeRecord?
-        var groupedSize: Int64 = 0
-
-        for child in children {
-            try cancellationCheck()
-            let layoutSize = max(child.allocatedSize, 1)
-            let projectedArea = availableArea * CGFloat(Double(layoutSize) / max(totalWeight, 1))
-            if projectedArea < minimumTileArea {
-                groupedCount += 1
-                if groupedCount == 1 {
-                    onlyGroupedChild = child
-                } else {
-                    onlyGroupedChild = nil
-                }
-                groupedSize = ScanIntegerMath.addingClamped(
-                    groupedSize,
-                    max(child.allocatedSize, 0)
-                )
-            } else {
-                visible.append(Entry(node: child))
-            }
+        let (visible, grouped) = try DiskMapChildGrouping.group(
+            children,
+            cancellationCheck: cancellationCheck
+        ) { child in
+            availableArea * CGFloat(Double(max(child.allocatedSize, 1)) / max(totalWeight, 1)) < minimumTileArea
         }
-
-        if groupedCount > 1 {
-            visible.append(Entry(
+        var entries = visible.map(Entry.init(node:))
+        if let grouped {
+            entries.append(Entry(
                 id: "treemap-aggregate-\(parentID)",
                 nodeID: nil,
                 label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
-                totalSize: groupedSize,
+                totalSize: grouped.size,
                 isAggregate: true,
-                groupedItemCount: groupedCount,
+                groupedItemCount: grouped.count,
                 colorID: "treemap-aggregate-\(parentID)",
                 node: nil
             ))
-        } else if let onlyGroupedChild {
-            visible.append(Entry(node: onlyGroupedChild))
         }
 
-        return try CancellableSort.sorted(&visible, cancellationCheck: cancellationCheck) {
+        return try CancellableSort.sorted(&entries, cancellationCheck: cancellationCheck) {
             if $0.totalSize == $1.totalSize {
                 return $0.id.localizedStandardCompare($1.id) == .orderedAscending
             }
@@ -404,12 +384,6 @@ nonisolated enum TreemapLayout {
             width: rect.width / size.width,
             height: rect.height / size.height
         )
-    }
-
-    private nonisolated static func colorRole(for entry: Entry) -> SunburstColorRole {
-        if entry.isAggregate { return .aggregate }
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(entry.nodeID) { return .freeSpace }
-        return .normal
     }
 
     private nonisolated static func colorableIndexes(
