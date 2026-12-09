@@ -44,10 +44,11 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
     }
     #endif
 
-    /// Cheap, synchronous pre-check mirroring `summaryDecisionIfNeeded`'s gating: whether the
-    /// directory is worth probing or summarizing at all. Runs no descendant I/O, so it
-    /// is safe to call on the scan scheduling loop before dispatching the (potentially
-    /// slow) `summaryDecisionIfNeeded` call off it.
+    private enum AtomicSummaryGate {
+        case immediateChildren
+        case descendantProbe
+    }
+
     func isAtomicSummaryCandidate(
         url: URL,
         childEntries: [DirectoryEntry],
@@ -57,21 +58,42 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
         allowsDescendantProbe: Bool = true,
         cancellationCheck: CancellationCheck
     ) throws -> Bool {
-        guard !childEntries.isEmpty else { return false }
+        try atomicSummaryGate(
+            childEntries: childEntries,
+            isNodeDependencyLayout: isNodeDependencyLayout,
+            minFileCount: minFileCount,
+            maxAverageFileSize: maxAverageFileSize,
+            allowsDescendantProbe: allowsDescendantProbe,
+            cancellationCheck: cancellationCheck
+        ) != nil
+    }
+
+    private func atomicSummaryGate(
+        childEntries: [DirectoryEntry],
+        isNodeDependencyLayout: Bool,
+        minFileCount: Int,
+        maxAverageFileSize: Int64,
+        allowsDescendantProbe: Bool,
+        cancellationCheck: CancellationCheck
+    ) throws -> AtomicSummaryGate? {
+        guard !childEntries.isEmpty else { return nil }
         if childEntries.count >= minFileCount,
            try immediateChildrenSuggestAtomicDirectory(
                childEntries,
                maxAverageFileSize: maxAverageFileSize,
                cancellationCheck: cancellationCheck
            ) {
-            return true
+            return .immediateChildren
         }
-        guard allowsDescendantProbe else { return false }
-        return shouldRunDescendantAtomicProbe(
-            childEntries: childEntries,
-            minFileCount: minFileCount,
-            isNodeDependencyLayout: isNodeDependencyLayout
-        )
+        guard allowsDescendantProbe,
+              shouldRunDescendantAtomicProbe(
+                  childEntries: childEntries,
+                  minFileCount: minFileCount,
+                  isNodeDependencyLayout: isNodeDependencyLayout
+              ) else {
+            return nil
+        }
+        return .descendantProbe
     }
 
     func summaryDecisionIfNeeded(
@@ -92,7 +114,14 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
         emissionState: inout ScanEmissionState
     ) async throws -> AtomicDirectorySummaryDecision {
         try cancellationCheck()
-        guard !childEntries.isEmpty else {
+        guard let gate = try atomicSummaryGate(
+            childEntries: childEntries,
+            isNodeDependencyLayout: isNodeDependencyLayout,
+            minFileCount: minFileCount,
+            maxAverageFileSize: maxAverageFileSize,
+            allowsDescendantProbe: true,
+            cancellationCheck: cancellationCheck
+        ) else {
             return AtomicDirectorySummaryDecision(
                 summary: nil,
                 reusableDirectoryListings: [:],
@@ -100,35 +129,35 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
             )
         }
 
-        let immediateCandidate: Bool
-        if childEntries.count >= minFileCount {
-            immediateCandidate = try immediateChildrenSuggestAtomicDirectory(
-                childEntries,
-                maxAverageFileSize: maxAverageFileSize,
-                cancellationCheck: cancellationCheck
-            )
-        } else {
-            immediateCandidate = false
-        }
-
-        let deepCandidate: Bool
-        var probeResumeState: AtomicDirectoryProbeResumeState? = nil
-        var reusableDirectoryListings: [String: AtomicDirectoryProbeListing] = [:]
-        var descendantProbeFullyExhausted = false
-        if immediateCandidate {
-            deepCandidate = true
-        } else {
-            guard shouldRunDescendantAtomicProbe(
-                childEntries: childEntries,
-                minFileCount: minFileCount,
-                isNodeDependencyLayout: isNodeDependencyLayout
-            ) else {
-                return AtomicDirectorySummaryDecision(
-                    summary: nil,
-                    reusableDirectoryListings: [:],
-                    descendantProbeFullyExhausted: false
-                )
+        let resumeState: AtomicDirectoryProbeResumeState?
+        switch gate {
+        case .immediateChildren:
+            let directDirectoryCount = childEntries.reduce(into: 0) { count, childEntry in
+                if childEntry.metadata?.isDirectory == true {
+                    count += 1
+                }
             }
+            if directDirectoryCount <= max(8, childEntries.count / 10) {
+                var partial = AtomicDirectorySummaryPartial()
+                partial.updateAccessibility(metadata.isReadable)
+                resumeState = AtomicDirectoryProbeResumeState(
+                    partial: partial,
+                    workItems: [AtomicSummaryWorkItem(
+                        url: url,
+                        treatPackagesAsDirectories: treatPackagesAsDirectories,
+                        ownerNodeID: url.path,
+                        expectedIdentity: expectedRootIdentity,
+                        volumeBoundaryPolicy: volumeBoundaryPolicy,
+                        bufferedEntries: childEntries,
+                        needsCursor: false,
+                        reloadsMissingBufferedMetadata: true
+                    )],
+                    visitedItemCount: 0
+                )
+            } else {
+                resumeState = nil
+            }
+        case .descendantProbe:
             let outcome = try descendantAtomicProbeProfile(
                 at: url,
                 rootEntries: childEntries,
@@ -144,77 +173,24 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
                 continuation: continuation,
                 emissionState: &emissionState
             )
-            deepCandidate = outcome.profile.suggestsAtomicDirectory(
+            let isAccepted = outcome.profile.suggestsAtomicDirectory(
                 minFileCount: minFileCount,
                 maxAverageFileSize: maxAverageFileSize
             )
             #if DEBUG
             profileReporter?(.probeCompleted(
                 visitedItemCount: outcome.visitedItemCount,
-                wasAccepted: deepCandidate
+                wasAccepted: isAccepted
             ))
             #endif
-            probeResumeState = deepCandidate ? outcome.resumeState : nil
-            if !deepCandidate {
-                reusableDirectoryListings = outcome.reusableDirectoryListings
-                descendantProbeFullyExhausted = outcome.fullyExhausted
+            guard isAccepted else {
+                return AtomicDirectorySummaryDecision(
+                    summary: nil,
+                    reusableDirectoryListings: outcome.reusableDirectoryListings,
+                    descendantProbeFullyExhausted: outcome.fullyExhausted
+                )
             }
-        }
-
-        guard deepCandidate else {
-            return AtomicDirectorySummaryDecision(
-                summary: nil,
-                reusableDirectoryListings: reusableDirectoryListings,
-                descendantProbeFullyExhausted: descendantProbeFullyExhausted
-            )
-        }
-
-        let directDirectoryCount = childEntries.reduce(into: 0) { count, childEntry in
-            if childEntry.metadata?.isDirectory == true {
-                count += 1
-            }
-        }
-        let canReuseImmediateEntries = immediateCandidate && directDirectoryCount <= max(8, childEntries.count / 10)
-        if canReuseImmediateEntries {
-            var partial = AtomicDirectorySummaryPartial()
-            partial.updateAccessibility(metadata.isReadable)
-            let resumeState = AtomicDirectoryProbeResumeState(
-                partial: partial,
-                workItems: [AtomicSummaryWorkItem(
-                    url: url,
-                    treatPackagesAsDirectories: treatPackagesAsDirectories,
-                    ownerNodeID: url.path,
-                    expectedIdentity: expectedRootIdentity,
-                    volumeBoundaryPolicy: volumeBoundaryPolicy,
-                    bufferedEntries: childEntries,
-                    needsCursor: false,
-                    reloadsMissingBufferedMetadata: true
-                )],
-                visitedItemCount: 0
-            )
-            let summary = try await summarize(
-                at: url,
-                includeHiddenFiles: includeHiddenFiles,
-                treatPackagesAsDirectories: treatPackagesAsDirectories,
-                progressWeight: progressWeight,
-                progressKind: .autoSummary,
-                representedItemCount: childEntries.count,
-                ownerNodeID: url.path,
-                expectedRootIdentity: expectedRootIdentity,
-                exclusionMatcher: exclusionMatcher,
-                cancellationCheck: cancellationCheck,
-                metrics: metrics,
-                continuation: continuation,
-                resumeState: resumeState
-            )
-            #if DEBUG
-            reportCreatedSummary(summary)
-            #endif
-            return AtomicDirectorySummaryDecision(
-                summary: summary,
-                reusableDirectoryListings: [:],
-                descendantProbeFullyExhausted: false
-            )
+            resumeState = outcome.resumeState
         }
 
         let summary = try await summarize(
@@ -230,10 +206,12 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
             cancellationCheck: cancellationCheck,
             metrics: metrics,
             continuation: continuation,
-            resumeState: probeResumeState
+            resumeState: resumeState
         )
         #if DEBUG
-        reportCreatedSummary(summary)
+        profileReporter?(.directorySummarized(
+            descendantFileCount: summary.descendantFileCount
+        ))
         #endif
         return AtomicDirectorySummaryDecision(
             summary: summary,
@@ -242,18 +220,6 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
         )
     }
 
-    #if DEBUG
-    private func reportCreatedSummary(_ summary: AtomicDirectorySummary) {
-        profileReporter?(.directorySummarized(
-            descendantFileCount: summary.descendantFileCount
-        ))
-    }
-    #endif
-
-    /// Performs a fast recursive summary of a directory's size and file count.
-    /// - Parameters:
-    ///   - url: The directory to summarize.
-    ///   - includeHiddenFiles: Whether to include hidden files in the summary.
     func summarize(
         at url: URL,
         includeHiddenFiles: Bool = true,
