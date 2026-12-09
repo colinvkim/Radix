@@ -513,14 +513,24 @@ final class ScanCoordinator: ObservableObject {
         options: ScanOptions,
         operationID: UUID
     ) async throws -> ScanSnapshot? {
-        var options = options
-        if options.exclusionRootPath == nil {
-            options.exclusionRootPath = baseline.target.url.path
+        func rescanningVolume() async throws -> ScanSnapshot? {
+            try await finishedSnapshot(
+                of: scanService.rescan(
+                    target: baseline.target, options: options, from: baseline,
+                    relistingDirectoryPaths: paths
+                ),
+                operationID: operationID
+            )
         }
         let store = baseline.treeStore
-        let folders = store.topLevelNodeIDs(from: paths.filter { $0 != store.rootID })
-            .compactMap { store.node(id: $0) }
-            .filter(\.isDirectory)
+        guard paths.allSatisfy({ $0 != store.rootID && store.node(id: $0)?.isDirectory == true }) else {
+            return try await rescanningVolume()
+        }
+        var subtreeOptions = options
+        if subtreeOptions.exclusionRootPath == nil {
+            subtreeOptions.exclusionRootPath = baseline.target.url.path
+        }
+        let folders = store.topLevelNodeIDs(from: paths).compactMap { store.node(id: $0) }
         let capacity = await volumeCapacityProvider(baseline.target.url)
         var refreshed = baseline
         for folder in folders {
@@ -528,7 +538,7 @@ final class ScanCoordinator: ObservableObject {
                 of: scanService.scanSubtree(
                     target: ScanTarget(url: folder.url, kind: .folder),
                     preservingBehaviorOf: baseline.target,
-                    options: ScanEngine.subtreeScanOptions(options, at: folder.url, scanTarget: baseline.target),
+                    options: ScanEngine.subtreeScanOptions(subtreeOptions, at: folder.url, scanTarget: baseline.target),
                     preservingExpansionsFrom: baseline
                 ),
                 operationID: operationID
@@ -544,7 +554,7 @@ final class ScanCoordinator: ObservableObject {
                 ) else { return nil }
                 refreshed = updated
             } catch ScanSnapshotTransformError.sharedAllocationRequiresFullScan {
-                return nil
+                return try await rescanningVolume()
             }
         }
         return refreshed
