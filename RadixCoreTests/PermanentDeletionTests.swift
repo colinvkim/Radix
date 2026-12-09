@@ -360,6 +360,55 @@ struct PermanentDeletionTests {
         #expect(manager.fileExists(atPath: added.path))
     }
 
+    enum LateAddition: CaseIterable {
+        case inSelectedFolder, inNestedFolder
+    }
+
+    @Test(arguments: LateAddition.allCases)
+    func leavesEntryAddedAfterTheChangeCheckStarted(location: LateAddition) async throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        let nested = folder.appending(path: "nested", directoryHint: .isDirectory)
+        try manager.createDirectory(at: nested, withIntermediateDirectories: true)
+        try Data([1]).write(to: nested.appending(path: "scanned"))
+        let added = (location == .inSelectedFolder ? folder : nested).appending(path: "added")
+        let contents = Data("added during deletion".utf8)
+        let node = try scannedNode(at: folder)
+
+        // Covered marks are verified after the change check and before removal.
+        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in
+            do { try contents.write(to: added) } catch { Issue.record(error) }
+            return []
+        }
+
+        if case .removed = outcome {
+            Issue.record("Deletion must stop at an entry that changed after the confirmation was prepared.")
+        }
+        #expect(try Data(contentsOf: added) == contents)
+    }
+
+    @Test
+    func deletesFolderHoldingTwoLinksToOneFile() async throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        try Data([1]).write(to: folder.appending(path: "first"))
+        try manager.linkItem(at: folder.appending(path: "first"), to: folder.appending(path: "second"))
+        let node = try scannedNode(at: folder)
+
+        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in [] }
+
+        guard case .removed = outcome else {
+            Issue.record("Unlinking the first link is Radix's own change, so the second link must still be deleted.")
+            return
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
     private func makeCanonicalTemporaryDirectory() throws -> URL {
         let url = try makeTemporaryDirectory()
         let path = try #require(url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)

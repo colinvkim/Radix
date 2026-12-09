@@ -2476,6 +2476,42 @@ struct AppModelDependencyTests {
         #expect(model.lastErrorMessage == nil)
     }
 
+    @Test
+    func testPermanentDeletionRemovesTwoMarkedHardLinksToOneFile() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let firstURL = fixture.appending(path: "first")
+        let secondURL = fixture.appending(path: "second")
+        try Data([1]).write(to: firstURL)
+        try manager.linkItem(at: firstURL, to: secondURL)
+        let loader = ScanMetadataLoader()
+        let links = try [firstURL, secondURL].map { url in
+            makeTestFileNode(id: url.path, name: url.lastPathComponent, fileIdentity: try loader.fileSystemIdentity(at: url))
+        }
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: links)
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: links])
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.contentsChangedSince = { try PermanentDeletion.contentsChanged(at: $0, since: $1) }
+        actions.deletePermanently = PermanentDeletion.remove
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile(links))
+
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        try #require(model.pendingTrashSelection?.nodes == links)
+        model.confirmPendingCleanup(.deletePermanently)
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(model.lastErrorMessage == nil)
+        #expect(!manager.fileExists(atPath: firstURL.path))
+        #expect(!manager.fileExists(atPath: secondURL.path))
+        #expect(model.discardPile.isEmpty)
+    }
+
     enum CleanupWindowState: CaseIterable {
         case active, closed, backgroundWithScan
     }

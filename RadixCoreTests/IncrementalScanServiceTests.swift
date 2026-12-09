@@ -660,6 +660,47 @@ struct IncrementalScanServiceTests {
         #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
     }
 
+    @Test(arguments: [false, true]) @MainActor
+    func testMarkFromRefreshFlagsFolderChangedAfterTheEventCutoff(otherFolderChanged: Bool) async throws {
+        let rootURL = try makeIncrementalTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let markedURL = rootURL.appending(path: "Marked", directoryHint: .isDirectory)
+        let otherURL = rootURL.appending(path: "Other", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: markedURL, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: otherURL, withIntermediateDirectories: false)
+        try Data([1]).write(to: markedURL.appending(path: "scanned.dat"))
+        let lateURL = markedURL.appending(path: "late.dat")
+        let createdURL = otherURL.appending(path: "created.dat")
+        // The history request runs after the cutoff, so the event for the late
+        // file is left for the next refresh.
+        let provider = IncrementalHistoryStub(
+            checkpoints: [checkpoint(10), checkpoint(20)],
+            events: otherFolderChanged
+                ? [FileSystemEventRecord(path: createdURL.path, eventID: 15, flags: [.itemCreated, .itemIsFile])]
+                : [],
+            beforeReturningHistory: { try Data([2]).write(to: lateURL) }
+        )
+        let service = IncrementalScanService(eventHistoryProvider: provider)
+        let target = ScanTarget(url: rootURL)
+        let baseline = try await finishedIncrementalSnapshot(from: service.scan(target: target, options: ScanOptions()))
+        if otherFolderChanged { try Data([3]).write(to: createdURL) }
+
+        let result = try await incrementalScanResult(
+            from: service.rescan(target: target, options: ScanOptions(), from: baseline)
+        )
+        #expect(result.executionModes == [otherFolderChanged ? .incremental : .incrementalNoChanges])
+        #expect(result.snapshot.treeStore.node(id: lateURL.path) == nil)
+
+        let marked = try #require(result.snapshot.treeStore.node(id: markedURL.path))
+        let pile = TrashFlowController().discardPileAdding([marked], in: result.snapshot).pile
+        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
+            marks: pile.marks, action: .deletePermanently, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, contentsChanged: PermanentDeletion.contentsChanged
+        )
+        #expect(preview.nodes == [marked])
+        #expect(preview.discardPileBatch?.changedSinceScan == [marked.id])
+    }
+
     @Test
     func testRootShallowRelistAppliesMixedMembershipChanges() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
