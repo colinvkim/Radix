@@ -329,7 +329,7 @@ final class FileBrowserModel: ObservableObject {
         )
 
         setIsSearchingEntireScan(true)
-        searchTask = Task.detached(priority: .userInitiated) { [weak self, searchService, displayService, releases] in
+        searchTask = Task.detached(priority: .userInitiated) { [weak self, searchService, releases] in
             do {
                 try await Task.sleep(for: debounceDuration)
                 await releases.waitForPendingReleases()
@@ -338,12 +338,12 @@ final class FileBrowserModel: ObservableObject {
                     snapshotID: snapshotID,
                     treeStore: fileTreeStore,
                     query: query,
-                    sortOrder: sortOrder
+                    sortOrder: sortOrder,
+                    excludingSubtreesRootedAt: hiddenNodeIDs
                 )
-                let projection = try await displayService.projection(
-                    matchedNodes,
-                    hiddenNodeIDs: hiddenNodeIDs,
-                    fileTreeStore: fileTreeStore
+                let projection = try FileBrowserDisplayProjection(
+                    nodes: matchedNodes,
+                    cancellationCheck: { try Task.checkCancellation() }
                 )
                 try Task.checkCancellation()
 
