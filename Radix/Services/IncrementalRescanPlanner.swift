@@ -15,6 +15,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
         target: ScanTarget,
         treeStore: FileTreeStore,
         exclusionMatcher: ScanExclusionMatcher? = nil,
+        includeHiddenFiles: Bool = true,
         relistingDirectoryPaths: [String] = []
     ) -> IncrementalRescanPlan {
         let targetPath = Self.normalizedDirectoryPath(target.url.path)
@@ -41,11 +42,12 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
             } else {
                 knownIsDirectory = nil
             }
-            if let knownIsDirectory,
-               exclusionMatcher?.excludesKnownNormalizedPath(
-                   eventPath,
-                   isDirectory: knownIsDirectory
-               ) == true {
+            if exclusionMatcher?.excludesKnownNormalizedPathOrAncestor(
+                eventPath,
+                below: targetPath,
+                isDirectory: knownIsDirectory,
+                includeHiddenFiles: includeHiddenFiles
+            ) == true {
                 continue
             }
             if event.flags.contains(.itemCloned) {
@@ -116,9 +118,11 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
             guard Self.path(directoryPath, isEqualToOrDescendantOf: targetPath) else {
                 continue
             }
-            if exclusionMatcher?.excludesKnownNormalizedPath(
+            if exclusionMatcher?.excludesKnownNormalizedPathOrAncestor(
                 directoryPath,
-                isDirectory: true
+                below: targetPath,
+                isDirectory: true,
+                includeHiddenFiles: includeHiddenFiles
             ) == true {
                 continue
             }

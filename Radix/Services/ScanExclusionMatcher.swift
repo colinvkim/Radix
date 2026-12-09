@@ -50,6 +50,29 @@ nonisolated struct ScanExclusionMatcher: Sendable {
         return excludes(normalizedPath: path, isDirectory: isDirectory)
     }
 
+    func excludesKnownNormalizedPathOrAncestor(
+        _ path: String,
+        below scanRootPath: String,
+        isDirectory: Bool?,
+        includeHiddenFiles: Bool
+    ) -> Bool {
+        guard hasActiveRule || !includeHiddenFiles else { return false }
+        let prefix = scanRootPath == "/" ? scanRootPath : scanRootPath + "/"
+        guard path.hasPrefix(prefix) else { return false }
+        let components = path.dropFirst(prefix.count).split(separator: "/")
+        var componentPath = scanRootPath
+        for (index, component) in components.enumerated() {
+            if !includeHiddenFiles, component.hasPrefix(".") { return true }
+            componentPath = componentPath == "/" ? "/" + component : componentPath + "/" + component
+            let componentIsDirectory = index < components.count - 1 ? true : isDirectory
+            if let componentIsDirectory,
+               excludesKnownNormalizedPath(componentPath, isDirectory: componentIsDirectory) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Matches a validated child name without constructing its full path when
     /// all active rules are basename-only.
     func excludesKnownNormalizedChild(
