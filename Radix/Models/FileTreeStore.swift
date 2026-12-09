@@ -701,38 +701,12 @@ nonisolated struct FileTreeStore: Sendable {
         )
     }
 
-    private nonisolated init(
-        verifiedRootIndex rootIndex: FileTreeNodeIndex,
-        nodes: [FileNodeRecord],
-        parentRawIndices: [UInt32],
-        childSpans: [FileTreeChildSpan],
-        childIndices: [FileTreeNodeIndex],
-        orderedNodeIndices: [FileTreeNodeIndex],
-        aggregateStats: ScanAggregateStats
-    ) {
-        let topologyArena = FileTreeTopologyArena(
-            verifiedRootIndex: rootIndex,
-            nodes: nodes,
-            parentRawIndices: parentRawIndices,
-            childSpans: childSpans,
-            childIndices: childIndices,
-            orderedNodeIndices: orderedNodeIndices
-        )
-        let rootOffset = Int(rootIndex.rawValue)
-        precondition(nodes.indices.contains(rootOffset), "Verified FileTreeStore root is missing.")
-        self.init(
-            rootID: nodes[rootOffset].id,
-            nodeRecords: nodes,
-            topologyArena: topologyArena,
-            aggregateStats: aggregateStats
-        )
-    }
-
     /// Fast construction for scanner output with a precomputed traversal order.
+    /// Without `indexByNodeID`, the node index is rebuilt from `nodes`.
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        indexByNodeID: [String: FileTreeNodeIndex],
+        indexByNodeID: [String: FileTreeNodeIndex]? = nil,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -2424,21 +2398,10 @@ nonisolated struct FileTreeStore: Sendable {
             statsAccumulator: &statsAccumulator,
             cancellationCheck: cancellationCheck
         )
-        if let indexByNodeID {
-            return FileTreeStore(
-                verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
-                nodes: nodes,
-                indexByNodeID: indexByNodeID,
-                parentRawIndices: parentRawIndices,
-                childSpans: childSpans,
-                childIndices: childIndices,
-                orderedNodeIndices: orderedNodeIndices,
-                aggregateStats: statsAccumulator.stats(root: nodes[0])
-            )
-        }
         return FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
+            indexByNodeID: indexByNodeID,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
