@@ -153,9 +153,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var isExportPanelPresented = false
     @Published var lastErrorMessage: String? {
         didSet {
-            if lastErrorMessage == nil {
-                errorSource = .action(title: nil)
-            }
             synchronizeErrorPresentation()
         }
     }
