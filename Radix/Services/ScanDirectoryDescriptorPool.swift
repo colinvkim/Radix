@@ -247,12 +247,9 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
 
     private func evictOneLease(excluding excludedLease: Lease?) -> Bool {
         lock.lock()
-        let candidate = activeLeases.values.compactMap(\.value).first { lease in
-            guard let excludedLease else { return true }
-            return lease !== excludedLease
-        }
+        let leases = activeLeases.values.compactMap(\.value)
         lock.unlock()
-        guard let candidate else { return false }
+        guard let candidate = leases.first(where: { $0 !== excludedLease }) else { return false }
         candidate.close()
         return true
     }
