@@ -720,13 +720,14 @@ final class TrashFlowController {
 
         confirmedPermanentDeletion = Task(priority: .userInitiated) { [weak self] in
             var completed = CompletedPermanentDeletion()
+            var changeCheck = PermanentDeletion.ChangeCheck(since: batch.preparedAt)
             for node in nodes {
                 do {
                     try Task.checkCancellation()
                     guard let url = batch.resolvedURLsByOperationID[node.id] else {
                         throw FileActionError.unsupported
                     }
-                    switch try await delete(node, url, batch.preparedAt, { batch.verifyCoveredMarks(for: node, matches: $0) }) {
+                    switch try await delete(node, url, &changeCheck, { batch.verifyCoveredMarks(for: node, matches: $0) }) {
                     case .removed(let coveredMarks):
                         completed.removedNodes.append(node)
                         completed.removedNodes.append(contentsOf: coveredMarks)

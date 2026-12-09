@@ -27,7 +27,7 @@ enum ScanOpenPanel {
 @MainActor
 struct AppSystemActions {
     typealias DeletePermanently = @MainActor (
-        FileNodeRecord, URL, _ unchangedSince: Date, @escaping PermanentDeletion.VerifyCoveredMarks
+        FileNodeRecord, URL, inout PermanentDeletion.ChangeCheck, @escaping PermanentDeletion.VerifyCoveredMarks
     ) async throws -> PermanentDeletion.Outcome
 
     var open: (URL) throws -> Void

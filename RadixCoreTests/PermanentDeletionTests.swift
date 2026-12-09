@@ -24,7 +24,7 @@ struct PermanentDeletionTests {
         let childNode = try scannedNode(at: child)
         let folderNode = try scannedNode(at: folder)
 
-        let outcome = try await PermanentDeletion.remove(folderNode, at: folder, unchangedSince: .now) { matches in
+        let outcome = try await remove(folderNode, at: folder) { matches in
             matches(childNode, "Nested/child") ? [childNode] : []
         }
 
@@ -49,7 +49,7 @@ struct PermanentDeletionTests {
         try contents.write(to: target)
         try fileManager.createSymbolicLink(atPath: link.path, withDestinationPath: target.lastPathComponent)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: link), at: link, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(scannedNode(at: link), at: link) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The confirmed symbolic link was not removed.")
@@ -73,7 +73,7 @@ struct PermanentDeletionTests {
         try fileManager.moveItem(at: target, to: moved)
         try replacement.write(to: target)
 
-        let outcome = try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(node, at: target) { _ in [] }
 
         guard case .unchanged(.mismatch) = outcome else {
             Issue.record("Deletion must reject the replacement and report a changed identity.")
@@ -100,7 +100,7 @@ struct PermanentDeletionTests {
             fileIdentity: FileIdentity(resourceIdentifier: identifier, birthTime: birthTime)
         )
 
-        let outcome = try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(node, at: target) { _ in [] }
 
         guard case .unchanged(.missingScannedIdentity) = outcome else {
             Issue.record("Permanent deletion requires scan evidence tied to a native file identity.")
@@ -120,7 +120,7 @@ struct PermanentDeletionTests {
         try contents.write(to: target)
         try fileManager.linkItem(at: target, to: retained)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(scannedNode(at: target), at: target) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The selected hard link was not removed.")
@@ -146,7 +146,7 @@ struct PermanentDeletionTests {
         try Data().write(to: child)
         try #require(chmod(locked.path, 0o500) == 0)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(scannedNode(at: target), at: target) { _ in [] }
 
         guard case .incomplete(let error) = outcome else {
             Issue.record("The partially removed folder must be reported as incomplete.")
@@ -171,7 +171,7 @@ struct PermanentDeletionTests {
 
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await PermanentDeletion.remove(node, at: target, unchangedSince: .now) { _ in [] }
+            return try await remove(node, at: target) { _ in [] }
         }
 
         await #expect(throws: CancellationError.self) { try await task.value }
@@ -191,7 +191,7 @@ struct PermanentDeletionTests {
         let node = try scannedNode(at: folder)
 
         let task = Task {
-            try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in
+            try await remove(node, at: folder) { _ in
                 withUnsafeCurrentTask { $0?.cancel() }
                 return []
             }
@@ -216,7 +216,7 @@ struct PermanentDeletionTests {
         try contents.write(to: child)
         let node = try scannedNode(at: selected)
 
-        let outcome = try await PermanentDeletion.remove(node, at: selected, unchangedSince: .now) { _ in
+        let outcome = try await remove(node, at: selected) { _ in
             let original = moveParent ? parent : selected
             do {
                 try FileManager.default.moveItem(at: original, to: moved)
@@ -256,7 +256,7 @@ struct PermanentDeletionTests {
             close(file)
         }
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(scannedNode(at: target), at: target) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("The deeply nested folder was not removed.")
@@ -277,7 +277,7 @@ struct PermanentDeletionTests {
         try Data().write(to: child)
         let childNode = try scannedNode(at: child)
 
-        let outcome = try await PermanentDeletion.remove(scannedNode(at: target), at: target, unchangedSince: .now) { matches in
+        let outcome = try await remove(scannedNode(at: target), at: target) { matches in
             matches(childNode, "covered") ? [childNode] : []
         }
 
@@ -350,7 +350,7 @@ struct PermanentDeletionTests {
         let confirmedAt = Date.now
         try Data([2]).write(to: added)
 
-        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: confirmedAt) { _ in [] }
+        let outcome = try await remove(node, at: folder, unchangedSince: confirmedAt) { _ in [] }
 
         guard case .unchanged(.mismatch) = outcome else {
             Issue.record("A folder that changed after confirmation should be reported as changed.")
@@ -378,7 +378,7 @@ struct PermanentDeletionTests {
         let node = try scannedNode(at: folder)
 
         // Covered marks are verified after the change check and before removal.
-        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in
+        let outcome = try await remove(node, at: folder) { _ in
             do { try contents.write(to: added) } catch { Issue.record(error) }
             return []
         }
@@ -400,13 +400,58 @@ struct PermanentDeletionTests {
         try manager.linkItem(at: folder.appending(path: "first"), to: folder.appending(path: "second"))
         let node = try scannedNode(at: folder)
 
-        let outcome = try await PermanentDeletion.remove(node, at: folder, unchangedSince: .now) { _ in [] }
+        let outcome = try await remove(node, at: folder) { _ in [] }
 
         guard case .removed = outcome else {
             Issue.record("Unlinking the first link is Radix's own change, so the second link must still be deleted.")
             return
         }
         #expect(try manager.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    @Test
+    func leavesHardLinkWrittenAfterTheBatchRemovedAnotherLink() async throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let first = root.appending(path: "first")
+        let second = root.appending(path: "second")
+        try Data([1]).write(to: first)
+        try manager.linkItem(at: first, to: second)
+        let firstNode = try scannedNode(at: first)
+        let secondNode = try scannedNode(at: second)
+        var changeCheck = PermanentDeletion.ChangeCheck(since: .now)
+
+        let firstOutcome = try await PermanentDeletion.remove(
+            firstNode, at: first, changeCheck: &changeCheck
+        ) { _ in [] }
+        guard case .removed = firstOutcome else {
+            Issue.record("The first link was not removed.")
+            return
+        }
+        let written = Data("written after the first removal".utf8)
+        try written.write(to: second)
+        let secondOutcome = try await PermanentDeletion.remove(
+            secondNode, at: second, changeCheck: &changeCheck
+        ) { _ in [] }
+
+        guard case .unchanged(.mismatch) = secondOutcome else {
+            Issue.record("A write after Radix removed the other link is an outside change.")
+            return
+        }
+        #expect(try Data(contentsOf: second) == written)
+    }
+
+    private func remove(
+        _ node: FileNodeRecord,
+        at url: URL,
+        unchangedSince date: Date = .now,
+        verifiedCoveredMarks: PermanentDeletion.VerifyCoveredMarks
+    ) async throws -> PermanentDeletion.Outcome {
+        var changeCheck = PermanentDeletion.ChangeCheck(since: date)
+        return try await PermanentDeletion.remove(
+            node, at: url, changeCheck: &changeCheck, verifiedCoveredMarks: verifiedCoveredMarks
+        )
     }
 
     private func makeCanonicalTemporaryDirectory() throws -> URL {

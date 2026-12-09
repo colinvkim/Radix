@@ -2372,10 +2372,10 @@ struct AppModelDependencyTests {
         let gate = AsyncStream<Void>.makeStream()
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
-        actions.deletePermanently = { node, url, unchangedSince, verifyCoveredMarks in
+        actions.deletePermanently = { node, url, changeCheck, verifyCoveredMarks in
             for await _ in gate.stream {}
             return try await PermanentDeletion.remove(
-                node, at: url, unchangedSince: unchangedSince, verifiedCoveredMarks: verifyCoveredMarks
+                node, at: url, changeCheck: &changeCheck, verifiedCoveredMarks: verifyCoveredMarks
             )
         }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
