@@ -394,17 +394,13 @@ private struct ArchiveOperationBanner: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             .overlay {
-                if shouldShimmerMessage {
+                if !reduceMotion {
                     ShimmeringTextHighlight(
                         text: operation.message,
                         font: .caption
                     )
                 }
             }
-    }
-
-    private var shouldShimmerMessage: Bool {
-        (operation.kind == .import || operation.kind == .importPreview || operation.kind == .export || operation.kind == .compare) && !reduceMotion
     }
 
     @ViewBuilder
