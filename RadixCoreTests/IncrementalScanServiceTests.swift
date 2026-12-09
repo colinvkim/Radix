@@ -660,6 +660,35 @@ struct IncrementalScanServiceTests {
         #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
     }
 
+    @Test(arguments: ["node_modules/pkg/index.js", ".git/objects/blob"])
+    func testSharedAllocationEventBeneathSkippedDirectoryLeavesScanUnchanged(relativePath: String) async throws {
+        let rootURL = try makeIncrementalTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let changedURL = rootURL.appending(path: relativePath)
+        try FileManager.default.createDirectory(
+            at: changedURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data([0x1]).write(to: changedURL)
+
+        let service = IncrementalScanService(eventHistoryProvider: IncrementalHistoryStub(
+            checkpoints: [checkpoint(10), checkpoint(20)],
+            events: [FileSystemEventRecord(
+                path: changedURL.path, eventID: 15,
+                flags: [.itemModified, .itemIsFile, .itemCloned, .itemIsHardLink]
+            )]
+        ))
+        let target = ScanTarget(url: rootURL)
+        let options = ScanOptions(exclusionPatterns: ["node_modules/"])
+        let baseline = try await finishedIncrementalSnapshot(from: service.scan(target: target, options: options))
+
+        let result = try await incrementalScanResult(
+            from: service.rescan(target: target, options: options, from: baseline)
+        )
+
+        #expect(result.executionModes == [.incrementalNoChanges])
+        #expect(result.snapshot.treeStore.contentID == baseline.treeStore.contentID)
+    }
+
     @Test
     func testRootShallowRelistAppliesMixedMembershipChanges() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
