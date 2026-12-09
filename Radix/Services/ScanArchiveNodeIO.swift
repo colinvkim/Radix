@@ -28,6 +28,41 @@ nonisolated private struct ScanArchiveCompactTopology {
     let parentsPrecedeChildren: Bool
 }
 
+nonisolated private struct ScanArchiveCompactNodes {
+    let topology: ScanArchiveCompactTopology
+    private(set) var nodes: [FileNodeRecord] = []
+    private var indexByNodeID: [String: FileTreeNodeIndex] = [:]
+
+    init(topology: ScanArchiveCompactTopology, capacity: Int) {
+        self.topology = topology
+        nodes.reserveCapacity(capacity)
+        indexByNodeID.reserveCapacity(capacity)
+    }
+
+    mutating func append(_ node: FileNodeRecord) throws {
+        let ordinal = nodes.count
+        if topology.childSpans[ordinal].count > 0, !node.isDirectory {
+            throw ScanArchiveError.topology(localized: "non-directory node ordinal \(ordinal) has children")
+        }
+        guard indexByNodeID.updateValue(FileTreeNodeIndex(rawValue: UInt32(ordinal)), forKey: node.id) == nil else {
+            throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
+        }
+        nodes.append(node)
+    }
+
+    mutating func makeTreeStore() -> FileTreeStore {
+        FileTreeStore(
+            verifiedRootIndex: FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal)),
+            nodes: &nodes,
+            indexByNodeID: indexByNodeID,
+            parentRawIndices: topology.parentRawIndices,
+            childSpans: topology.childSpans,
+            childIndices: topology.childIndices,
+            orderedNodeIndices: topology.orderedNodeIndices
+        )
+    }
+}
+
 nonisolated private enum ScanArchiveNodeOrdinalLookup {
     case dense([Int])
     case sparse([FileTreeNodeIndex: Int])
@@ -507,91 +542,35 @@ extension ScanArchiveService {
         expectedTargetPath: String,
         progressReporter: ScanArchiveProgressReporter?
     ) async throws -> FileTreeStore {
-        let noParent = UInt32.max
-
         var locations = Array<ScanArchiveNodeLocation?>(repeating: nil, count: records.count)
-
-        func makeLocation(at ordinal: Int, parent: ScanArchiveNodeLocation?) throws -> ScanArchiveNodeLocation {
-            let record = records[ordinal]
-            return try compactNodeLocation(
-                record,
+        for (position, nodeIndex) in topology.orderedNodeIndices.enumerated() {
+            if position.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
+            let ordinal = Int(nodeIndex.rawValue)
+            locations[ordinal] = try compactNodeLocation(
+                records[ordinal],
                 ordinal: ordinal,
                 rootOrdinal: topology.rootOrdinal,
                 expectedRootID: expectedRootID,
-                parent: parent
+                parent: ordinal == topology.rootOrdinal
+                    ? nil
+                    : locations[Int(topology.parentRawIndices[ordinal])]
             )
         }
 
-        func resolveLocation(at ordinal: Int) throws -> ScanArchiveNodeLocation {
-            if let location = locations[ordinal] {
-                return location
-            }
-            if ordinal == topology.rootOrdinal {
-                let location = try makeLocation(at: ordinal, parent: nil)
-                locations[ordinal] = location
-                return location
-            }
-            let directParentOrdinal = Int(topology.parentRawIndices[ordinal])
-            if let parent = locations[directParentOrdinal] {
-                let location = try makeLocation(at: ordinal, parent: parent)
-                locations[ordinal] = location
-                return location
-            }
-
-            var chain: [Int] = []
-            var chainOrdinals = Set<Int>()
-            var cursor = ordinal
-            while locations[cursor] == nil {
-                guard chainOrdinals.insert(cursor).inserted else {
-                    throw ScanArchiveError.topology(localized: "cycle detected at node ordinal \(cursor)")
-                }
-                chain.append(cursor)
-                guard cursor != topology.rootOrdinal else { break }
-                let parentOrdinal = topology.parentRawIndices[cursor]
-                guard parentOrdinal != noParent else {
-                    throw ScanArchiveError.topology(localized: "node ordinal \(cursor) has an invalid parent")
-                }
-                cursor = Int(parentOrdinal)
-            }
-
-            while let pendingOrdinal = chain.popLast() {
-                let parent = pendingOrdinal == topology.rootOrdinal
-                    ? nil
-                    : locations[Int(topology.parentRawIndices[pendingOrdinal])]
-                let location = try makeLocation(at: pendingOrdinal, parent: parent)
-                locations[pendingOrdinal] = location
-            }
-
-            guard let location = locations[ordinal] else {
-                throw ScanArchiveError.topology(localized: "node ordinal \(ordinal) could not be resolved")
-            }
-            return location
-        }
-
-        var nodes: [FileNodeRecord] = []
-        nodes.reserveCapacity(records.count)
-        var indexByNodeID: [String: FileTreeNodeIndex] = [:]
-        indexByNodeID.reserveCapacity(records.count)
+        var compactNodes = ScanArchiveCompactNodes(topology: topology, capacity: records.count)
         for ordinal in records.indices {
             if ordinal.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
-            let location = try resolveLocation(at: ordinal)
-            let node = try modelCompactNode(
+            try compactNodes.append(modelCompactNode(
                 records[ordinal],
-                location: location,
+                location: locations[ordinal]!,
                 ordinal: ordinal,
                 rootOrdinal: topology.rootOrdinal,
                 expectedTargetPath: expectedTargetPath
-            )
-            if topology.childSpans[ordinal].count > 0, !node.isDirectory {
-                throw ScanArchiveError.topology(localized: "non-directory node ordinal \(ordinal) has children")
-            }
-            let nodeIndex = FileTreeNodeIndex(rawValue: UInt32(ordinal))
-            guard indexByNodeID.updateValue(nodeIndex, forKey: node.id) == nil else {
-                throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
-            }
-            nodes.append(node)
+            ))
 
             let completedCount = ordinal + 1
             if ScanArchiveProgressReporting.shouldReportProgress(completedCount) || completedCount == records.count {
@@ -604,17 +583,7 @@ extension ScanArchiveService {
                 await Task.yield()
             }
         }
-
-        let rootIndex = FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal))
-        return FileTreeStore(
-            verifiedRootIndex: rootIndex,
-            nodes: &nodes,
-            indexByNodeID: indexByNodeID,
-            parentRawIndices: topology.parentRawIndices,
-            childSpans: topology.childSpans,
-            childIndices: topology.childIndices,
-            orderedNodeIndices: topology.orderedNodeIndices
-        )
+        return compactNodes.makeTreeStore()
     }
 
     func readCompactTreeStore(
@@ -660,10 +629,7 @@ extension ScanArchiveService {
             return treeStore
         }
 
-        var nodes: [FileNodeRecord] = []
-        nodes.reserveCapacity(expectedNodeCount)
-        var indexByNodeID: [String: FileTreeNodeIndex] = [:]
-        indexByNodeID.reserveCapacity(expectedNodeCount)
+        var compactNodes = ScanArchiveCompactNodes(topology: topology, capacity: expectedNodeCount)
         var explicitPathByOrdinal: [Int: String] = [:]
 
         let nodeReadingStartedAt = importProfileStart()
@@ -675,7 +641,7 @@ extension ScanArchiveService {
             progressReporter: progressReporter
         ) { (batch: [ScanArchiveCompactNode]) in
             for record in batch {
-                let ordinal = nodes.count
+                let ordinal = compactNodes.nodes.count
                 if ordinal.isMultiple(of: 256) {
                     try Task.checkCancellation()
                 }
@@ -686,12 +652,12 @@ extension ScanArchiveService {
                     parentIsKnownContained = false
                 } else {
                     let parentOrdinal = Int(topology.parentRawIndices[ordinal])
-                    guard nodes.indices.contains(parentOrdinal) else {
+                    guard compactNodes.nodes.indices.contains(parentOrdinal) else {
                         throw ScanArchiveError.topology(localized:
                             "node ordinal \(ordinal) has an unresolved parent"
                         )
                     }
-                    let parentNode = nodes[parentOrdinal]
+                    let parentNode = compactNodes.nodes[parentOrdinal]
                     parent = ScanArchiveNodeLocation(
                         id: parentNode.id,
                         path: explicitPathByOrdinal[parentOrdinal] ?? parentNode.id
@@ -709,44 +675,25 @@ extension ScanArchiveService {
                 if location.path != location.id {
                     explicitPathByOrdinal[ordinal] = location.path
                 }
-                let node = try modelCompactNode(
+                try compactNodes.append(modelCompactNode(
                     record,
                     location: location,
                     ordinal: ordinal,
                     rootOrdinal: topology.rootOrdinal,
                     expectedTargetPath: expectedTargetPath,
                     parentIsKnownContained: parentIsKnownContained
-                )
-                if topology.childSpans[ordinal].count > 0, !node.isDirectory {
-                    throw ScanArchiveError.topology(localized:
-                        "non-directory node ordinal \(ordinal) has children"
-                    )
-                }
-                let nodeIndex = FileTreeNodeIndex(rawValue: UInt32(ordinal))
-                guard indexByNodeID.updateValue(nodeIndex, forKey: node.id) == nil else {
-                    throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
-                }
-                nodes.append(node)
+                ))
             }
         }
         finishImportProfile(.readAndMaterializeNodes, startedAt: nodeReadingStartedAt)
 
-        guard nodes.count == expectedNodeCount else {
+        guard compactNodes.nodes.count == expectedNodeCount else {
             throw ScanArchiveError.nodes(localized:
-                "node count in manifest: \(expectedNodeCount), actual count: \(nodes.count)"
+                "node count in manifest: \(expectedNodeCount), actual count: \(compactNodes.nodes.count)"
             )
         }
-        let rootIndex = FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal))
         let treeFinalizationStartedAt = importProfileStart()
-        let treeStore = FileTreeStore(
-            verifiedRootIndex: rootIndex,
-            nodes: &nodes,
-            indexByNodeID: indexByNodeID,
-            parentRawIndices: topology.parentRawIndices,
-            childSpans: topology.childSpans,
-            childIndices: topology.childIndices,
-            orderedNodeIndices: topology.orderedNodeIndices
-        )
+        let treeStore = compactNodes.makeTreeStore()
         finishImportProfile(.finalizeTreeStore, startedAt: treeFinalizationStartedAt)
         return treeStore
     }
