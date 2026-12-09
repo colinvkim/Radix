@@ -535,16 +535,19 @@ nonisolated struct ScanComparisonService: Sendable {
 
         let sharedInspectionStartedAt = profileStart()
         let normalizedPaths = Set(allocatedSizes.before.keys).union(allocatedSizes.after.keys)
-        for (position, resizedNode) in beforeScan.resizedNodes.enumerated()
-        where !normalizedPaths.contains(resizedNode.relativePath) {
+        for (position, resizedNode) in beforeScan.resizedNodes.enumerated() {
             if position.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
+            guard !normalizedPaths.contains(resizedNode.relativePath) else { continue }
             sharedPaths.append(resizedNode.relativePath)
             beforeNodes[resizedNode.relativePath] = resizedNode.before
             afterNodes[resizedNode.relativePath] = resizedNode.after
         }
-        for relativePath in normalizedPaths {
+        for (position, relativePath) in normalizedPaths.enumerated() {
+            if position.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
             let nodeID = Self.nodeID(for: relativePath, rootID: rootID)
             guard let beforeNode = Self.fileNode(id: nodeID, in: before.treeStore),
                   let afterNode = Self.fileNode(id: nodeID, in: after.treeStore) else {
