@@ -77,21 +77,9 @@ nonisolated struct FileNodeActionAvailability: Equatable, Sendable {
     let canRevealInFinder: Bool
     let canCopyPath: Bool
     let canMoveToTrash: Bool
+}
 
-    init(
-        canOpen: Bool,
-        canPreviewWithQuickLook: Bool,
-        canRevealInFinder: Bool,
-        canCopyPath: Bool,
-        canMoveToTrash: Bool
-    ) {
-        self.canOpen = canOpen
-        self.canPreviewWithQuickLook = canPreviewWithQuickLook
-        self.canRevealInFinder = canRevealInFinder
-        self.canCopyPath = canCopyPath
-        self.canMoveToTrash = canMoveToTrash
-    }
-
+nonisolated extension FileNodeActionAvailability {
     init(
         node: FileNodeRecord?,
         activeTarget: ScanTarget?,
