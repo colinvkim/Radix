@@ -361,30 +361,6 @@ nonisolated struct ScanMetadataLoader: Sendable {
         return metadata(for: url, prefetchedResourceValues: values, includeVolumeDetails: includeVolumeDetails)
     }
 
-    func atomicSummaryMetadata(for url: URL) throws -> NodeMetadata {
-        #if DEBUG
-        let start = diagnostics?.start()
-        #endif
-        let values: URLResourceValues
-        do {
-            values = try url.resourceValues(forKeys: Self.atomicSummaryResourceKeySet)
-            #if DEBUG
-            diagnostics?.record(operation: "metadata.atomic_resource_values", url: url, startedAt: start)
-            #endif
-        } catch {
-            #if DEBUG
-            diagnostics?.record(
-                operation: "metadata.atomic_resource_values.error",
-                url: url,
-                startedAt: start,
-                detail: "error=\(ScanWarningFactory.diagnosticErrorDescription(error))"
-            )
-            #endif
-            throw error
-        }
-        return atomicSummaryMetadata(for: url, prefetchedResourceValues: values)
-    }
-
     func isPackageDirectory(
         at url: URL,
         hasFinderPackageFlag: Bool? = nil
@@ -496,7 +472,6 @@ nonisolated struct ScanMetadataLoader: Sendable {
         let allocatedSize = values.totalFileAllocatedSize.map(Int64.init)
             ?? values.fileAllocatedSize.map(Int64.init)
             ?? status?.allocatedSize
-            ?? defaultFileStatus(for: url)?.allocatedSize
             ?? 0
         let dataAllocatedSize = min(
             max(values.fileAllocatedSize.map(Int64.init) ?? allocatedSize, 0),

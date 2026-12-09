@@ -2,6 +2,7 @@ import Foundation
 
 nonisolated enum VolumeCapacityAccounting {
     private static let unattributedSuffix = "#system-unattributed"
+    private static let excludedRemainderName = "Excluded & Unattributed"
     private static let minimumNewRemainder: Int64 = 64 * 1_024 * 1_024
 
     static func overlappingAllocatedBytes(
@@ -67,7 +68,7 @@ nonisolated enum VolumeCapacityAccounting {
         let unattributedNode = FileNodeRecord(
             id: existingRemainder?.id ?? root.id + "\0" + unattributedSuffix,
             url: target.url,
-            name: hasActiveExclusions ? "Excluded & Unattributed" : "System & Unattributed",
+            name: hasActiveExclusions ? excludedRemainderName : "System & Unattributed",
             isDirectory: false,
             isSymbolicLink: false,
             allocatedSize: missingBytes,
@@ -118,7 +119,7 @@ nonisolated enum VolumeCapacityAccounting {
 
     static func hasActiveExclusions(in treeStore: FileTreeStore) -> Bool {
         treeStore.children(of: treeStore.rootID).contains {
-            isUnattributedNode($0) && $0.name == "Excluded & Unattributed"
+            isUnattributedNode($0) && $0.name == excludedRemainderName
         }
     }
 
