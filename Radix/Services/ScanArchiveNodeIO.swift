@@ -166,8 +166,6 @@ extension ScanArchiveService {
         return try writer.finish()
     }
 
-    /// Writes topology incrementally. Building and encoding the complete
-    /// topology at once can consume hundreds of megabytes on a large scan.
     func writeTopology(
         _ treeStore: FileTreeStore,
         to url: URL,
@@ -373,7 +371,6 @@ extension ScanArchiveService {
         }
 
         let rootIndex = FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal))
-        var visited = Array(repeating: false, count: expectedNodeCount)
         var orderedNodeIndices: [FileTreeNodeIndex] = []
         orderedNodeIndices.reserveCapacity(expectedNodeCount)
         var stack = [rootIndex]
@@ -382,10 +379,6 @@ extension ScanArchiveService {
                 try Task.checkCancellation()
             }
             let offset = Int(nodeIndex.rawValue)
-            guard !visited[offset] else {
-                throw ScanArchiveError.topology(localized: "cycle detected at node ordinal \(offset)")
-            }
-            visited[offset] = true
             orderedNodeIndices.append(nodeIndex)
             let span = childSpans[offset]
             let start = Int(span.start)
@@ -505,26 +498,6 @@ extension ScanArchiveService {
             throw ScanArchiveError.topology(localized: "node \(node.id) path is outside target")
         }
         return node
-    }
-
-    func materializeCompactTreeStore(
-        _ records: [ScanArchiveCompactNode],
-        topology: ScanArchiveTopology,
-        expectedRootID: String,
-        expectedTargetPath: String,
-        progressReporter: ScanArchiveProgressReporter?
-    ) async throws -> FileTreeStore {
-        let compactTopology = try prepareCompactTopology(
-            topology,
-            expectedNodeCount: records.count
-        )
-        return try await materializeCompactTreeStore(
-            records,
-            topology: compactTopology,
-            expectedRootID: expectedRootID,
-            expectedTargetPath: expectedTargetPath,
-            progressReporter: progressReporter
-        )
     }
 
     private func materializeCompactTreeStore(
