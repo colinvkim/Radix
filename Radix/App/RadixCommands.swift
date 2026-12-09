@@ -273,14 +273,7 @@ struct RadixCommands: Commands {
     }
 
     private var commandSelectedFileActions: SelectedFileActions {
-        SelectedFileActions(
-            quickLook: { appModel.toggleQuickLookForSelected() },
-            revealInFinder: { appModel.revealSelectedInFinder() },
-            open: { appModel.openSelected() },
-            openInTerminal: { Task { await appModel.openSelectedInTerminal() } },
-            copyPath: { appModel.copySelectedPath() },
-            moveToTrash: { appModel.requestMoveSelectedToTrash() }
-        )
+        .selection(of: appModel) { appModel.toggleQuickLookForSelected() }
     }
 
     private func selectedFileActionCommand(

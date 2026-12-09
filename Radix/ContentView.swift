@@ -706,6 +706,19 @@ private struct WorkspaceDetailView: View {
     }
 }
 
+extension SelectedFileActions {
+    static func selection(of appModel: AppModel, quickLook: @escaping () -> Void) -> SelectedFileActions {
+        SelectedFileActions(
+            quickLook: quickLook,
+            revealInFinder: { appModel.revealSelectedInFinder() },
+            open: { appModel.openSelected() },
+            openInTerminal: { Task { await appModel.openSelectedInTerminal() } },
+            copyPath: { appModel.copySelectedPath() },
+            moveToTrash: { appModel.requestMoveSelectedToTrash() }
+        )
+    }
+}
+
 private extension ContentView {
     var workspaceColumnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
@@ -775,7 +788,7 @@ private extension ContentView {
             expandSummarizedNode: { appModel.expandSummarizedNode($0) {} },
             zoomIntoSelection: { appModel.zoomIntoSelection() },
             recordSunburstSegmentClick: { appModel.recordSunburstSegmentClick() },
-            selectedFileActions: previewSelectedFileActions,
+            selectedFileActions: .selection(of: appModel) { appModel.previewSelectedWithQuickLook() },
             bulkFileActions: bulkFileActions,
             openFullDiskAccessSettings: { appModel.prepareAndOpenFullDiskAccessSettings() },
             setDiscardPileDragActive: setDiscardPileDragIsActive
@@ -821,16 +834,6 @@ private extension ContentView {
         )
     }
 
-    var previewSelectedFileActions: SelectedFileActions {
-        SelectedFileActions(
-            quickLook: { appModel.previewSelectedWithQuickLook() },
-            revealInFinder: { appModel.revealSelectedInFinder() },
-            open: { appModel.openSelected() },
-            openInTerminal: { Task { await appModel.openSelectedInTerminal() } },
-            copyPath: { appModel.copySelectedPath() },
-            moveToTrash: { appModel.requestMoveSelectedToTrash() }
-        )
-    }
 
     var bulkFileActions: BulkFileActions {
         BulkFileActions(
