@@ -104,6 +104,41 @@ struct DiscardPileVisualizationOverlayTests {
     }
 
     @Test
+    func testAggregateInsideRenderedMemberIsMarkedAsDescendant() {
+        let fixture = makeFixture()
+        let renderedNodeIDs: Set<String> = [fixture.folder.id, fixture.child.id, fixture.sibling.id]
+        let queued = DiscardPileVisualizationOverlay(
+            renderedNodeIDs: renderedNodeIDs,
+            renderedAggregateContainerNodeIDs: [fixture.folder.id],
+            queuedRootNodeIDs: [fixture.folder.id],
+            treeStore: fixture.store
+        )
+        let moving = DiscardPileVisualizationOverlay(
+            renderedNodeIDs: renderedNodeIDs,
+            renderedAggregateContainerNodeIDs: [fixture.folder.id],
+            movingToTrashRootNodeIDs: [fixture.folder.id],
+            treeStore: fixture.store
+        )
+
+        #expect(queued.role(for: nil, aggregateContainerNodeID: fixture.folder.id) == .queuedDescendant)
+        #expect(moving.role(for: nil, aggregateContainerNodeID: fixture.folder.id) == .movingToTrashDescendant)
+    }
+
+    @Test
+    func testAggregateUnderQueuedLayoutRootIsMarkedLikeItsSiblings() {
+        let fixture = makeFixture()
+        let overlay = DiscardPileVisualizationOverlay(
+            renderedNodeIDs: [fixture.folder.id, fixture.child.id, fixture.sibling.id],
+            renderedAggregateContainerNodeIDs: [fixture.root.id],
+            queuedRootNodeIDs: [fixture.root.id],
+            treeStore: fixture.store
+        )
+
+        #expect(overlay.role(for: fixture.sibling.id) == .queuedRoot)
+        #expect(overlay.role(for: nil, aggregateContainerNodeID: fixture.root.id) == .queuedRoot)
+    }
+
+    @Test
     func testQueuedItemsOutsideRenderedSubtreeProduceNoMarks() {
         let fixture = makeFixture()
         let overlay = DiscardPileVisualizationOverlay(
