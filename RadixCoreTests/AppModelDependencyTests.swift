@@ -2282,7 +2282,7 @@ struct AppModelDependencyTests {
             Issue.record("Permanent deletion used the Trash operation.")
             return TrashMoveOutcome(.matches)
         }
-        actions.deletePermanently = { node, _, _, _ in
+        actions.deletePermanently = { node, _, _, _, _ in
             if node.id == failed.id { return .incomplete(error: FileActionError.unsupported) }
             deleted.append(node.id)
             return .removed(coveredMarks: [])
@@ -2327,7 +2327,7 @@ struct AppModelDependencyTests {
         var deleted: [FileNodeRecord.ID] = []
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.deletePermanently = { item, _, _, _ in
+        actions.deletePermanently = { item, _, _, _, _ in
             deleted.append(item.id)
             return .removed(coveredMarks: [])
         }
@@ -2372,10 +2372,12 @@ struct AppModelDependencyTests {
         let gate = AsyncStream<Void>.makeStream()
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
-        actions.deletePermanently = { node, url, changeCheck, verifyCoveredMarks in
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = { node, url, newestChange, changeCheck, verifyCoveredMarks in
             for await _ in gate.stream {}
             return try await PermanentDeletion.remove(
-                node, at: url, changeCheck: &changeCheck, verifiedCoveredMarks: verifyCoveredMarks
+                node, at: url, unchangedAfter: newestChange, changeCheck: &changeCheck,
+                verifiedCoveredMarks: verifyCoveredMarks
             )
         }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
@@ -2413,6 +2415,7 @@ struct AppModelDependencyTests {
         let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder]])
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
         actions.deletePermanently = PermanentDeletion.remove
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -2429,7 +2432,7 @@ struct AppModelDependencyTests {
         #expect(manager.fileExists(atPath: scannedURL.path))
         #expect(manager.fileExists(atPath: addedURL.path))
         #expect(model.discardPile.nodeIDs == [folder.id])
-        #expect(model.lastErrorMessage != nil)
+        #expect(model.lastErrorMessage == FileActionError.changedAfterConfirmation(path: folder.url.path).localizedDescription)
     }
 
     @Test
@@ -2455,7 +2458,7 @@ struct AppModelDependencyTests {
         let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder, unchanged]])
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
-        actions.contentsChangedSince = { try PermanentDeletion.contentsChanged(at: $0, since: $1) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
         actions.deletePermanently = PermanentDeletion.remove
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -2466,7 +2469,7 @@ struct AppModelDependencyTests {
 
         await model.requestDiscardPileCleanup(.deletePermanently)
         let batch = try #require(model.pendingTrashSelection?.discardPileBatch)
-        #expect(batch.changedSinceScan == [folder.id])
+        #expect(batch.scanDifferences == [folder.id: .changed])
         model.confirmPendingCleanup(.deletePermanently)
         try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
 
@@ -2493,7 +2496,7 @@ struct AppModelDependencyTests {
         let tree = FileTreeStore(root: root, childrenByID: [root.id: links])
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
-        actions.contentsChangedSince = { try PermanentDeletion.contentsChanged(at: $0, since: $1) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
         actions.deletePermanently = PermanentDeletion.remove
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -2540,7 +2543,7 @@ struct AppModelDependencyTests {
         var actions = AppSystemActions.inert
         var deletionStarted = false
         let deletion = AsyncStream<Void>.makeStream()
-        actions.deletePermanently = { _, _, _, _ in
+        actions.deletePermanently = { _, _, _, _, _ in
             deletionStarted = true
             if window != .active {
                 for await _ in deletion.stream {}
@@ -3540,7 +3543,7 @@ struct AppModelDependencyTests {
         let deletion = AsyncStream<Void>.makeStream()
         var deletionStarted = false
         var actions = AppSystemActions.inert
-        actions.deletePermanently = { _, _, _, _ in
+        actions.deletePermanently = { _, _, _, _, _ in
             deletionStarted = true
             for await _ in deletion.stream { break }
             return .removed(coveredMarks: [])

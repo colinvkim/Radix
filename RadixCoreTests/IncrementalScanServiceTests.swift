@@ -695,10 +695,10 @@ struct IncrementalScanServiceTests {
         let pile = TrashFlowController().discardPileAdding([marked], in: result.snapshot).pile
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
             marks: pile.marks, action: .deletePermanently, trashSafetyPolicy: .live(),
-            verifyIdentity: SystemIntegration.verifyTrashIdentity, contentsChanged: PermanentDeletion.contentsChanged
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == [marked])
-        #expect(preview.discardPileBatch?.changedSinceScan == [marked.id])
+        #expect(preview.discardPileBatch?.scanDifferences == [marked.id: .changed])
     }
 
     @Test

@@ -36,6 +36,7 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
     case noSelection
     case unavailable(path: String)
     case changedSinceScan(path: String)
+    case changedAfterConfirmation(path: String)
     case missingScannedIdentity(path: String)
     case currentIdentityUnavailable(path: String, reason: String)
     case unsupported
@@ -65,6 +66,8 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
             return String(localized: "The item at \(path) is no longer available.", comment: "Error shown when a selected item has disappeared.")
         case .changedSinceScan(let path):
             return String(localized: "The item at \(path) changed since this scan. Rescan and select it again.", comment: "Safety error shown when a selected item changed after scanning.")
+        case .changedAfterConfirmation(let path):
+            return String(localized: "The item at \(path) changed after you confirmed. Choose Delete Permanently again to review it.", comment: "Safety error shown when a permanent deletion stops because the item changed after its confirmation was shown.")
         case .missingScannedIdentity(let path):
             return String(localized: "Radix could not verify the scanned identity for \(path). Rescan the item and try again.", comment: "Safety error shown when a scanned file identity cannot be verified.")
         case .currentIdentityUnavailable(let path, let reason):
@@ -2420,12 +2423,12 @@ final class AppModel: ObservableObject {
             let marks = pile.marks
             let policy = scanCoordinator.trashSafetyPolicy
             let verifyIdentity = dependencies.systemActions.verifyTrashIdentity
-            let contentsChanged = dependencies.systemActions.contentsChangedSince
+            let inspectContents = dependencies.systemActions.inspectContents
             let id = UUID()
             let task = Task.detached(priority: .userInitiated) {
                 try TrashFlowController.prepareDiscardPileTrashRequest(
                     marks: marks, action: action, trashSafetyPolicy: policy,
-                    verifyIdentity: verifyIdentity, contentsChanged: contentsChanged
+                    verifyIdentity: verifyIdentity, inspectContents: inspectContents
                 )
             }
             discardPilePreparation = (id, task)

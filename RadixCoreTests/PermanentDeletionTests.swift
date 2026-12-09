@@ -294,7 +294,7 @@ struct PermanentDeletionTests {
     }
 
     @Test(arguments: TreeChange.allCases)
-    func contentsChangedSeesChangesDeepInTheTree(change: TreeChange) throws {
+    func inspectionSeesChangesDeepInTheTree(change: TreeChange) throws {
         let root = try makeCanonicalTemporaryDirectory()
         let manager = FileManager.default
         defer { try? manager.removeItem(at: root) }
@@ -305,7 +305,9 @@ struct PermanentDeletionTests {
         try manager.createDirectory(at: folder.appending(path: "sibling"), withIntermediateDirectories: false)
         try Data([1]).write(to: file)
         let scannedAt = Date.now
-        #expect(try !PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+        let confirmed = try PermanentDeletion.inspect(at: folder)
+        #expect(confirmed.usesLocalClock)
+        #expect(confirmed.changed(since: scannedAt) == false)
 
         switch change {
         case .added: try Data().write(to: deep.appending(path: "added"))
@@ -314,20 +316,23 @@ struct PermanentDeletionTests {
         case .renamed: try manager.moveItem(at: file, to: deep.appending(path: "renamed"))
         }
 
-        #expect(try PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+        let current = try PermanentDeletion.inspect(at: folder)
+        #expect(current.newestChange > confirmed.newestChange)
+        #expect(current.changed(since: scannedAt) == true)
     }
 
     @Test
-    func contentsChangedAcceptsTheEarliestAndLatestDates() throws {
+    func inspectionComparesWithTheEarliestAndLatestDates() throws {
         let root = try makeCanonicalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
+        let inspection = try PermanentDeletion.inspect(at: root)
 
-        #expect(try PermanentDeletion.contentsChanged(at: root, since: .distantPast))
-        #expect(try !PermanentDeletion.contentsChanged(at: root, since: .distantFuture))
+        #expect(inspection.changed(since: .distantPast) == true)
+        #expect(inspection.changed(since: .distantFuture) == false)
     }
 
     @Test
-    func contentsChangedIgnoresChangesBehindLinksAndCountsMissingItems() throws {
+    func inspectionIgnoresChangesBehindLinksAndRejectsMissingItems() throws {
         let root = try makeCanonicalTemporaryDirectory()
         let manager = FileManager.default
         defer { try? manager.removeItem(at: root) }
@@ -336,13 +341,13 @@ struct PermanentDeletionTests {
         try manager.createDirectory(at: folder, withIntermediateDirectories: false)
         try manager.createDirectory(at: outside, withIntermediateDirectories: false)
         try manager.createSymbolicLink(at: folder.appending(path: "link"), withDestinationURL: outside)
-        let scannedAt = Date.now
+        let confirmed = try PermanentDeletion.inspect(at: folder)
 
         try Data().write(to: outside.appending(path: "added"))
-        #expect(try !PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+        #expect(try PermanentDeletion.inspect(at: folder).newestChange == confirmed.newestChange)
 
         try manager.removeItem(at: folder)
-        #expect(try PermanentDeletion.contentsChanged(at: folder, since: scannedAt))
+        #expect(throws: FileActionError.self) { try PermanentDeletion.inspect(at: folder) }
     }
 
     @Test
@@ -356,12 +361,12 @@ struct PermanentDeletionTests {
         try manager.createDirectory(at: scanned.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data([1]).write(to: scanned)
         let node = try scannedNode(at: folder)
-        let confirmedAt = Date.now
+        let confirmed = try PermanentDeletion.inspect(at: folder)
         try Data([2]).write(to: added)
 
-        let outcome = try await remove(node, at: folder, unchangedSince: confirmedAt) { _ in [] }
+        let outcome = try await remove(node, at: folder, unchangedAfter: confirmed.newestChange) { _ in [] }
 
-        guard case .unchanged(.mismatch) = outcome else {
+        guard case .changedAfterConfirmation = outcome else {
             Issue.record("A folder that changed after confirmation should be reported as changed.")
             return
         }
@@ -429,10 +434,12 @@ struct PermanentDeletionTests {
         try manager.linkItem(at: first, to: second)
         let firstNode = try scannedNode(at: first)
         let secondNode = try scannedNode(at: second)
-        var changeCheck = PermanentDeletion.ChangeCheck(since: .now)
+        let firstConfirmed = try PermanentDeletion.inspect(at: first)
+        let secondConfirmed = try PermanentDeletion.inspect(at: second)
+        var changeCheck = PermanentDeletion.ChangeCheck()
 
         let firstOutcome = try await PermanentDeletion.remove(
-            firstNode, at: first, changeCheck: &changeCheck
+            firstNode, at: first, unchangedAfter: firstConfirmed.newestChange, changeCheck: &changeCheck
         ) { _ in [] }
         guard case .removed = firstOutcome else {
             Issue.record("The first link was not removed.")
@@ -441,10 +448,10 @@ struct PermanentDeletionTests {
         let written = Data("written after the first removal".utf8)
         try written.write(to: second)
         let secondOutcome = try await PermanentDeletion.remove(
-            secondNode, at: second, changeCheck: &changeCheck
+            secondNode, at: second, unchangedAfter: secondConfirmed.newestChange, changeCheck: &changeCheck
         ) { _ in [] }
 
-        guard case .unchanged(.mismatch) = secondOutcome else {
+        guard case .changedAfterConfirmation = secondOutcome else {
             Issue.record("A write after Radix removed the other link is an outside change.")
             return
         }
@@ -454,12 +461,13 @@ struct PermanentDeletionTests {
     private func remove(
         _ node: FileNodeRecord,
         at url: URL,
-        unchangedSince date: Date = .now,
+        unchangedAfter limit: PermanentDeletion.StatusTime? = nil,
         verifiedCoveredMarks: PermanentDeletion.VerifyCoveredMarks
     ) async throws -> PermanentDeletion.Outcome {
-        var changeCheck = PermanentDeletion.ChangeCheck(since: date)
+        let limit = try limit ?? PermanentDeletion.inspect(at: url).newestChange
+        var changeCheck = PermanentDeletion.ChangeCheck()
         return try await PermanentDeletion.remove(
-            node, at: url, changeCheck: &changeCheck, verifiedCoveredMarks: verifiedCoveredMarks
+            node, at: url, unchangedAfter: limit, changeCheck: &changeCheck, verifiedCoveredMarks: verifiedCoveredMarks
         )
     }
 

@@ -88,7 +88,7 @@ extension AppSystemActions {
         copyPath: { _ in },
         copyPaths: { _ in },
         moveToTrash: { _ in TrashMoveOutcome(.matches) },
-        deletePermanently: { _, _, _, _ in throw FileActionError.unsupported },
+        deletePermanently: { _, _, _, _, _ in throw FileActionError.unsupported },
         validateQuickLookSelection: { _, _ in },
         prepareAndOpenFullDiskAccessSettings: { true },
         fullDiskAccessStatus: { .unknown },
@@ -102,7 +102,9 @@ extension AppSystemActions {
         presentComparisonSnapshotPanel: { nil },
         fileExists: { _ in false },
         verifyTrashIdentity: { _ in .matches },
-        contentsChangedSince: { _, _ in false },
+        inspectContents: { _ in
+            PermanentDeletion.Inspection(newestChange: .init(timespec()), usesLocalClock: true, movedWhileRead: false)
+        },
         isExistingDirectory: { _ in false },
         preferredSmartTargetIDs: { [] },
         mountedVolumeEvents: { Empty().eraseToAnyPublisher() }

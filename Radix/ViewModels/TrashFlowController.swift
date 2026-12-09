@@ -110,10 +110,17 @@ final class TrashFlowController {
         let unavailable: [Unavailable]
         let resolvedURLsByOperationID: [FileNodeRecord.ID: URL]
         let coveredMarks: [FileNodeRecord.ID: [CoveredMark]]
-        /// A permanent deletion stops if anything in an operation changed after this time.
-        let preparedAt: Date
-        /// Operations whose contents changed between their scan and `preparedAt`.
-        let changedSinceScan: Set<FileNodeRecord.ID>
+        enum ScanDifference: Sendable {
+            case changed
+            /// The volume's clock is not this Mac's, so the scan time cannot be compared.
+            case unverifiable
+        }
+
+        /// The newest change the confirmation read in each permanent deletion.
+        /// The deletion stops at anything newer.
+        let newestChanges: [FileNodeRecord.ID: PermanentDeletion.StatusTime]
+        /// Permanent deletions whose contents may differ from their scan.
+        let scanDifferences: [FileNodeRecord.ID: ScanDifference]
 
         func plannedNodes(for operations: [FileNodeRecord]) -> [FileNodeRecord] {
             operations + operations.flatMap { coveredMarks[$0.id]?.map(\.node) ?? [] }
@@ -348,10 +355,9 @@ final class TrashFlowController {
         action: DiscardPileCleanupAction = .moveToTrash,
         trashSafetyPolicy: TrashSafetyPolicy,
         verifyIdentity: (FileNodeRecord) -> TrashIdentityVerificationResult,
-        contentsChanged: (URL, Date) throws -> Bool
+        inspectContents: (URL) throws -> PermanentDeletion.Inspection
     ) throws -> PendingTrashSelection {
         guard !marks.isEmpty else { throw FileActionError.noSelection }
-        let preparedAt = Date.now
         let nodes = marks.map(\.node)
 
         var unavailable: [DiscardPileTrashBatch.Unavailable] = []
@@ -418,14 +424,19 @@ final class TrashFlowController {
             }
         }
 
-        var changedSinceScan: Set<FileNodeRecord.ID> = []
+        var newestChanges: [FileNodeRecord.ID: PermanentDeletion.StatusTime] = [:]
+        var scanDifferences: [FileNodeRecord.ID: DiscardPileTrashBatch.ScanDifference] = [:]
         if action == .deletePermanently {
             let scanDates = Dictionary(uniqueKeysWithValues: marks.map { ($0.node.id, $0.scannedAt) })
             var checked: [(node: FileNodeRecord, resolvedURL: URL)] = []
             for (node, resolvedURL) in operations {
                 do {
-                    if try contentsChanged(resolvedURL, scanDates[node.id] ?? .distantPast) {
-                        changedSinceScan.insert(node.id)
+                    let inspection = try inspectContents(resolvedURL)
+                    newestChanges[node.id] = inspection.newestChange
+                    switch inspection.changed(since: scanDates[node.id] ?? .distantPast) {
+                    case true?: scanDifferences[node.id] = .changed
+                    case nil: scanDifferences[node.id] = .unverifiable
+                    case false?: break
                     }
                     checked.append((node, resolvedURL))
                 } catch is CancellationError {
@@ -443,8 +454,8 @@ final class TrashFlowController {
                 unavailable: unavailable,
                 resolvedURLsByOperationID: Dictionary(uniqueKeysWithValues: operations.map { ($0.node.id, $0.resolvedURL) }),
                 coveredMarks: coveredMarks,
-                preparedAt: preparedAt,
-                changedSinceScan: changedSinceScan
+                newestChanges: newestChanges,
+                scanDifferences: scanDifferences
             ))
         )
     }
@@ -720,20 +731,25 @@ final class TrashFlowController {
 
         confirmedPermanentDeletion = Task(priority: .userInitiated) { [weak self] in
             var completed = CompletedPermanentDeletion()
-            var changeCheck = PermanentDeletion.ChangeCheck(since: batch.preparedAt)
+            var changeCheck = PermanentDeletion.ChangeCheck()
             for node in nodes {
                 do {
                     try Task.checkCancellation()
-                    guard let url = batch.resolvedURLsByOperationID[node.id] else {
+                    guard let url = batch.resolvedURLsByOperationID[node.id],
+                          let newestChange = batch.newestChanges[node.id] else {
                         throw FileActionError.unsupported
                     }
-                    switch try await delete(node, url, &changeCheck, { batch.verifyCoveredMarks(for: node, matches: $0) }) {
+                    switch try await delete(
+                        node, url, newestChange, &changeCheck, { batch.verifyCoveredMarks(for: node, matches: $0) }
+                    ) {
                     case .removed(let coveredMarks):
                         completed.removedNodes.append(node)
                         completed.removedNodes.append(contentsOf: coveredMarks)
                         continue
                     case .unchanged(let verification):
                         completed.error = Self.fileActionError(for: verification, node: node)
+                    case .changedAfterConfirmation:
+                        completed.error = FileActionError.changedAfterConfirmation(path: node.url.path)
                     case .incomplete(let error):
                         completed.incompleteNode = node
                         if !(error is CancellationError) { completed.error = error }

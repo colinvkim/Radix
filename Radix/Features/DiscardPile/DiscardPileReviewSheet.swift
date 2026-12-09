@@ -289,11 +289,18 @@ struct DiscardPileTrashConfirmationSheet: View {
                             let resolvedURL = batch?.resolvedURLsByOperationID[node.id]
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(verbatim: (deletesPermanently ? resolvedURL ?? node.url : node.url).path)
-                                if batch?.changedSinceScan.contains(node.id) == true {
-                                    Text("Changed after the scan. Its current contents will be deleted.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                Group {
+                                    switch batch?.scanDifferences[node.id] {
+                                    case .changed?:
+                                        Text("Changed after the scan. Its current contents will be deleted.")
+                                    case .unverifiable?:
+                                        Text("Radix can’t check this volume for changes after the scan. Its current contents will be deleted.")
+                                    case nil:
+                                        EmptyView()
+                                    }
                                 }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                             }
                             .fixedSize(horizontal: false, vertical: true)
                         }
