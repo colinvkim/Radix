@@ -253,10 +253,6 @@ private struct PaneResizeHandle: NSViewRepresentable {
             showResizeCursor()
         }
 
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            bounds.contains(point) ? self : nil
-        }
-
         func refreshTracking() {
             invalidateCursorRects()
             updateTrackingAreas()
