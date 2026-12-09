@@ -54,14 +54,14 @@ nonisolated final class AtomicSummaryAccumulator: @unchecked Sendable {
         lock.unlock()
     }
 
-    func makeSummary(visitedItemCount overrideVisitedItemCount: Int? = nil) -> AtomicDirectorySummary {
+    func makeSummary() -> AtomicDirectorySummary {
         lock.lock()
         defer { lock.unlock() }
         return AtomicDirectorySummary(
             allocatedSize: allocatedSize,
             logicalSize: logicalSize,
             descendantFileCount: descendantFileCount,
-            visitedItemCount: max(overrideVisitedItemCount ?? visitedItemCount, 0),
+            visitedItemCount: visitedItemCount,
             isAccessible: isAccessible,
             warnings: warnings,
             sharedAllocationAccumulator: sharedAllocationAccumulator
