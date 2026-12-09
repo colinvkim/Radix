@@ -143,7 +143,10 @@ struct ScanVolumeBoundaryPolicyTests {
         lease.close()
     }
 
-    @Test
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
+            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."))
     func testMountedVolumeInsideScannedFolderBecomesLeaf() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -151,7 +154,7 @@ struct ScanVolumeBoundaryPolicyTests {
         try FileManager.default.createDirectory(at: mountURL, withIntermediateDirectories: false)
         let volume: RAMDiskVolume
         do {
-            volume = try RAMDiskVolume(mountedAt: mountURL)
+            volume = try await RAMDiskVolume(mountedAt: mountURL)
         } catch {
             try Test.cancel("This test needs to mount a RAM disk: \(error)")
         }
@@ -206,11 +209,14 @@ struct ScanVolumeBoundaryPolicyTests {
             "A folder scan of /System must not count the Data volume mounted at \(dataEntry.url.path).")
     }
 
-    @Test
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
+            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."))
     func testSameContainerMountInsideScannedFolderBecomesLeaf() async throws {
         let volumes: NestedAPFSVolumes
         do {
-            volumes = try NestedAPFSVolumes()
+            volumes = try await NestedAPFSVolumes()
         } catch {
             try Test.cancel("This test needs to create an APFS container on a RAM disk: \(error)")
         }
@@ -365,15 +371,15 @@ struct ScanVolumeBoundaryPolicyTests {
 private struct RAMDiskVolume {
     private let device: String
 
-    init(mountedAt mountURL: URL) throws {
-        let attachOutput = try Self.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://4096")
+    init(mountedAt mountURL: URL) async throws {
+        let attachOutput = try await Self.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://4096")
         guard let device = attachOutput.split(whereSeparator: \.isWhitespace).first else {
             throw TestFixtureError("hdiutil attach printed no device: \(attachOutput)")
         }
         self.device = String(device)
         do {
-            try Self.run("/sbin/newfs_hfs", self.device)
-            try Self.run("/usr/sbin/diskutil", "mount", "-mountPoint", mountURL.path, self.device)
+            try await Self.run("/sbin/newfs_hfs", self.device)
+            try await Self.run("/usr/sbin/diskutil", "mount", "-mountPoint", mountURL.path, self.device)
         } catch {
             detach()
             throw error
@@ -381,11 +387,21 @@ private struct RAMDiskVolume {
     }
 
     func detach() {
-        _ = try? Self.run("/usr/bin/hdiutil", "detach", device, "-force")
+        _ = try? Self.runBlocking("/usr/bin/hdiutil", ["detach", device, "-force"])
     }
 
+    /// Waits for the command on a dispatch queue, so a slow mount does not hold
+    /// a Swift concurrency thread that other tests need.
     @discardableResult
-    static func run(_ executablePath: String, _ arguments: String...) throws -> String {
+    static func run(_ executablePath: String, _ arguments: String...) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(with: Result { try runBlocking(executablePath, arguments) })
+            }
+        }
+    }
+
+    static func runBlocking(_ executablePath: String, _ arguments: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(filePath: executablePath)
         process.arguments = arguments
@@ -415,25 +431,25 @@ private struct NestedAPFSVolumes {
     let innerURL: URL
     private let device: String
 
-    init() throws {
-        let attachOutput = try RAMDiskVolume.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://1056768")
+    init() async throws {
+        let attachOutput = try await RAMDiskVolume.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://1056768")
         guard let device = attachOutput.split(whereSeparator: \.isWhitespace).first else {
             throw TestFixtureError("hdiutil attach printed no device: \(attachOutput)")
         }
         self.device = String(device)
         do {
-            let container = try Self.operationDisk(
+            let container = try await Self.operationDisk(
                 RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "createContainer", self.device))
             let name = "RadixBoundary-\(UUID().uuidString.prefix(8))"
-            let outer = try Self.operationDisk(
+            let outer = try await Self.operationDisk(
                 RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "addVolume", container, "APFS", name, "-nomount"))
-            let inner = try Self.operationDisk(
+            let inner = try await Self.operationDisk(
                 RAMDiskVolume.run("/usr/sbin/diskutil", "apfs", "addVolume", container, "APFS", name + "-Inner", "-nomount"))
-            try RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", outer)
+            try await RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", outer)
             let scannedURL = URL(filePath: "/Volumes/\(name)/Scanned", directoryHint: .isDirectory)
             let innerURL = scannedURL.appending(path: "Mounted", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: innerURL, withIntermediateDirectories: true)
-            try RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", "-mountPoint", innerURL.path, inner)
+            try await RAMDiskVolume.run("/usr/sbin/diskutil", "mount", "nobrowse", "-mountPoint", innerURL.path, inner)
             self.scannedURL = scannedURL
             self.innerURL = innerURL
         } catch {
@@ -447,7 +463,7 @@ private struct NestedAPFSVolumes {
     }
 
     private static func detach(_ device: String) {
-        _ = try? RAMDiskVolume.run("/usr/bin/hdiutil", "detach", device, "-force")
+        _ = try? RAMDiskVolume.runBlocking("/usr/bin/hdiutil", ["detach", device, "-force"])
     }
 
     private static func operationDisk(_ output: String) throws -> String {
