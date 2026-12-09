@@ -457,7 +457,7 @@ final class AppModel: ObservableObject {
         cancelDeferredVisualizationModeUpdate()
         cancelDeferredNavigationContextUpdate()
         trashFlow.cancelPostTrashSnapshotRemoval()
-        trashFlow.cancelConfirmedTrashMoves()
+        trashFlow.cancelConfirmedFileOperations()
         sidebarScanCacheController.resetTransientState()
         fullDiskAccessRefreshTask?.cancel()
         fullDiskAccessRefreshTask = nil

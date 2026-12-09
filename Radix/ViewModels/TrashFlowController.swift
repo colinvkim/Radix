@@ -232,7 +232,7 @@ final class TrashFlowController {
     private(set) var optimisticTrashVisibility = OptimisticTrashVisibilityState()
 
     private var confirmedTrashMoveTasks: [UUID: Task<Void, Never>] = [:]
-    private var confirmedPermanentDeletion: Task<Void, Never>?
+    private(set) var confirmedPermanentDeletion: Task<Void, Never>?
     private var postTrashRemovalTask: Task<Void, Never>?
     private var postTrashRemovalRequests: [@MainActor () async -> Void] = []
 
@@ -280,12 +280,16 @@ final class TrashFlowController {
     }
 
     isolated deinit {
-        cancelConfirmedTrashMoves()
+        cancelConfirmedFileOperations()
         cancelPostTrashSnapshotRemoval()
     }
 
     func cancelConfirmedTrashMoves() {
         for task in confirmedTrashMoveTasks.values { task.cancel() }
+    }
+
+    func cancelConfirmedFileOperations() {
+        cancelConfirmedTrashMoves()
         confirmedPermanentDeletion?.cancel()
     }
 

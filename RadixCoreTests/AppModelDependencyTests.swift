@@ -2383,11 +2383,11 @@ struct AppModelDependencyTests {
         try #require(model.addNodesToDiscardPile([folder]))
         await model.requestDiscardPileCleanup(.deletePermanently)
         model.confirmPendingCleanup(.deletePermanently)
-        try #require(model.trashFlow.isDeletingPermanently)
+        let deletion = try #require(model.trashFlow.confirmedPermanentDeletion)
 
         model.suspendMainWindowActivity()
         gate.continuation.finish()
-        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+        await deletion.value
 
         #expect(!manager.fileExists(atPath: folderURL.path))
         #expect(model.discardPile.isEmpty)
@@ -2425,7 +2425,6 @@ struct AppModelDependencyTests {
             deletionStarted = true
             if window != .active {
                 for await _ in deletion.stream {}
-                if Task.isCancelled { return .incomplete(error: CancellationError()) }
             }
             return .incomplete(error: FileActionError.unsupported)
         }
@@ -2461,7 +2460,6 @@ struct AppModelDependencyTests {
             try await waitUntil { !model.trashFlow.isMovingFiles }
             if window == .closed {
                 #expect(scanService.requests.count == 1)
-                #expect(model.lastErrorMessage == nil)
             } else {
                 // A late result from the overlapping scan still contains the deleted file.
                 scanService.yield(.finished(initialSnapshot), scanIndex: 1)
@@ -2476,10 +2474,8 @@ struct AppModelDependencyTests {
 
         let refreshIndex = window == .backgroundWithScan ? 2 : 1
         try await waitUntil("refresh can publish after partial deletion") { scanService.requests.count == refreshIndex + 1 }
-        if window != .closed {
-            try #require(model.presentationCoordinator.activeDialog == .error)
-            model.dismissErrorPresentation()
-        }
+        try #require(model.presentationCoordinator.activeDialog == .error)
+        model.dismissErrorPresentation()
         scanService.yield(.finished(snapshot(children: [remaining])), scanIndex: refreshIndex)
         scanService.finish(scanIndex: refreshIndex)
         try await waitUntil("folder is visible with only its surviving child") {
