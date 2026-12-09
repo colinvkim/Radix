@@ -195,6 +195,7 @@ struct ScanDirectoryDescriptorPoolTests {
             try pool.openRoot(at: URL(filePath: "/virtual/root", directoryHint: .isDirectory))
         }
         #expect(tracker.openDescriptorCount == 0)
+        #expect(tracker.closeCallCount == 1, "The in-flight descriptor must be closed exactly once")
     }
 
     private func lease(
@@ -214,6 +215,7 @@ private final class DescriptorTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var nextDescriptor: Int32 = 200
     private var openDescriptors: Set<Int32> = []
+    private var closeCalls = 0
     private var shouldFailNextChildOpen = false
 
     var systemCalls: ScanDirectoryDescriptorPool.SystemCalls {
@@ -237,6 +239,12 @@ private final class DescriptorTracker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return openDescriptors.count
+    }
+
+    var closeCallCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return closeCalls
     }
 
     func failNextChildOpenWithEMFILE() {
@@ -270,6 +278,7 @@ private final class DescriptorTracker: @unchecked Sendable {
     private func close(_ descriptor: Int32) {
         lock.lock()
         openDescriptors.remove(descriptor)
+        closeCalls += 1
         lock.unlock()
     }
 }
