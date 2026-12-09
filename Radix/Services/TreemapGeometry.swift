@@ -13,7 +13,6 @@ nonisolated struct TreemapSegment: Identifiable, Hashable, Sendable {
     let totalSize: Int64
     let isAggregate: Bool
     let groupedItemCount: Int?
-    let isDirectory: Bool
     let showsContainerHeader: Bool
 }
 
@@ -153,7 +152,6 @@ nonisolated enum TreemapLayout {
                 totalSize: entry.totalSize,
                 isAggregate: entry.isAggregate,
                 groupedItemCount: entry.groupedItemCount,
-                isDirectory: entry.node?.isDirectory == true,
                 showsContainerHeader: showsContainerHeader
             ))
 
@@ -482,13 +480,6 @@ nonisolated enum TreemapLayout {
 nonisolated enum TreemapRenderer {
     private nonisolated static let displayInset: CGFloat = 0.75
 
-    nonisolated static func rect(for segment: TreemapSegment, in size: CGSize) -> CGRect {
-        rect(
-            for: segment,
-            in: CGRect(origin: .zero, size: size)
-        )
-    }
-
     nonisolated static func rect(
         for segment: TreemapSegment,
         in contentFrame: CGRect
@@ -552,18 +543,6 @@ nonisolated enum TreemapRenderer {
             min(rect.width, rect.height) * 0.12
         )
         return rect.insetBy(dx: inset, dy: inset)
-    }
-
-    nonisolated static func strokeRect(
-        for segment: TreemapSegment,
-        in size: CGSize,
-        lineWidth: CGFloat
-    ) -> CGRect? {
-        strokeRect(
-            for: segment,
-            in: CGRect(origin: .zero, size: size),
-            lineWidth: lineWidth
-        )
     }
 
     nonisolated static func strokeRect(

@@ -128,7 +128,7 @@ final class TreemapChartModel: ObservableObject {
         size: CGSize,
         layoutID: String
     ) async -> Bool {
-        let request = layoutRequests.start(layoutID: layoutID) { [layoutService] in
+        let request = layoutRequests.start { [layoutService] in
             try await layoutService.layout(
                 in: treeStore,
                 rootID: rootID,

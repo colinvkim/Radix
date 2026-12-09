@@ -65,7 +65,6 @@ struct ChartLayoutPresentationState: Equatable, Sendable {
 
 struct ChartLayoutRequest<Output: Sendable> {
     fileprivate let generation: Int
-    fileprivate let layoutID: String
     fileprivate let task: Task<Output, any Error>
 }
 
@@ -80,7 +79,6 @@ enum ChartLayoutRequestOutcome<Output: Sendable> {
 @MainActor
 final class ChartLayoutRequestCoordinator<Output: Sendable> {
     private var generation = 0
-    private var activeLayoutID: String?
     private var activeTask: Task<Output, any Error>?
 
     deinit {
@@ -88,22 +86,16 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
     }
 
     func start(
-        layoutID: String,
         operation: @escaping @Sendable () async throws -> Output
     ) -> ChartLayoutRequest<Output> {
         generation += 1
-        activeLayoutID = layoutID
         activeTask?.cancel()
 
         let task = Task(priority: .userInitiated) {
             try await operation()
         }
         activeTask = task
-        return ChartLayoutRequest(
-            generation: generation,
-            layoutID: layoutID,
-            task: task
-        )
+        return ChartLayoutRequest(generation: generation, task: task)
     }
 
     func outcome(
@@ -134,6 +126,6 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
     }
 
     private func isCurrent(_ request: ChartLayoutRequest<Output>) -> Bool {
-        generation == request.generation && activeLayoutID == request.layoutID
+        generation == request.generation
     }
 }

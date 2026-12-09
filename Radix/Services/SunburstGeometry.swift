@@ -242,15 +242,16 @@ nonisolated enum SunburstLayout {
         }
 
         if groupedCount > 1 {
+            let aggregateID = "aggregate-\(children[0].id)"
             visible.append(
                 GroupEntry(
-                    id: "aggregate-\(children.first?.id ?? UUID().uuidString)",
+                    id: aggregateID,
                     nodeID: nil,
                     label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
                     totalSize: groupedSize,
                     layoutWeight: groupedLayoutWeight,
                     isAggregate: true,
-                    colorID: "aggregate-\(children.first?.id ?? UUID().uuidString)",
+                    colorID: aggregateID,
                     node: nil
                 )
             )
