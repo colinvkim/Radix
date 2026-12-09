@@ -433,6 +433,28 @@ struct FolderRefreshControllerTests {
         try await waitUntil { harness.requests == [downloads, downloads] }
     }
 
+    @Test
+    func explicitStopSurvivesInPlaceUpdatesFromOtherOperations() async throws {
+        let harness = FolderRefreshHarness()
+        let snapshot = makeFolderRefreshSnapshot()
+        harness.controller.update(snapshot: snapshot, focusedNodeID: downloads, canRefresh: true)
+        try await waitUntil { harness.watcher.requests.count == 1 }
+        try await harness.watcher.emitAndWaitUntilProcessed([changedFile(downloads + "/first.zip")])
+        try await waitUntil { harness.clock.pendingSleeps == 1 }
+        harness.clock.advance(by: .seconds(1))
+        try await waitUntil { harness.requests == [downloads] }
+        harness.controller.pauseCurrentRefresh()
+        harness.controller.refreshFinished(nodeID: downloads, result: .cancelled)
+        harness.clock.advance(by: .seconds(10))
+        harness.controller.update(
+            snapshot: makeFolderRefreshSnapshot(id: snapshot.id, hasNewDownload: true),
+            focusedNodeID: downloads, canRefresh: true
+        )
+        try await harness.watcher.emitAndWaitUntilProcessed([])
+        #expect(harness.requests == [downloads])
+        #expect(harness.clock.pendingSleeps == 0)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func failureWaitsForANewRelevantEventRatherThanRetryingOnNavigation(
         nestedChange: Bool,
