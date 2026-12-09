@@ -433,8 +433,8 @@ struct FolderRefreshControllerTests {
         try await waitUntil { harness.requests == [downloads, downloads] }
     }
 
-    @Test
-    func explicitStopSurvivesInPlaceUpdatesFromOtherOperations() async throws {
+    @Test(arguments: [false, true])
+    func stopAndFailureSurviveInPlaceUpdatesFromOtherOperations(failed: Bool) async throws {
         let harness = FolderRefreshHarness()
         let snapshot = makeFolderRefreshSnapshot()
         harness.controller.update(snapshot: snapshot, focusedNodeID: downloads, canRefresh: true)
@@ -443,8 +443,12 @@ struct FolderRefreshControllerTests {
         try await waitUntil { harness.clock.pendingSleeps == 1 }
         harness.clock.advance(by: .seconds(1))
         try await waitUntil { harness.requests == [downloads] }
-        harness.controller.pauseCurrentRefresh()
-        harness.controller.refreshFinished(nodeID: downloads, result: .cancelled)
+        if failed {
+            harness.controller.refreshFinished(nodeID: downloads, result: .failed)
+        } else {
+            harness.controller.pauseCurrentRefresh()
+            harness.controller.refreshFinished(nodeID: downloads, result: .cancelled)
+        }
         harness.clock.advance(by: .seconds(10))
         harness.controller.update(
             snapshot: makeFolderRefreshSnapshot(id: snapshot.id, hasNewDownload: true),
