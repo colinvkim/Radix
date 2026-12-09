@@ -1636,6 +1636,37 @@ struct ScanArchiveServiceTests {
         }
     }
 
+    @Test(arguments: [
+        "/scan/../Applications/Calculator.app",
+        "/scan/folder/../../etc",
+        "/scan/./file",
+        "/scan//file",
+    ])
+    func testImportRejectsExplicitNodeIDWithUnsafeComponents(nodeID: String) async throws {
+        let unsafe = makeTestFileNode(id: nodeID, name: "unsafe", size: 1)
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [unsafe])
+        let snapshot = makeTestSnapshot(
+            root: root,
+            store: FileTreeStore(root: root, childrenByID: [root.id: [unsafe]])
+        )
+        let service = ScanArchiveService()
+
+        for legacy in [false, true] {
+            let archiveURL = try makeTemporaryArchiveURL()
+            _ = try await service.export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
+            if legacy {
+                try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
+            }
+
+            do {
+                _ = try await service.importSnapshot(from: archiveURL)
+                Issue.record("Import should reject \(nodeID) (legacy: \(legacy)).")
+            } catch ScanArchiveError.topology(let detail) {
+                #expect(detail.contains("outside target"))
+            }
+        }
+    }
+
     @Test(arguments: [2, 99])
     func testPreviewAndImportRejectUnsupportedVersions(version: Int) async throws {
         let service = ScanArchiveService()
