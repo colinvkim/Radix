@@ -330,11 +330,9 @@ nonisolated final class ScanEngine: Sendable {
         let entries: [DirectoryEntry]
         let enumeratedItemCount: Int
         let directoryLease: ScanDirectoryDescriptorPool.Lease?
-        #if DEBUG
         let enumerationNanoseconds: UInt64
         let classificationNanoseconds: UInt64
         let reusedProbeListing: Bool
-        #endif
         /// Set when enumeration failed after some entries were read; `entries`
         /// holds only those entries.
         var incompleteListingError: NSError? = nil
@@ -361,10 +359,8 @@ nonisolated final class ScanEngine: Sendable {
         let itemKey: Int
         let metadata: NodeMetadata
         let warning: ScanWarning
-        #if DEBUG
         let elapsedNanoseconds: UInt64
         let diagnosticDetail: String
-        #endif
     }
 
     private enum DirectoryTraversalResult: Sendable {
@@ -1424,9 +1420,7 @@ nonisolated final class ScanEngine: Sendable {
                         let taskMetadata = meta
                         activeDirectoryTasks += 1
                         group.addTask {
-                            #if DEBUG
-                            let traversalStart = DispatchTime.now().uptimeNanoseconds
-                            #endif
+                            let traversalStart = ScanEngine.debugUptimeNanoseconds()
                             do {
                                 let contents = try await ScanEngine.directoryEntries(
                                     of: taskItem.url,
@@ -1505,23 +1499,14 @@ nonisolated final class ScanEngine: Sendable {
                             } catch is CancellationError {
                                 throw CancellationError()
                             } catch {
-                                #if DEBUG
                                 return .directory(.failure(DirectoryTraversalFailure(
                                     item: taskItem,
                                     itemKey: taskItemKey,
                                     metadata: taskMetadata,
                                     warning: ScanWarningFactory.makeWarning(for: taskItem.url, error: error),
-                                    elapsedNanoseconds: DispatchTime.now().uptimeNanoseconds - traversalStart,
+                                    elapsedNanoseconds: ScanEngine.debugUptimeNanoseconds() - traversalStart,
                                     diagnosticDetail: "error=\(ScanWarningFactory.diagnosticErrorDescription(error))"
                                 )))
-                                #else
-                                return .directory(.failure(DirectoryTraversalFailure(
-                                    item: taskItem,
-                                    itemKey: taskItemKey,
-                                    metadata: taskMetadata,
-                                    warning: ScanWarningFactory.makeWarning(for: taskItem.url, error: error)
-                                )))
-                                #endif
                             }
                         }
                     } else {
@@ -2558,10 +2543,8 @@ nonisolated final class ScanEngine: Sendable {
         try cancellationCheck()
 
         if usesBulkDirectoryEnumeration {
-            #if DEBUG
             var enumerationNanoseconds: UInt64 = 0
             var classificationNanoseconds: UInt64 = 0
-            #endif
             let directoryLease: ScanDirectoryDescriptorPool.Lease?
             if let directoryDescriptorPool,
                let parentDirectoryLease,
@@ -2591,9 +2574,7 @@ nonisolated final class ScanEngine: Sendable {
                 directoryLease = nil
             }
             if let preloadedListing, directoryLease != nil {
-                #if DEBUG
-                let classificationStart = DispatchTime.now().uptimeNanoseconds
-                #endif
+                let classificationStart = debugUptimeNanoseconds()
                 let entries = try ScanDirectoryEntryFilter.filteredEntries(
                     preloadedListing.entries,
                     under: url,
@@ -2601,22 +2582,14 @@ nonisolated final class ScanEngine: Sendable {
                     exclusionMatcher: exclusionMatcher,
                     cancellationCheck: cancellationCheck
                 )
-                #if DEBUG
                 return DirectoryContentsScanResult(
                     entries: entries,
                     enumeratedItemCount: preloadedListing.enumeratedItemCount,
                     directoryLease: directoryLease,
                     enumerationNanoseconds: 0,
-                    classificationNanoseconds: DispatchTime.now().uptimeNanoseconds - classificationStart,
+                    classificationNanoseconds: debugUptimeNanoseconds() - classificationStart,
                     reusedProbeListing: true
                 )
-                #else
-                return DirectoryContentsScanResult(
-                    entries: entries,
-                    enumeratedItemCount: preloadedListing.enumeratedItemCount,
-                    directoryLease: directoryLease
-                )
-                #endif
             }
             let cursor: BulkDirectoryEnumerator.Cursor
             let entryInclusion: BulkDirectoryEnumerator.EntryInclusion?
@@ -2664,9 +2637,7 @@ nonisolated final class ScanEngine: Sendable {
             var incompleteListingError: NSError?
             do {
                 while true {
-                    #if DEBUG
-                    let batchStart = DispatchTime.now().uptimeNanoseconds
-                    #endif
+                    let batchStart = debugUptimeNanoseconds()
                     let nextBatch: BulkDirectoryEnumerator.Batch?
                     do {
                         nextBatch = try cursor.nextBatch(cancellationCheck: cancellationCheck)
@@ -2675,27 +2646,17 @@ nonisolated final class ScanEngine: Sendable {
                         incompleteListingError = error
                         nextBatch = nil
                     }
-                    guard let batch = nextBatch else {
-                        #if DEBUG
-                        enumerationNanoseconds += DispatchTime.now().uptimeNanoseconds - batchStart
-                        #endif
-                        break
-                    }
-                    #if DEBUG
-                    enumerationNanoseconds += DispatchTime.now().uptimeNanoseconds - batchStart
-                    let classificationStart = DispatchTime.now().uptimeNanoseconds
-                    #endif
+                    enumerationNanoseconds += debugUptimeNanoseconds() - batchStart
+                    guard let batch = nextBatch else { break }
+                    let classificationStart = debugUptimeNanoseconds()
                     if entries.isEmpty {
                         entries = batch.entries
                     } else {
                         entries.append(contentsOf: batch.entries)
                     }
                     enumeratedItemCount += batch.enumeratedItemCount
-                    #if DEBUG
-                    classificationNanoseconds += DispatchTime.now().uptimeNanoseconds - classificationStart
-                    #endif
+                    classificationNanoseconds += debugUptimeNanoseconds() - classificationStart
                 }
-                #if DEBUG
                 return DirectoryContentsScanResult(
                     entries: entries,
                     enumeratedItemCount: enumeratedItemCount,
@@ -2705,14 +2666,6 @@ nonisolated final class ScanEngine: Sendable {
                     reusedProbeListing: false,
                     incompleteListingError: incompleteListingError
                 )
-                #else
-                return DirectoryContentsScanResult(
-                    entries: entries,
-                    enumeratedItemCount: enumeratedItemCount,
-                    directoryLease: directoryLease,
-                    incompleteListingError: incompleteListingError
-                )
-                #endif
             } catch BulkDirectoryEnumerator.StreamError.unavailable {
                 directoryLease?.close()
                 // Discard the uncommitted native batches and use the Foundation path.
@@ -2735,9 +2688,7 @@ nonisolated final class ScanEngine: Sendable {
         let prefetchKeys = shouldFilterStartupVolumeInternals(under: url, behavior: behavior)
             ? nil
             : Array(resourceKeys)
-        #if DEBUG
-        let enumerationStart = DispatchTime.now().uptimeNanoseconds
-        #endif
+        let enumerationStart = debugUptimeNanoseconds()
         let enumerationResult = try directoryContents(url, prefetchKeys, options, cancellationCheck)
         // FileManager has no descriptor-relative directory API. Bookend its
         // path-based enumeration so any replacement that persists across the
@@ -2746,14 +2697,10 @@ nonisolated final class ScanEngine: Sendable {
             expectedIdentity,
             at: url
         )
-        #if DEBUG
-        let enumerationNanoseconds = DispatchTime.now().uptimeNanoseconds - enumerationStart
-        #endif
+        let enumerationNanoseconds = debugUptimeNanoseconds() - enumerationStart
         try cancellationCheck()
 
-        #if DEBUG
-        let classificationStart = DispatchTime.now().uptimeNanoseconds
-        #endif
+        let classificationStart = debugUptimeNanoseconds()
         let namespacePreservedURLs = directoryNamespaceResolver.preservingParentNamespace(
             enumerationResult.urls,
             under: url
@@ -2787,12 +2734,9 @@ nonisolated final class ScanEngine: Sendable {
                 exclusionMatcher: exclusionMatcher
             )
         )
-        #if DEBUG
-        let classificationNanoseconds = DispatchTime.now().uptimeNanoseconds - classificationStart
-        #endif
+        let classificationNanoseconds = debugUptimeNanoseconds() - classificationStart
 
         try cancellationCheck()
-        #if DEBUG
         return DirectoryContentsScanResult(
             entries: entries,
             enumeratedItemCount: enumerationResult.urls.count + enumerationResult.localizedFailures.count,
@@ -2801,12 +2745,14 @@ nonisolated final class ScanEngine: Sendable {
             classificationNanoseconds: classificationNanoseconds,
             reusedProbeListing: false
         )
+    }
+
+    /// Scan timings feed DEBUG diagnostics only, so release builds skip the clock.
+    private static func debugUptimeNanoseconds() -> UInt64 {
+        #if DEBUG
+        DispatchTime.now().uptimeNanoseconds
         #else
-        return DirectoryContentsScanResult(
-            entries: entries,
-            enumeratedItemCount: enumerationResult.urls.count + enumerationResult.localizedFailures.count,
-            directoryLease: nil
-        )
+        0
         #endif
     }
 
