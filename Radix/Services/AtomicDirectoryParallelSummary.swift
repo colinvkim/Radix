@@ -69,55 +69,21 @@ nonisolated final class AtomicSummaryAccumulator: @unchecked Sendable {
     }
 }
 
-nonisolated final class AtomicSummaryProgressReporter: @unchecked Sendable {
-    typealias VisitHandler = @Sendable (_ delta: Int, _ currentURL: URL) -> Void
+nonisolated final class AtomicSummaryProgressReporter {
+    typealias VisitHandler = (_ delta: Int, _ currentURL: URL) -> Void
 
-    private let lock = NSLock()
-    private var metrics: ScanMetrics
-    private let continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation
-    private let visitHandler: VisitHandler?
-    private var lastEmission = Date.distantPast
-    private var hasEmitted = false
+    private let visitHandler: VisitHandler
     private var maximumReportedVisitedItemCount = 0
 
-    init(
-        metrics: ScanMetrics,
-        continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation,
-        visitHandler: VisitHandler? = nil
-    ) {
-        self.metrics = metrics
-        self.continuation = continuation
+    init(visitHandler: @escaping VisitHandler) {
         self.visitHandler = visitHandler
     }
 
-    func emit(currentURL: URL, visitedItemCount: Int? = nil) {
-        lock.lock()
-        if let visitedItemCount, let visitHandler {
-            let delta = max(visitedItemCount - maximumReportedVisitedItemCount, 0)
-            maximumReportedVisitedItemCount = max(maximumReportedVisitedItemCount, visitedItemCount)
-            if delta > 0 {
-                visitHandler(delta, currentURL)
-            }
-        }
-        guard visitHandler == nil else {
-            lock.unlock()
-            return
-        }
-        let now = Date()
-        guard !hasEmitted || now.timeIntervalSince(lastEmission) >= 0.15 else {
-            lock.unlock()
-            return
-        }
-
-        metrics.currentPath = currentURL.path
-        lastEmission = now
-        hasEmitted = true
-        continuation.yield(.progress(metrics))
-        lock.unlock()
-    }
-
-    func finish(currentURL: URL, visitedItemCount: Int) {
-        emit(currentURL: currentURL, visitedItemCount: visitedItemCount)
+    func emit(currentURL: URL, visitedItemCount: Int) {
+        let delta = visitedItemCount - maximumReportedVisitedItemCount
+        guard delta > 0 else { return }
+        maximumReportedVisitedItemCount = visitedItemCount
+        visitHandler(delta, currentURL)
     }
 }
 
@@ -135,7 +101,7 @@ extension AtomicDirectorySummarizer {
         var item = initialItem
 
         if forcesFoundationTraversal {
-            return try processPooledWorkItemUsingFoundation(
+            return try processFoundationWorkItem(
                 item,
                 includeHiddenFiles: includeHiddenFiles,
                 exclusionMatcher: exclusionMatcher,
@@ -147,7 +113,6 @@ extension AtomicDirectorySummarizer {
 
         var partial = AtomicDirectorySummaryPartial()
         var pendingItems: [AtomicSummaryWorkItem] = []
-        var visitedItemCount = 0
         if item.nextEntryIndex < item.bufferedEntries.count {
             try stageEntries(
                 item.bufferedEntries[item.nextEntryIndex...],
@@ -157,8 +122,7 @@ extension AtomicDirectorySummarizer {
                 partial: &partial,
                 pendingItems: &pendingItems,
                 cancellationCheck: cancellationCheck,
-                progressReporter: progressReporter,
-                workerVisitedItemCount: &visitedItemCount
+                progressReporter: progressReporter
             )
             item.nextEntryIndex = item.bufferedEntries.count
         }
@@ -182,9 +146,9 @@ extension AtomicDirectorySummarizer {
             } catch {
                 try cancellationCheck()
                 partial.recordWarning(for: item.url, error: error)
-                progressReporter.finish(
+                progressReporter.emit(
                     currentURL: item.url,
-                    visitedItemCount: visitedItemCount
+                    visitedItemCount: partial.visitedItemCount
                 )
                 return AtomicSummaryWorkResult(partial: partial, pendingItems: pendingItems)
             }
@@ -201,19 +165,18 @@ extension AtomicDirectorySummarizer {
                     pendingItems: &pendingItems,
                     cancellationCheck: cancellationCheck,
                     progressReporter: progressReporter,
-                    workerVisitedItemCount: &visitedItemCount,
                     entryInclusionExcludedItemCount: batch.entryInclusionExcludedItemCount
                 )
             }
         } catch BulkDirectoryEnumerator.StreamError.unavailable {
-            progressReporter.finish(
+            progressReporter.emit(
                 currentURL: item.url,
-                visitedItemCount: visitedItemCount
+                visitedItemCount: partial.visitedItemCount
             )
             if item.requiresRootRestartOnFallback {
                 throw AtomicSummaryRootFallbackRequired()
             }
-            return try processPooledWorkItemUsingFoundation(
+            return try processFoundationWorkItem(
                 item,
                 includeHiddenFiles: includeHiddenFiles,
                 exclusionMatcher: exclusionMatcher,
@@ -223,42 +186,16 @@ extension AtomicDirectorySummarizer {
             )
         } catch {
             try cancellationCheck()
-            progressReporter.finish(
+            progressReporter.emit(
                 currentURL: item.url,
-                visitedItemCount: visitedItemCount
+                visitedItemCount: partial.visitedItemCount
             )
             partial.recordWarning(for: item.url, error: error)
             return AtomicSummaryWorkResult(partial: partial, pendingItems: pendingItems)
         }
 
-        progressReporter.finish(currentURL: item.url, visitedItemCount: visitedItemCount)
+        progressReporter.emit(currentURL: item.url, visitedItemCount: partial.visitedItemCount)
         return AtomicSummaryWorkResult(partial: partial, pendingItems: pendingItems)
-    }
-
-    private nonisolated static func processPooledWorkItemUsingFoundation(
-        _ item: AtomicSummaryWorkItem,
-        includeHiddenFiles: Bool,
-        exclusionMatcher: ScanExclusionMatcher,
-        metadataLoader: ScanMetadataLoader,
-        cancellationCheck: @escaping CancellationCheck,
-        progressReporter: AtomicSummaryProgressReporter
-    ) throws -> AtomicSummaryWorkResult {
-        var visitedItemCount = 0
-        let result = try processFoundationWorkItem(
-            item,
-            includeHiddenFiles: includeHiddenFiles,
-            exclusionMatcher: exclusionMatcher,
-            metadataLoader: metadataLoader,
-            cancellationCheck: cancellationCheck,
-            progressReporter: progressReporter,
-            progressVisitedItemCount: visitedItemCount
-        )
-        visitedItemCount = ScanIntegerMath.addingClamped(
-            visitedItemCount,
-            result.partial.visitedItemCount
-        )
-        progressReporter.finish(currentURL: item.url, visitedItemCount: visitedItemCount)
-        return result
     }
 
     /// Shared classification policy for the rare path-based compatibility
@@ -270,7 +207,6 @@ extension AtomicDirectorySummarizer {
         metadataLoader: ScanMetadataLoader,
         cancellationCheck: @escaping CancellationCheck,
         progressReporter: AtomicSummaryProgressReporter,
-        progressVisitedItemCount: Int,
         directoryContents: ScanEngine.DirectoryContentsProvider = ScanEngine.defaultDirectoryContents
     ) throws -> AtomicSummaryWorkResult {
         try cancellationCheck()
@@ -313,15 +249,8 @@ extension AtomicDirectorySummarizer {
             try metadataLoader.validateFileSystemIdentity(item.expectedIdentity, at: item.url)
         } catch {
             let visitedItemCount = enumerationResult.urls.count
-            let currentProgressVisitedItemCount = ScanIntegerMath.addingClamped(
-                progressVisitedItemCount,
-                visitedItemCount
-            )
             if let currentURL = enumerationResult.urls.last {
-                progressReporter.emit(
-                    currentURL: currentURL,
-                    visitedItemCount: currentProgressVisitedItemCount
-                )
+                progressReporter.emit(currentURL: currentURL, visitedItemCount: visitedItemCount)
             }
             return warningResult(
                 for: item.url,
@@ -339,14 +268,10 @@ extension AtomicDirectorySummarizer {
                 partial.visitedItemCount,
                 1
             )
-            let currentProgressVisitedItemCount = ScanIntegerMath.addingClamped(
-                progressVisitedItemCount,
-                partial.visitedItemCount
-            )
-            if currentProgressVisitedItemCount == 1 || currentProgressVisitedItemCount.isMultiple(of: 64) {
+            if partial.visitedItemCount == 1 || partial.visitedItemCount.isMultiple(of: 64) {
                 progressReporter.emit(
                     currentURL: childURL,
-                    visitedItemCount: currentProgressVisitedItemCount
+                    visitedItemCount: partial.visitedItemCount
                 )
             }
 
@@ -425,6 +350,7 @@ extension AtomicDirectorySummarizer {
         for failure in enumerationResult.localizedFailures {
             partial.recordWarning(for: failure.url, error: failure.error)
         }
+        progressReporter.emit(currentURL: item.url, visitedItemCount: partial.visitedItemCount)
         return AtomicSummaryWorkResult(partial: partial, pendingItems: pendingItems)
     }
 
@@ -452,25 +378,20 @@ extension AtomicDirectorySummarizer {
         pendingItems: inout [AtomicSummaryWorkItem],
         cancellationCheck: CancellationCheck,
         progressReporter: AtomicSummaryProgressReporter,
-        workerVisitedItemCount: inout Int,
         entryInclusionExcludedItemCount: Int? = nil
     ) throws {
         if let entryInclusionExcludedItemCount,
            entryInclusionExcludedItemCount > 0 {
-            let previousVisitedItemCount = workerVisitedItemCount
-            workerVisitedItemCount = ScanIntegerMath.addingClamped(
-                workerVisitedItemCount,
-                entryInclusionExcludedItemCount
-            )
+            let previousVisitedItemCount = partial.visitedItemCount
             partial.visitedItemCount = ScanIntegerMath.addingClamped(
                 partial.visitedItemCount,
                 entryInclusionExcludedItemCount
             )
             if previousVisitedItemCount == 0
-                || previousVisitedItemCount / 64 != workerVisitedItemCount / 64 {
+                || previousVisitedItemCount / 64 != partial.visitedItemCount / 64 {
                 progressReporter.emit(
                     currentURL: item.url,
-                    visitedItemCount: workerVisitedItemCount
+                    visitedItemCount: partial.visitedItemCount
                 )
             }
         }
@@ -479,12 +400,11 @@ extension AtomicDirectorySummarizer {
         for childEntry in entries {
             try cancellationCheck()
             let childURL = childEntry.url
-            workerVisitedItemCount += 1
             partial.visitedItemCount += 1
-            if workerVisitedItemCount == 1 || workerVisitedItemCount.isMultiple(of: 64) {
+            if partial.visitedItemCount == 1 || partial.visitedItemCount.isMultiple(of: 64) {
                 progressReporter.emit(
                     currentURL: childURL,
-                    visitedItemCount: workerVisitedItemCount
+                    visitedItemCount: partial.visitedItemCount
                 )
             }
 

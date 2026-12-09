@@ -672,19 +672,15 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func workerLoop() async {
         while let lease = await takeWork() {
             await workerObserver?.didStart(lease.item.ownerNodeID, lease.item.url)
-            let progressReporter = AtomicSummaryProgressReporter(
-                metrics: lease.request.metrics,
-                continuation: lease.request.continuation,
-                visitHandler: { delta, currentURL in
-                    self.progressCoordinator.recordVisited(
-                        jobID: lease.jobID,
-                        generation: lease.generation,
-                        leaseID: lease.leaseID,
-                        delta: delta,
-                        currentPath: currentURL.path
-                    )
-                }
-            )
+            let progressReporter = AtomicSummaryProgressReporter { delta, currentURL in
+                self.progressCoordinator.recordVisited(
+                    jobID: lease.jobID,
+                    generation: lease.generation,
+                    leaseID: lease.leaseID,
+                    delta: delta,
+                    currentPath: currentURL.path
+                )
+            }
             do {
                 let result = try AtomicDirectorySummarizer.processPooledWorkItem(
                     lease.item,

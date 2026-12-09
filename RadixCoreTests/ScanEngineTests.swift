@@ -68,8 +68,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: ["*.tmp"], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(rootResult.partial.descendantFileCount == 1)
@@ -87,8 +86,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: ["*.tmp"], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
         let accumulator = AtomicSummaryAccumulator(seed: rootResult.partial)
         accumulator.merge(childResult.partial)
@@ -129,8 +127,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(result.pendingItems.isEmpty)
@@ -273,8 +270,7 @@ struct ScanEngineTests {
             exclusionMatcher: matcher,
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
         #expect(preMismatch.partial.visitedItemCount == 0)
         #expect(preMismatch.partial.descendantFileCount == 0)
@@ -294,7 +290,6 @@ struct ScanEngineTests {
             metadataLoader: metadataLoader,
             cancellationCheck: {},
             progressReporter: progressReporter,
-            progressVisitedItemCount: 0,
             directoryContents: { url, keys, options, cancellationCheck in
                 try cancellationCheck()
                 try FileManager.default.moveItem(at: rootURL, to: originalURL)
@@ -333,8 +328,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(result.pendingItems.isEmpty)
@@ -606,8 +600,6 @@ struct ScanEngineTests {
             return url
         }
         let cancellation = CancellationProbe(throwOnCheck: 3)
-        let (_, continuation) = makeAtomicSummaryProgressReporter()
-        defer { continuation.finish() }
 
         #expect(throws: CancellationError.self) {
             try AtomicDirectorySummarizer.processFoundationWorkItem(
@@ -620,11 +612,7 @@ struct ScanEngineTests {
                 exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
                 metadataLoader: ScanMetadataLoader(),
                 cancellationCheck: cancellation.check,
-                progressReporter: AtomicSummaryProgressReporter(
-                    metrics: ScanMetrics(),
-                    continuation: continuation
-                ),
-                progressVisitedItemCount: 0,
+                progressReporter: AtomicSummaryProgressReporter { _, _ in },
                 directoryContents: { _, _, _, _ in
                     ScanEngine.DirectoryEnumerationResult(urls: urls)
                 }
@@ -639,10 +627,6 @@ struct ScanEngineTests {
         let fileURL = rootURL.appending(path: "payload.dat")
         try Data(repeating: 0xAB, count: 32).write(to: fileURL)
 
-        var continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation!
-        _ = AsyncThrowingStream<ScanProgressEvent, Error> {
-            continuation = $0
-        }
         let result = try AtomicDirectorySummarizer.processPooledWorkItem(
             AtomicSummaryWorkItem(
                 url: rootURL,
@@ -662,10 +646,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: ScanMetadataLoader(),
             cancellationCheck: {},
-            progressReporter: AtomicSummaryProgressReporter(
-                metrics: ScanMetrics(),
-                continuation: continuation
-            ),
+            progressReporter: AtomicSummaryProgressReporter { _, _ in },
             forcesFoundationTraversal: false
         )
 
@@ -5036,7 +5017,7 @@ private func makeAtomicSummaryProgressReporter() -> (
         continuation = $0
     }
     return (
-        AtomicSummaryProgressReporter(metrics: ScanMetrics(), continuation: continuation),
+        AtomicSummaryProgressReporter { _, _ in },
         continuation
     )
 }

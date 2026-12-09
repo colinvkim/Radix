@@ -2,6 +2,14 @@ import Foundation
 
 nonisolated private struct AtomicProbeCancellation: Error {
     let underlyingError: Error
+
+    static func check(_ cancellationCheck: CancellationCheck) throws {
+        do {
+            try cancellationCheck()
+        } catch {
+            throw AtomicProbeCancellation(underlyingError: error)
+        }
+    }
 }
 
 nonisolated private struct BulkAtomicProbeFrame: @unchecked Sendable {
@@ -62,8 +70,7 @@ extension AtomicDirectorySummarizer {
             return false
         }
 
-        // Sparse parents are cheaper to traverse normally; dense descendants can still summarize themselves.
-        let minimumImmediateEntries = max(1, min(minFileCount, minFileCount / 10))
+        let minimumImmediateEntries = max(1, minFileCount / 10)
         return childEntries.count >= minimumImmediateEntries
     }
 
@@ -151,9 +158,9 @@ extension AtomicDirectorySummarizer {
             replayEntryLimit: max(0, replayEntryLimit),
             forcedBulkFailure: forcedBulkFailure
         ) {
-            visitedItems = bulkResult.outcome.visitedItemCount
-            profile = bulkResult.outcome.profile
-            return bulkResult.outcome
+            visitedItems = bulkResult.visitedItemCount
+            profile = bulkResult.profile
+            return bulkResult
         }
 
         var enumeratorOptions: FileManager.DirectoryEnumerationOptions = []
@@ -317,7 +324,7 @@ extension AtomicDirectorySummarizer {
         emissionState: inout ScanEmissionState,
         replayEntryLimit: Int,
         forcedBulkFailure: BulkDirectoryEnumerator.ForcedFailure?
-    ) throws -> (outcome: AtomicDirectoryProbeOutcome, visitedItems: Int)? {
+    ) throws -> AtomicDirectoryProbeOutcome? {
         var profile = AtomicDirectoryProbeProfile(observedNodeDependencyLayout: isNodeDependencyLayout)
         var visitedItems = 0
         var partial = AtomicDirectorySummaryPartial()
@@ -356,13 +363,7 @@ extension AtomicDirectorySummarizer {
                                 includeHiddenFiles: includeHiddenFiles,
                                 loadsPackageMetadata: !frames[frameIndex].workItem.treatPackagesAsDirectories,
                                 metadataLoader: metadataLoader,
-                                cancellationCheck: {
-                                    do {
-                                        try cancellationCheck()
-                                    } catch {
-                                        throw AtomicProbeCancellation(underlyingError: error)
-                                    }
-                                },
+                                cancellationCheck: { try AtomicProbeCancellation.check(cancellationCheck) },
                                 forcedFailure: forcedBulkFailure
                             ) else {
                                 return nil
@@ -384,13 +385,7 @@ extension AtomicDirectorySummarizer {
                             includeHiddenFiles: includeHiddenFiles,
                             loadsPackageMetadata: !frames[frameIndex].workItem.treatPackagesAsDirectories,
                             metadataLoader: metadataLoader,
-                            cancellationCheck: {
-                                do {
-                                    try cancellationCheck()
-                                } catch {
-                                    throw AtomicProbeCancellation(underlyingError: error)
-                                }
-                            },
+                            cancellationCheck: { try AtomicProbeCancellation.check(cancellationCheck) },
                             forcedFailure: forcedBulkFailure
                         )
                         activeCursorCount += 1
@@ -411,11 +406,7 @@ extension AtomicDirectorySummarizer {
                 if let cursor = frames[frameIndex].workItem.cursor {
                     do {
                         if let batch = try cursor.nextBatch(cancellationCheck: {
-                            do {
-                                try cancellationCheck()
-                            } catch {
-                                throw AtomicProbeCancellation(underlyingError: error)
-                            }
+                            try AtomicProbeCancellation.check(cancellationCheck)
                         }) {
                             frames[frameIndex].workItem.bufferedEntries = batch.entries
                             frames[frameIndex].workItem.nextEntryIndex = 0
@@ -463,32 +454,26 @@ extension AtomicDirectorySummarizer {
                 )
             }
             guard visitedItems <= maxVisitedItems else {
-                return (
-                    try rejectedProbeOutcome(
-                        profile: profile,
-                        visitedItemCount: visitedItems,
-                        frames: &frames,
-                        reusableDirectoryListings: reusableDirectoryListings,
-                        retainedEntryCost: &retainedEntryCost,
-                        entryLimit: replayEntryLimit,
-                        cancellationCheck: cancellationCheck
-                    ),
-                    visitedItems
+                return try rejectedProbeOutcome(
+                    profile: profile,
+                    visitedItemCount: visitedItems,
+                    frames: &frames,
+                    reusableDirectoryListings: reusableDirectoryListings,
+                    retainedEntryCost: &retainedEntryCost,
+                    entryLimit: replayEntryLimit,
+                    cancellationCheck: cancellationCheck
                 )
             }
 
             guard let metadata = entry.metadata else {
-                return (
-                    try rejectedProbeOutcome(
-                        profile: profile,
-                        visitedItemCount: visitedItems,
-                        frames: &frames,
-                        reusableDirectoryListings: reusableDirectoryListings,
-                        retainedEntryCost: &retainedEntryCost,
-                        entryLimit: replayEntryLimit,
-                        cancellationCheck: cancellationCheck
-                    ),
-                    visitedItems
+                return try rejectedProbeOutcome(
+                    profile: profile,
+                    visitedItemCount: visitedItems,
+                    frames: &frames,
+                    reusableDirectoryListings: reusableDirectoryListings,
+                    retainedEntryCost: &retainedEntryCost,
+                    entryLimit: replayEntryLimit,
+                    cancellationCheck: cancellationCheck
                 )
             }
             guard !metadata.isDataless else { continue }
@@ -520,17 +505,14 @@ extension AtomicDirectorySummarizer {
                 if !isNodeDependencyLayout,
                    profile.observedFileCount == 0,
                    profile.observedDirectoryCount >= Self.directoryOnlyProbeLimit(minFileCount: minFileCount) {
-                    return (
-                        try rejectedProbeOutcome(
-                            profile: profile,
-                            visitedItemCount: visitedItems,
-                            frames: &frames,
-                            reusableDirectoryListings: reusableDirectoryListings,
-                            retainedEntryCost: &retainedEntryCost,
-                            entryLimit: replayEntryLimit,
-                            cancellationCheck: cancellationCheck
-                        ),
-                        visitedItems
+                    return try rejectedProbeOutcome(
+                        profile: profile,
+                        visitedItemCount: visitedItems,
+                        frames: &frames,
+                        reusableDirectoryListings: reusableDirectoryListings,
+                        retainedEntryCost: &retainedEntryCost,
+                        entryLimit: replayEntryLimit,
+                        cancellationCheck: cancellationCheck
                     )
                 }
 
@@ -577,44 +559,35 @@ extension AtomicDirectorySummarizer {
                 for index in frames.indices {
                     frames[index].workItem.requiresRootRestartOnFallback = true
                 }
-                return (
-                    AtomicDirectoryProbeOutcome(
-                        profile: profile,
-                        resumeState: AtomicDirectoryProbeResumeState(
-                            partial: partial,
-                            workItems: frames.map(\.workItem),
-                            visitedItemCount: visitedItems
-                        ),
+                return AtomicDirectoryProbeOutcome(
+                    profile: profile,
+                    resumeState: AtomicDirectoryProbeResumeState(
+                        partial: partial,
+                        workItems: frames.map(\.workItem),
                         visitedItemCount: visitedItems
                     ),
-                    visitedItems
+                    visitedItemCount: visitedItems
                 )
             }
             if profile.observedFileCount >= minFileCount {
-                return (
-                    try rejectedProbeOutcome(
-                        profile: profile,
-                        visitedItemCount: visitedItems,
-                        frames: &frames,
-                        reusableDirectoryListings: reusableDirectoryListings,
-                        retainedEntryCost: &retainedEntryCost,
-                        entryLimit: replayEntryLimit,
-                        cancellationCheck: cancellationCheck
-                    ),
-                    visitedItems
+                return try rejectedProbeOutcome(
+                    profile: profile,
+                    visitedItemCount: visitedItems,
+                    frames: &frames,
+                    reusableDirectoryListings: reusableDirectoryListings,
+                    retainedEntryCost: &retainedEntryCost,
+                    entryLimit: replayEntryLimit,
+                    cancellationCheck: cancellationCheck
                 )
             }
         }
 
-        return (
-            AtomicDirectoryProbeOutcome(
-                profile: profile,
-                resumeState: nil,
-                visitedItemCount: visitedItems,
-                reusableDirectoryListings: reusableDirectoryListings,
-                fullyExhausted: fullyEnumerated
-            ),
-            visitedItems
+        return AtomicDirectoryProbeOutcome(
+            profile: profile,
+            resumeState: nil,
+            visitedItemCount: visitedItems,
+            reusableDirectoryListings: reusableDirectoryListings,
+            fullyExhausted: fullyEnumerated
         )
     }
 
@@ -640,11 +613,7 @@ extension AtomicDirectorySummarizer {
             if let cursor = frames[index].workItem.cursor {
                 do {
                     while let batch = try cursor.nextBatch(cancellationCheck: {
-                        do {
-                            try cancellationCheck()
-                        } catch {
-                            throw AtomicProbeCancellation(underlyingError: error)
-                        }
+                        try AtomicProbeCancellation.check(cancellationCheck)
                     }) {
                         frames[index].appendReusableEntries(
                             batch.entries,
