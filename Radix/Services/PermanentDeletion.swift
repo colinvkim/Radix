@@ -38,8 +38,8 @@ nonisolated enum PermanentDeletion {
         private var ownChanges: [File: Int] = [:]
 
         init(since date: Date) {
-            let seconds = date.timeIntervalSince1970.rounded(.down)
-            limit = Int(seconds) * 1_000_000_000 + Int((date.timeIntervalSince1970 - seconds) * 1_000_000_000)
+            let nanoseconds = (date.timeIntervalSince1970 * 1_000_000_000).rounded(.down)
+            limit = nanoseconds < Double(Int.min) ? .min : nanoseconds >= Double(Int.max) ? .max : Int(nanoseconds)
         }
 
         fileprivate func changed(_ status: stat) -> Bool {
