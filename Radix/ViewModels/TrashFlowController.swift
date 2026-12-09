@@ -11,7 +11,7 @@ struct DiscardPileState: Equatable, Sendable {
 
         let node: FileNodeRecord
         let unidentifiedTreeID: UUID?
-        /// When the scan that recorded `node` started.
+        /// Changes after this time may be missing from the scan that recorded `node`.
         let scannedAt: Date
 
         init(node: FileNodeRecord, treeID: UUID? = nil, scannedAt: Date) {
@@ -470,7 +470,7 @@ final class TrashFlowController {
         var offsets = Dictionary(uniqueKeysWithValues: updated.enumerated().map { ($0.element.node.id, $0.offset) })
         var addedNodeIDs: Set<FileNodeRecord.ID> = []
         for node in validatedNodes {
-            let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID, scannedAt: snapshot.startedAt)
+            let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID, scannedAt: snapshot.treeReadStartedAt)
             if let offset = offsets[node.id] {
                 guard !updated[offset].matches(node, treeID: tree.contentID) else { continue }
                 updated[offset] = mark

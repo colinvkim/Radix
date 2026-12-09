@@ -449,7 +449,8 @@ final class ScanCoordinator: ObservableObject {
                 func preservingID(_ updated: ScanSnapshot, id: UUID) -> ScanSnapshot {
                     ScanSnapshot(
                         id: id, target: updated.target, treeStore: updated.treeStore,
-                        startedAt: updated.startedAt, finishedAt: updated.finishedAt,
+                        startedAt: updated.startedAt, treeReadStartedAt: updated.treeReadStartedAt,
+                        finishedAt: updated.finishedAt,
                         scanWarnings: updated.scanWarnings, isComplete: updated.isComplete,
                         scanOptions: updated.scanOptions, volumeCapacity: updated.volumeCapacity,
                         source: updated.source, incrementalCheckpoint: updated.incrementalCheckpoint,
