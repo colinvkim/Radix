@@ -13,9 +13,9 @@ private nonisolated final class DirectoryNamespaceResolver: @unchecked Sendable 
 
     func preservingParentNamespace(_ contents: [URL], under parentURL: URL) -> [URL] {
         let parentPath = parentURL.path
-        guard let enumeratedParentPath = contents.lazy
-            .map({ $0.deletingLastPathComponent().path })
-            .first(where: { $0 != parentPath }) else {
+        // Every URL in one listing shares the parent of the first.
+        guard let enumeratedParentPath = contents.first?.deletingLastPathComponent().path,
+              enumeratedParentPath != parentPath else {
             return contents
         }
 
