@@ -1,13 +1,5 @@
 import Foundation
 
-nonisolated enum ScanComparisonIntegerMath {
-    static func addingClamped(_ lhs: Int64, _ rhs: Int64) -> Int64 {
-        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
-        guard overflow else { return sum }
-        return rhs >= 0 ? .max : -.max
-    }
-}
-
 nonisolated struct ComparedSnapshotSummary: Equatable, Sendable {
     let id: UUID
     let displayName: String
@@ -254,7 +246,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
     }
 
     var grossChangedAllocatedSize: Int64 {
-        ScanComparisonIntegerMath.addingClamped(increasedAllocatedSize, reclaimedAllocatedSize)
+        ScanIntegerMath.saturatingAdd(increasedAllocatedSize, reclaimedAllocatedSize)
     }
 
     var affectedCount: Int {
@@ -285,7 +277,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
 
     func increasedAllocatedSize(for changeKinds: Set<ScanComparisonChangeKind>) -> Int64 {
         changeKinds.reduce(0) {
-            ScanComparisonIntegerMath.addingClamped(
+            ScanIntegerMath.saturatingAdd(
                 $0,
                 increasedAllocatedSizeByKind[$1, default: 0]
             )
@@ -294,7 +286,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
 
     func reclaimedAllocatedSize(for changeKinds: Set<ScanComparisonChangeKind>) -> Int64 {
         changeKinds.reduce(0) {
-            ScanComparisonIntegerMath.addingClamped(
+            ScanIntegerMath.saturatingAdd(
                 $0,
                 reclaimedAllocatedSizeByKind[$1, default: 0]
             )
@@ -305,7 +297,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
         if kind == .moved {
             return Int64(movedCount)
         }
-        return ScanComparisonIntegerMath.addingClamped(
+        return ScanIntegerMath.saturatingAdd(
             increasedAllocatedSizeByKind[kind, default: 0],
             reclaimedAllocatedSizeByKind[kind, default: 0]
         )
@@ -316,7 +308,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
         var hasStorageKind = false
         for kind in changeKinds where kind != .moved {
             hasStorageKind = true
-            storageImpact = ScanComparisonIntegerMath.addingClamped(storageImpact, impact(for: kind))
+            storageImpact = ScanIntegerMath.saturatingAdd(storageImpact, impact(for: kind))
         }
         if hasStorageKind { return storageImpact }
         return changeKinds.contains(.moved) ? Int64(movedCount) : 0
@@ -1123,22 +1115,22 @@ nonisolated struct ScanComparisonService: Sendable {
                 directChangeKind = row.kind
             }
             if row.allocatedDelta > 0 {
-                increasedAllocatedSize = ScanComparisonIntegerMath.addingClamped(
+                increasedAllocatedSize = ScanIntegerMath.saturatingAdd(
                     increasedAllocatedSize,
                     row.allocatedDelta
                 )
                 increasedAllocatedSizeByKind[row.kind, default: 0] =
-                    ScanComparisonIntegerMath.addingClamped(
+                    ScanIntegerMath.saturatingAdd(
                         increasedAllocatedSizeByKind[row.kind, default: 0],
                         row.allocatedDelta
                     )
             } else if row.allocatedDelta < 0 {
-                reclaimedAllocatedSize = ScanComparisonIntegerMath.addingClamped(
+                reclaimedAllocatedSize = ScanIntegerMath.saturatingAdd(
                     reclaimedAllocatedSize,
                     -row.allocatedDelta
                 )
                 reclaimedAllocatedSizeByKind[row.kind, default: 0] =
-                    ScanComparisonIntegerMath.addingClamped(
+                    ScanIntegerMath.saturatingAdd(
                         reclaimedAllocatedSizeByKind[row.kind, default: 0],
                         -row.allocatedDelta
                     )
@@ -1243,11 +1235,11 @@ nonisolated struct ScanComparisonService: Sendable {
         func nodeSort(_ lhsIndex: Int, _ rhsIndex: Int) -> Bool {
             let lhs = accumulators[lhsIndex]
             let rhs = accumulators[rhsIndex]
-            let lhsGross = ScanComparisonIntegerMath.addingClamped(
+            let lhsGross = ScanIntegerMath.saturatingAdd(
                 lhs.increasedAllocatedSize,
                 lhs.reclaimedAllocatedSize
             )
-            let rhsGross = ScanComparisonIntegerMath.addingClamped(
+            let rhsGross = ScanIntegerMath.saturatingAdd(
                 rhs.increasedAllocatedSize,
                 rhs.reclaimedAllocatedSize
             )
@@ -1957,7 +1949,7 @@ nonisolated struct ScanComparisonService: Sendable {
         while let slashIndex = cursor.lastIndex(of: "/") {
             cursor = String(cursor[..<slashIndex])
             guard let ancestorNode = nodes[cursor] else { continue }
-            sizes[cursor] = ScanComparisonIntegerMath.addingClamped(
+            sizes[cursor] = ScanIntegerMath.saturatingAdd(
                 sizes[cursor] ?? ancestorNode.allocatedSize,
                 adjustment
             )
