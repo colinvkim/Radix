@@ -318,6 +318,15 @@ struct PermanentDeletionTests {
     }
 
     @Test
+    func contentsChangedAcceptsTheEarliestAndLatestDates() throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        #expect(try PermanentDeletion.contentsChanged(at: root, since: .distantPast))
+        #expect(try !PermanentDeletion.contentsChanged(at: root, since: .distantFuture))
+    }
+
+    @Test
     func contentsChangedIgnoresChangesBehindLinksAndCountsMissingItems() throws {
         let root = try makeCanonicalTemporaryDirectory()
         let manager = FileManager.default
