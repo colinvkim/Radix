@@ -21,6 +21,17 @@ guard AXIsProcessTrusted() else {
     fail("this terminal is not trusted for Accessibility (System Settings > Privacy & Security > Accessibility)")
 }
 
+/// Background is the default: AX actions, and keys posted to this PID only.
+/// Foreground mode (real mouse, system-wide keys, bringing the app to the front)
+/// is enabled only by `radix-verify ax --foreground`, after the user agreed.
+let foreground = ProcessInfo.processInfo.environment["RADIX_FOREGROUND"] == "1"
+
+func requireForeground(_ command: String) {
+    guard foreground else {
+        fail("'\(command)' takes over the user's screen (real mouse/keyboard or focus). Ask the user for permission, then rerun as: radix-verify ax --foreground \(command) ...", code: 4)
+    }
+}
+
 let app = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(app, 5)
 
@@ -211,6 +222,12 @@ let keyCodes: [String: CGKeyCode] = [
     "left": 123, "right": 124, "down": 125, "up": 126,
 ]
 
+/// Foreground: the system-wide HID stream (goes to the frontmost app).
+/// Background: posted to this PID only; the user's frontmost app never sees it.
+func deliver(_ event: CGEvent) {
+    if foreground { event.post(tap: .cghidEventTap) } else { event.postToPid(pid) }
+}
+
 func postKey(_ combo: String) {
     var flags: CGEventFlags = []
     var keyName = ""
@@ -224,25 +241,12 @@ func postKey(_ combo: String) {
         }
     }
     guard let code = keyCodes[keyName] else { fail("unknown key: \(keyName)") }
-    let source = CGEventSource(stateID: .hidSystemState)
+    let source = CGEventSource(stateID: foreground ? .hidSystemState : .privateState)
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!
         event.flags = flags
-        event.post(tap: .cghidEventTap)
+        deliver(event)
         usleep(20_000)
-    }
-}
-
-func typeText(_ text: String) {
-    let source = CGEventSource(stateID: .hidSystemState)
-    for scalar in text.utf16 {
-        var unit = scalar
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)!
-            event.keyboardSetUnicodeString(stringLength: 1, unicodeString: &unit)
-            event.post(tap: .cghidEventTap)
-        }
-        usleep(8_000)
     }
 }
 
@@ -324,33 +328,6 @@ func option(_ name: String) -> String? {
 }
 
 switch command {
-case "windows":
-    for window in windows() { print(Info(window).line) }
-    let list = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
-    for entry in list where (entry[kCGWindowOwnerPID as String] as? pid_t) == pid {
-        let name = entry[kCGWindowName as String] as? String ?? ""
-        let layer = entry[kCGWindowLayer as String] as? Int ?? -1
-        let onscreen = entry[kCGWindowIsOnscreen as String] as? Bool ?? false
-        let bounds = entry[kCGWindowBounds as String] as? [String: Any] ?? [:]
-        let height = (bounds["Height"] as? Double) ?? 0
-        // Skip the menu-bar strips every app owns; keep panels (Quick Look, open/save) at any layer.
-        guard onscreen, !(layer == 0 && name.isEmpty && height <= 40) else { continue }
-        let w = Int((bounds["Width"] as? Double) ?? 0)
-        print("cgwindow \(entry[kCGWindowNumber as String]!) layer=\(layer) name=\(quote(name)) \(w)x\(Int(height))")
-    }
-
-case "cgwindow":
-    // The on-screen layer-0 window whose title matches (default: the main "Radix" window).
-    let wanted = args.first ?? "Radix"
-    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-    let match = list.first { entry in
-        (entry[kCGWindowOwnerPID as String] as? pid_t) == pid
-            && (entry[kCGWindowLayer as String] as? Int) == 0
-            && (entry[kCGWindowName as String] as? String) == wanted
-    }
-    guard let number = match?[kCGWindowNumber as String] else { fail("no on-screen window named \(quote(wanted))", code: 2) }
-    print(number)
-
 case "tree":
     let depth = option("--depth").flatMap(Int.init) ?? 60
     let rootQuery = args.isEmpty ? nil : Query(args)
@@ -380,30 +357,25 @@ case "wait-gone":
     print("gone")
 
 case "press":
-    let info = findOne(Query(args), timeout: option("--timeout").flatMap(Double.init) ?? 5)
+    let timeout = option("--timeout").flatMap(Double.init) ?? 5
+    let info = findOne(Query(args), timeout: timeout)
     let available = actions(info.element)
     let action = available.contains(kAXPressAction as String) ? kAXPressAction as String : available.first
-    guard let action else { fail("element has no AX actions; use click: \(info.line)", code: 3) }
+    guard let action else { fail("element has no AX actions; it needs --foreground click: \(info.line)", code: 3) }
     let result = AXUIElementPerformAction(info.element, action as CFString)
+    if result == .cannotComplete {
+        // The action was delivered but the app didn't reply in time, typically because it is
+        // busy presenting a panel or sheet. Confirm the outcome with `wait`.
+        print("\(action) sent, no reply (app busy); confirm with wait: \(info.line)")
+        exit(0)
+    }
     guard result == .success else { fail("\(action) failed (\(result.rawValue)) on \(info.line)", code: 3) }
     print("\(action) \(info.line)")
 
-case "action":
-    let name = args.removeFirst()
-    let info = findOne(Query(args), timeout: 5)
-    let result = AXUIElementPerformAction(info.element, name as CFString)
-    guard result == .success else {
-        fail("\(name) failed (\(result.rawValue)); available: \(actions(info.element)) on \(info.line)", code: 3)
-    }
-    print("\(name) \(info.line)")
-
-case "actions":
-    let info = findOne(Query(args), timeout: 5)
-    print(info.line)
-    print(actions(info.element).joined(separator: "\n"))
-
 case "click", "doubleclick", "rightclick", "hover":
-    let info = findOne(Query(args), timeout: option("--timeout").flatMap(Double.init) ?? 5)
+    requireForeground(command)
+    let timeout = option("--timeout").flatMap(Double.init) ?? 5
+    let info = findOne(Query(args), timeout: timeout)
     guard let rect = frame(info.element) else { fail("element has no frame: \(info.line)", code: 3) }
     activate()
     let point = CGPoint(x: rect.midX, y: rect.midY)
@@ -415,17 +387,13 @@ case "click", "doubleclick", "rightclick", "hover":
     }
     print("\(command) \(info.line)")
 
-case "click-at", "doubleclick-at", "hover-at":
-    // Screen coordinates (points, top-left origin), e.g. a sunburst segment from `tree`.
-    guard args.count == 2, let x = Double(args[0]), let y = Double(args[1]) else { fail("usage: \(command) <x> <y>") }
+case "hover-at":
+    // Screen point (top-left origin), e.g. inside the chart, which exposes no children.
+    requireForeground(command)
+    guard args.count == 2, let x = Double(args[0]), let y = Double(args[1]) else { fail("usage: hover-at <x> <y>") }
     activate()
-    let point = CGPoint(x: x, y: y)
-    switch command {
-    case "hover-at": hover(at: point)
-    case "doubleclick-at": click(at: point, count: 2)
-    default: click(at: point, count: 1)
-    }
-    print("\(command) \(Int(x)),\(Int(y))")
+    hover(at: CGPoint(x: x, y: y))
+    print("hover-at \(Int(x)),\(Int(y))")
 
 case "rect":
     // x,y,w,h in screen points (top-left origin), for `screencapture -R`.
@@ -443,24 +411,12 @@ case "set":
     let info = findOne(Query(args), timeout: 5)
     AXUIElementSetAttributeValue(info.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
     let result = AXUIElementSetAttributeValue(info.element, kAXValueAttribute as CFString, value as CFString)
-    guard result == .success else { fail("setting AXValue failed (\(result.rawValue)); focus it and use type", code: 3) }
+    guard result == .success else { fail("setting AXValue failed (\(result.rawValue)); this field does not accept a value via AX", code: 3) }
     print("set \(Info(info.element).line)")
-
-case "read":
-    let info = findOne(Query(args), timeout: 5)
-    print(info.line)
-    var names: CFArray?
-    AXUIElementCopyAttributeNames(info.element, &names)
-    for name in (names as? [String]) ?? [] {
-        guard let value = attr(info.element, name) else { continue }
-        if CFGetTypeID(value) == AXUIElementGetTypeID() { continue }
-        if let list = value as? [AnyObject], list.contains(where: { CFGetTypeID($0) == AXUIElementGetTypeID() }) { continue }
-        print("  \(name) = \(String(describing: value).replacingOccurrences(of: "\n", with: " ").prefix(200))")
-    }
 
 case "menu":
     guard !args.isEmpty else { fail("usage: menu <Top> <Item> [<Submenu item>]") }
-    activate()
+    if foreground { activate() }
     pressMenu(args)
     print("menu \(args.joined(separator: " > "))")
 
@@ -469,18 +425,48 @@ case "menus":
     dumpMenu(menuBar, depth: 0, maxDepth: Int(args.first ?? "2") ?? 2)
 
 case "key":
-    activate()
+    if foreground { activate() }
     for combo in args { postKey(combo); usleep(60_000) }
     print("key \(args.joined(separator: " "))")
 
-case "type":
-    activate()
-    typeText(args.joined(separator: " "))
-    print("typed \(quote(args.joined(separator: " ")))")
-
 case "activate":
+    requireForeground(command)
     activate()
     print("frontmost pid \(pid)")
+
+case "select":
+    // Select the table/outline row that contains the matched element, without a click.
+    let info = findOne(Query(args), timeout: 5)
+    var row: AXUIElement? = info.element
+    while let current = row, string(current, kAXRoleAttribute) != kAXRowRole as String {
+        row = attr(current, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    guard let row else { fail("no AXRow contains \(info.line)", code: 3) }
+    var result = AXUIElementSetAttributeValue(row, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+    if result != .success, let table = attr(row, kAXParentAttribute) {
+        result = AXUIElementSetAttributeValue(table as! AXUIElement, kAXSelectedRowsAttribute as CFString, [row] as CFArray)
+    }
+    guard result == .success else { fail("could not select row (\(result.rawValue)); try --foreground click", code: 3) }
+    print("selected \(Info(row).line)")
+
+case "frontmost":
+    // Who has the user's focus and where the cursor is: proof that background mode stayed out of the way.
+    let front = NSWorkspace.shared.frontmostApplication
+    let cursor = CGEvent(source: nil)?.location ?? .zero
+    print("frontmost=\(quote(front?.localizedName ?? "?")) pid=\(front?.processIdentifier ?? 0) radix=\(front?.processIdentifier == pid ? "front" : "background") cursor=\(Int(cursor.x)),\(Int(cursor.y))")
+
+case "window-ids":
+    // On-screen windows of this PID, front to back: "<id> <layer> <title>". The main window is
+    // titled "Radix"; sheets, popovers and panels are listed too. Used by `shot` and `doctor`.
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    for entry in list where (entry[kCGWindowOwnerPID as String] as? pid_t) == pid {
+        let bounds = entry[kCGWindowBounds as String] as? [String: Any] ?? [:]
+        let height = (bounds["Height"] as? Double) ?? 0
+        let layer = entry[kCGWindowLayer as String] as? Int ?? -1
+        let name = entry[kCGWindowName as String] as? String ?? ""
+        if layer == 0 && name.isEmpty && height <= 40 { continue }
+        print("\(entry[kCGWindowNumber as String]!) \(layer) \(name)")
+    }
 
 case "trusted":
     print("ax-trusted")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # radix-verify: launch, inspect, drive, and tear down an isolated Radix Debug
-# instance for verification. See ../SKILL.md for the full recipe.
+# instance for verification. Background mode by default; see ../SKILL.md.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,8 +23,14 @@ usage: radix-verify <command> [args]
                              copy the build under a per-run bundle id, seed a
                              fixture home, start it, wait until usable
   doctor                     read-only health check of the current run
-  ax <radix-ax args>         drive the current run's process (logged to evidence)
-  shot <name>                screenshot the main window region -> evidence/<name>.png
+  ax <radix-ax args>         drive the current run in BACKGROUND mode (default):
+                             AX actions and keys posted to Radix only; the
+                             user's focus, cursor and frontmost app are untouched
+  ax --foreground <args>     real mouse, system-wide keys, app brought to front.
+                             ONLY after the user explicitly agreed this run.
+  shot [--foreground] <name> screenshot -> evidence/<name>.png (main window, by
+                             window id, works while covered) plus
+                             <name>-<n>.png per sheet/popover/panel
   snap <name>                AX tree of all windows -> evidence/<name>.ax.txt
   note <text>                append a line to evidence/notes.md
   wait-path [--gone] <path> [timeout]
@@ -125,7 +131,7 @@ cmd_launch() {
 
   local app="$run_dir/Radix.app" home="$run_dir/home" evidence="$ROOT/evidence/$run_id"
   local bundle_id="$BUNDLE_PREFIX.$run_id"
-  mkdir -p "$run_dir" "$home"/{Desktop,Documents,Downloads,Library/Preferences} "$evidence"
+  mkdir -p "$run_dir" "$home"/{Desktop,Documents,Downloads,Library} "$evidence"
 
   # A private copy with its own bundle id: its UserDefaults domain, saved state
   # and LaunchServices identity never touch the installed com.colinkim.Radix.
@@ -138,6 +144,8 @@ cmd_launch() {
   if [[ $onboarding -eq 0 ]]; then defaults write "$bundle_id" didCompleteOnboarding -bool YES; fi
   defaults write "$bundle_id" SUEnableAutomaticChecks -bool NO   # no Sparkle prompt or network check
   defaults write "$bundle_id" SUHasLaunchedBefore -bool YES
+  # Open panels start inside the fixture: no keyboard needed, and the user's own files never show.
+  defaults write "$bundle_id" NSNavLastRootDirectory -string "$home/RadixFixture"
 
   make_fixture "$home/RadixFixture" "$run_id"
 
@@ -167,7 +175,6 @@ EOF
     tail -20 "$run_dir/app.log" >&2 || true
     die "run $run_id did not become ready; run: radix-verify cleanup --run-id $run_id"
   fi
-  RADIX_PID="$pid" "$AX_BIN" activate >/dev/null || true
 
   echo "run_id=$run_id"
   echo "pid=$pid"
@@ -187,9 +194,10 @@ cmd_doctor() {
   check "copy matches the latest Debug build binary" 'cmp -s "$APP/Contents/MacOS/Radix.debug.dylib" "$BUILT_APP/Contents/MacOS/Radix.debug.dylib" 2>/dev/null || cmp -s "$APP/Contents/MacOS/Radix" "$BUILT_APP/Contents/MacOS/Radix"'
   check "Accessibility trusted for this terminal" 'run_ax trusted >/dev/null 2>&1'
   check "main window \"Radix\" is exposed to AX" 'run_ax find role=AXWindow name=Radix >/dev/null 2>&1'
-  check "main window is on screen (screenshot possible)" 'run_ax cgwindow >/dev/null 2>&1'
+  check "main window is on screen and Screen Recording is granted" 'run_ax window-ids 2>/dev/null | grep -q " Radix$"'
   check "defaults domain $BUNDLE_ID exists (isolated from com.colinkim.Radix)" 'defaults read "$BUNDLE_ID" >/dev/null 2>&1'
   check "fixture present at $FIXTURE" '[[ -f "$FIXTURE/Media/clip-a.mov" ]]'
+  echo "info  $(run_ax frontmost 2>&1)"
   echo "run=$RUN_ID pid=$PID evidence=$EVIDENCE log=$APP_LOG"
   [[ $ok -eq 1 ]] || exit 1
 }
@@ -198,25 +206,49 @@ cmd_ax() {
   resolve_run
   pid_is_ours "$PID" "$APP" || die "process $PID for run $RUN_ID is not running"
   mkdir -p "$EVIDENCE"
+  local mode=background
+  if [[ "${1:-}" == "--foreground" ]]; then
+    # Only after the user said yes: real mouse, system-wide keys, app brought to the front.
+    shift; mode=FOREGROUND; export RADIX_FOREGROUND=1
+  fi
   local out status=0
   out="$(run_ax "$@" 2>&1)" || status=$?
-  printf '[%s] ax %s\n%s\n(exit %s)\n' "$(date +%H:%M:%S)" "$*" "$out" "$status" >>"$EVIDENCE/actions.log"
+  printf '[%s] ax(%s) %s\n%s\n(exit %s)\n' "$(date +%H:%M:%S)" "$mode" "$*" "$out" "$status" >>"$EVIDENCE/actions.log"
   printf '%s\n' "$out"
   return "$status"
 }
 
 cmd_shot() {
   resolve_run
-  local name="${1:?usage: shot <name>}"
+  local fg=0
+  if [[ "${1:-}" == "--foreground" ]]; then fg=1; shift; fi
+  local name="${1:?usage: shot [--foreground] <name>}"
   mkdir -p "$EVIDENCE"
-  run_ax activate >/dev/null
-  sleep 0.4
-  # Capture the main window's screen rect so sheets, popovers and menus over it are included.
-  local rect
-  rect="$(run_ax rect role=AXWindow id=main)" || die "main window not found for screenshot"
-  screencapture -x -R "$rect" "$EVIDENCE/$name.png" || die "screencapture failed (Screen Recording permission?)"
-  [[ -s "$EVIDENCE/$name.png" ]] || die "screenshot is empty"
-  echo "$EVIDENCE/$name.png"
+  if [[ $fg -eq 1 ]]; then
+    # Screen region of the main window, incl. menus/tooltips over it. Brings Radix to the front.
+    RADIX_FOREGROUND=1 run_ax activate >/dev/null
+    sleep 0.4
+    local rect
+    rect="$(run_ax rect role=AXWindow id=main)" || die "main window not found for screenshot"
+    screencapture -x -R "$rect" "$EVIDENCE/$name.png" || die "screencapture failed (Screen Recording permission?)"
+    [[ -s "$EVIDENCE/$name.png" ]] || die "screenshot is empty"
+    echo "$EVIDENCE/$name.png"
+    return
+  fi
+  # Background: capture each of Radix's windows by id; works while other apps cover them.
+  local id layer title n=0
+  while read -r id layer title; do
+    [[ -n "$id" ]] || continue
+    if [[ "$title" == "Radix" ]]; then
+      screencapture -x -o -l "$id" "$EVIDENCE/$name.png"
+      echo "$EVIDENCE/$name.png"
+    else
+      n=$((n + 1))
+      screencapture -x -o -l "$id" "$EVIDENCE/$name-$n.png"
+      echo "$EVIDENCE/$name-$n.png  (${title:-sheet/popover/panel})"
+    fi
+  done < <(run_ax window-ids)
+  [[ -s "$EVIDENCE/$name.png" ]] || die "main window not captured (on screen? Screen Recording permission?)"
 }
 
 cmd_snap() {
