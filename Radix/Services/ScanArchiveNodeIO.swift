@@ -501,7 +501,7 @@ extension ScanArchiveService {
         let containmentAlreadyValidated = hasValidatedRelativeLocation && parentIsKnownContained
         if !node.isSynthetic,
            !containmentAlreadyValidated,
-           !Self.path(node.id, isContainedIn: expectedTargetPath) {
+           !FilePathContainment.isSafeSubpath(node.id, of: expectedTargetPath) {
             throw ScanArchiveError.topology(localized: "node \(node.id) path is outside target")
         }
         return node
