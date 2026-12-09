@@ -1287,7 +1287,8 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private static func warningBoundaryPaths(in snapshot: ScanSnapshot) -> Set<String> {
         Set(snapshot.scanWarnings.compactMap { warning in
-            relativeWarningPath(warning.path, rootID: snapshot.treeStore.rootID)
+            guard warning.affectsCoverage else { return nil }
+            return relativeWarningPath(warning.path, rootID: snapshot.treeStore.rootID)
         })
     }
 

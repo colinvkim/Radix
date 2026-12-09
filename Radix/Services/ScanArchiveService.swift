@@ -1068,7 +1068,8 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         ScanWarning(
             path: rootID,
             message: String(localized: "Archive stats did not match node payload. Radix repaired totals during import.", comment: "Warning shown when imported archive statistics are repaired."),
-            category: .fileSystem
+            category: .fileSystem,
+            affectsCoverage: false
         )
     }
 }
