@@ -750,42 +750,29 @@ nonisolated final class ScanEngine: Sendable {
         static let directoryMetadataWorkerBudgetMaximum = 16
 
         static func atomicSummaryWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.atomicSummaryWorkerLimit {
-                return max(1, optionLimit)
-            }
-
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_ATOMIC_SUMMARY_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 4, processorDivisor: 1, maximum: 8)
+            configuredWorkerLimit(
+                options.atomicSummaryWorkerLimit,
+                environmentKey: "RADIX_SCAN_ATOMIC_SUMMARY_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 4, processorDivisor: 1, maximum: 8)
         }
 
         static func directoryTraversalWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.directoryTraversalWorkerLimit {
-                return max(1, optionLimit)
-            }
-
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_DIRECTORY_TRAVERSAL_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+            configuredWorkerLimit(
+                options.directoryTraversalWorkerLimit,
+                environmentKey: "RADIX_SCAN_DIRECTORY_TRAVERSAL_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
         }
 
         static func directoryClassificationWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.directoryClassificationWorkerLimit {
-                return max(1, optionLimit)
-            }
+            configuredWorkerLimit(
+                options.directoryClassificationWorkerLimit,
+                environmentKey: "RADIX_SCAN_DIRECTORY_CLASSIFICATION_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+        }
 
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_DIRECTORY_CLASSIFICATION_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+        private static func configuredWorkerLimit(_ optionLimit: Int?, environmentKey: String) -> Int? {
+            let limit = optionLimit ?? ProcessInfo.processInfo.environment[environmentKey].flatMap(Int.init)
+            return limit.map { max(1, $0) }
         }
 
         static func effectiveDirectoryClassificationWorkerLimit(
@@ -802,29 +789,11 @@ nonisolated final class ScanEngine: Sendable {
         }
 
         private static func sharedMetadataWorkerBudget() -> Int {
-            let processInfo = ProcessInfo.processInfo
-            let activeProcessorCount = max(1, processInfo.activeProcessorCount)
-            var limit = min(
-                max(4, activeProcessorCount * 2),
-                directoryMetadataWorkerBudgetMaximum
+            let activeProcessorCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            return throttledForPowerAndHeat(
+                min(max(4, activeProcessorCount * 2), directoryMetadataWorkerBudgetMaximum),
+                fairThermalReduction: 2
             )
-
-            if processInfo.isLowPowerModeEnabled {
-                limit = max(1, limit / 2)
-            }
-
-            switch processInfo.thermalState {
-            case .serious, .critical:
-                limit = max(1, limit / 2)
-            case .fair:
-                limit = max(1, limit - 2)
-            case .nominal:
-                break
-            @unknown default:
-                break
-            }
-
-            return limit
         }
 
         private static func hardwareAwareWorkerLimit(
@@ -832,25 +801,29 @@ nonisolated final class ScanEngine: Sendable {
             processorDivisor: Int,
             maximum: Int
         ) -> Int {
-            let processInfo = ProcessInfo.processInfo
-            let activeProcessorCount = max(1, processInfo.activeProcessorCount)
-            var limit = min(max(minimum, activeProcessorCount / max(1, processorDivisor)), maximum)
+            let activeProcessorCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            return throttledForPowerAndHeat(
+                min(max(minimum, activeProcessorCount / max(1, processorDivisor)), maximum),
+                fairThermalReduction: 1
+            )
+        }
 
+        private static func throttledForPowerAndHeat(_ limit: Int, fairThermalReduction: Int) -> Int {
+            let processInfo = ProcessInfo.processInfo
+            var limit = limit
             if processInfo.isLowPowerModeEnabled {
                 limit = max(1, limit / 2)
             }
-
             switch processInfo.thermalState {
             case .serious, .critical:
                 limit = max(1, limit / 2)
             case .fair:
-                limit = max(1, limit - 1)
+                limit = max(1, limit - fairThermalReduction)
             case .nominal:
                 break
             @unknown default:
                 break
             }
-
             return limit
         }
     }
