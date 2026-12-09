@@ -1568,7 +1568,7 @@ struct ScanBenchmarkTests {
                 ownerNodeID: rootURL.path,
                 exclusionMatcher: exclusionMatcher,
                 cancellationCheck: {},
-                metrics: &metrics,
+                metrics: metrics,
                 continuation: progressContinuation
             )
         }

@@ -428,7 +428,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private final class Job {
         let id: Int
         let request: AtomicSummaryPoolRequest
-        let continuation: CheckedContinuation<AtomicDirectorySummary?, Error>
+        let continuation: CheckedContinuation<AtomicDirectorySummary, Error>
         var generation = 0
         var token = AtomicSummaryGenerationToken()
         var accumulator: AtomicSummaryAccumulator
@@ -440,7 +440,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
         init(
             id: Int,
             request: AtomicSummaryPoolRequest,
-            continuation: CheckedContinuation<AtomicDirectorySummary?, Error>,
+            continuation: CheckedContinuation<AtomicDirectorySummary, Error>,
             accumulator: AtomicSummaryAccumulator,
             pendingItems: [AtomicSummaryWorkItem]
         ) {
@@ -454,11 +454,11 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
 
     private enum CompletionAction {
         case success(
-            CheckedContinuation<AtomicDirectorySummary?, Error>,
+            CheckedContinuation<AtomicDirectorySummary, Error>,
             AtomicSummaryAccumulator
         )
         case failure(
-            CheckedContinuation<AtomicDirectorySummary?, Error>,
+            CheckedContinuation<AtomicDirectorySummary, Error>,
             Error
         )
 
@@ -565,7 +565,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
         notifyShutdownOnce()
     }
 
-    func summarize(_ request: AtomicSummaryPoolRequest) async throws -> AtomicDirectorySummary? {
+    func summarize(_ request: AtomicSummaryPoolRequest) async throws -> AtomicDirectorySummary {
         start()
         try request.cancellationCheck()
         let jobID = reserveJobID()
@@ -590,7 +590,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func registerJob(
         id: Int,
         request: AtomicSummaryPoolRequest,
-        continuation: CheckedContinuation<AtomicDirectorySummary?, Error>
+        continuation: CheckedContinuation<AtomicDirectorySummary, Error>
     ) {
         let accumulator = makeInitialAccumulator(for: request, usesResumeState: true)
         let initialItems = request.resumeState?.workItems ?? [

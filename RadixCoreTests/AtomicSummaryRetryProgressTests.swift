@@ -110,7 +110,7 @@ struct AtomicSummaryRetryProgressTests {
         let pool = AtomicDirectorySummaryPool(workerLimit: 1, progressEmissionInterval: 0)
         pool.updateProgress(base, continuation: events.continuation)
 
-        let summary = try await pool.summarize(
+        let finished = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: identity,
@@ -152,7 +152,6 @@ struct AtomicSummaryRetryProgressTests {
             }
         }
 
-        let finished = try #require(summary)
         #expect(finished.descendantFileCount == 2_048)
         #expect(finished.logicalSize == 14_336)
         #expect(finished.visitedItemCount == 2_048)

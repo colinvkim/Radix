@@ -203,7 +203,7 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
                 expectedRootIdentity: expectedRootIdentity,
                 exclusionMatcher: exclusionMatcher,
                 cancellationCheck: cancellationCheck,
-                metrics: &metrics,
+                metrics: metrics,
                 continuation: continuation,
                 resumeState: resumeState
             )
@@ -217,7 +217,7 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
             )
         }
 
-        guard let summary = try await summarize(
+        let summary = try await summarize(
             at: url,
             includeHiddenFiles: includeHiddenFiles,
             treatPackagesAsDirectories: treatPackagesAsDirectories,
@@ -228,16 +228,10 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
             expectedRootIdentity: expectedRootIdentity,
             exclusionMatcher: exclusionMatcher,
             cancellationCheck: cancellationCheck,
-            metrics: &metrics,
+            metrics: metrics,
             continuation: continuation,
             resumeState: probeResumeState
-        ) else {
-            return AtomicDirectorySummaryDecision(
-                summary: nil,
-                reusableDirectoryListings: [:],
-                descendantProbeFullyExhausted: false
-            )
-        }
+        )
         #if DEBUG
         reportCreatedSummary(summary)
         #endif
@@ -249,8 +243,7 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
     }
 
     #if DEBUG
-    private func reportCreatedSummary(_ summary: AtomicDirectorySummary?) {
-        guard let summary else { return }
+    private func reportCreatedSummary(_ summary: AtomicDirectorySummary) {
         profileReporter?(.directorySummarized(
             descendantFileCount: summary.descendantFileCount
         ))
@@ -272,10 +265,10 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
         expectedRootIdentity: FileIdentity? = nil,
         exclusionMatcher: ScanExclusionMatcher,
         cancellationCheck: @escaping CancellationCheck,
-        metrics: inout ScanMetrics,
+        metrics: ScanMetrics,
         continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation,
         resumeState: AtomicDirectoryProbeResumeState? = nil
-    ) async throws -> AtomicDirectorySummary? {
+    ) async throws -> AtomicDirectorySummary {
         try cancellationCheck()
         #if DEBUG
         let summaryStart = diagnostics?.start()
@@ -304,7 +297,7 @@ nonisolated struct AtomicDirectorySummarizer: Sendable {
             operation: "atomic.summary.pool",
             url: url,
             startedAt: summaryStart,
-            itemCount: summary?.descendantFileCount
+            itemCount: summary.descendantFileCount
         )
         #endif
         return summary

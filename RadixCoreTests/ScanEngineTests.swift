@@ -164,7 +164,7 @@ struct ScanEngineTests {
         )
         let (_, continuation) = makeAtomicSummaryProgressReporter()
         defer { continuation.finish() }
-        var metrics = ScanMetrics()
+        let metrics = ScanMetrics()
 
         let summary = try await summarizer.summarize(
             at: packageURL,
@@ -175,16 +175,16 @@ struct ScanEngineTests {
             expectedRootIdentity: rootIdentity,
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: packageURL),
             cancellationCheck: {},
-            metrics: &metrics,
+            metrics: metrics,
             continuation: continuation
         )
         await pool.finish()
 
-        #expect(summary?.descendantFileCount == 1)
-        #expect(summary?.logicalSize == 7)
-        #expect(summary?.warnings.count == 1)
-        #expect(summary?.warnings.first?.path == boundaryURL.path)
-        #expect(summary?.warnings.first?.category == .fileSystem)
+        #expect(summary.descendantFileCount == 1)
+        #expect(summary.logicalSize == 7)
+        #expect(summary.warnings.count == 1)
+        #expect(summary.warnings.first?.path == boundaryURL.path)
+        #expect(summary.warnings.first?.category == .fileSystem)
     }
 
     @Test
@@ -365,7 +365,7 @@ struct ScanEngineTests {
         let (_, continuation) = makeAtomicSummaryProgressReporter()
         defer { continuation.finish() }
         let pool = AtomicDirectorySummaryPool(workerLimit: 3, progressEmissionInterval: 0)
-        let reference = try await pool.summarize(
+        let referenceSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: rootIdentity,
@@ -391,7 +391,7 @@ struct ScanEngineTests {
             cancellationCheck: {},
             forcedFailure: .unavailable(afterBatchCount: 0)
         )
-        let restarted = try await pool.summarize(
+        let restartedSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: rootIdentity,
@@ -425,8 +425,6 @@ struct ScanEngineTests {
             ))
         await pool.finish()
 
-        let referenceSummary = try #require(reference)
-        let restartedSummary = try #require(restarted)
         #expect(restartedSummary.allocatedSize == referenceSummary.allocatedSize)
         #expect(restartedSummary.logicalSize == referenceSummary.logicalSize)
         #expect(restartedSummary.descendantFileCount == referenceSummary.descendantFileCount)
@@ -582,10 +580,10 @@ struct ScanEngineTests {
             ))
         await pool.finish()
 
-        #expect(summary?.descendantFileCount == 0)
-        #expect(summary?.logicalSize == 0)
+        #expect(summary.descendantFileCount == 0)
+        #expect(summary.logicalSize == 0)
         #expect(
-            summary?.warnings.contains {
+            summary.warnings.contains {
                 $0.path == rootURL.path && $0.category == .fileSystem
             } == true)
     }
@@ -783,7 +781,7 @@ struct ScanEngineTests {
             currentPath: "/queued"
         )
 
-        let summary = try await pool.summarize(
+        let completedSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: nil,
@@ -805,8 +803,8 @@ struct ScanEngineTests {
         var committedMetrics = queuedMetrics
         committedMetrics.pendingPackageSummaryCount = 0
         committedMetrics.completedPackageSummaryCount = 1
-        committedMetrics.completedPackageSummaryVisitedItemCount = summary?.visitedItemCount ?? 0
-        committedMetrics.completedSummaryAdditionalVisitedItemCount = summary?.visitedItemCount ?? 0
+        committedMetrics.completedPackageSummaryVisitedItemCount = completedSummary.visitedItemCount
+        committedMetrics.completedSummaryAdditionalVisitedItemCount = completedSummary.visitedItemCount
         committedMetrics.completedItems = 1
         committedMetrics.completedTraversalWeight = 1
         committedMetrics.recalculateProgress()
@@ -826,7 +824,6 @@ struct ScanEngineTests {
             }
         }
 
-        let completedSummary = try #require(summary)
         #expect(completedSummary.descendantFileCount == 1)
         #expect(publications.count == 3)
         #expect(publications[0].currentPath == "/queued")
@@ -960,7 +957,7 @@ struct ScanEngineTests {
             }
         }
 
-        #expect(summary?.descendantFileCount == 128)
+        #expect(summary.descendantFileCount == 128)
         let firstRestartedVisit = try #require(
             publications.first {
                 $0.atomicSummaryVisitedItems == 1 && $0.activePackageSummaryCount == 1
@@ -2034,20 +2031,19 @@ struct ScanEngineTests {
             let summarizer = AtomicDirectorySummarizer(metadataLoader: ScanMetadataLoader(), summaryPool: pool)
             let (_, continuation) = makeAtomicSummaryProgressReporter()
             defer { continuation.finish() }
-            var metrics = ScanMetrics()
-            let result = try await summarizer.summarize(
+            let metrics = ScanMetrics()
+            let summary = try await summarizer.summarize(
                 at: packageURL,
                 treatPackagesAsDirectories: true,
                 progressKind: .package,
                 ownerNodeID: packageURL.path,
                 exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: packageURL),
                 cancellationCheck: {},
-                metrics: &metrics,
+                metrics: metrics,
                 continuation: continuation
             )
             await pool.finish()
 
-            let summary = try #require(result)
             #expect(summary.isAccessible == (state == "readable"), Comment(rawValue: state))
             #expect(summary.warnings.isEmpty == (state == "readable"), Comment(rawValue: state))
             #expect(summary.warnings.allSatisfy { $0.path == packageURL.path }, Comment(rawValue: state))
@@ -4426,7 +4422,7 @@ struct ScanEngineTests {
             progressContinuation = continuation
         }
         defer { progressContinuation.finish() }
-        var referenceMetrics = ScanMetrics()
+        let referenceMetrics = ScanMetrics()
         var resumedMetrics = ScanMetrics()
         var resumedEmissionState = ScanEmissionState()
 
@@ -4437,7 +4433,7 @@ struct ScanEngineTests {
             ownerNodeID: rootURL.path,
             exclusionMatcher: exclusionMatcher,
             cancellationCheck: {},
-            metrics: &referenceMetrics,
+            metrics: referenceMetrics,
             continuation: progressContinuation
         )
         let resumed = try await summarizer.summaryDecisionIfNeeded(
@@ -4458,11 +4454,11 @@ struct ScanEngineTests {
         await pool.finish()
         _ = progressStream
 
-        #expect(resumed?.descendantFileCount == reference?.descendantFileCount)
-        #expect(resumed?.logicalSize == reference?.logicalSize)
-        #expect(resumed?.allocatedSize == reference?.allocatedSize)
-        #expect(resumed?.isAccessible == reference?.isAccessible)
-        #expect(resumed?.warnings.count == reference?.warnings.count)
+        #expect(resumed?.descendantFileCount == reference.descendantFileCount)
+        #expect(resumed?.logicalSize == reference.logicalSize)
+        #expect(resumed?.allocatedSize == reference.allocatedSize)
+        #expect(resumed?.isAccessible == reference.isAccessible)
+        #expect(resumed?.warnings.count == reference.warnings.count)
         let originalAllocation = try metadataLoader.metadata(for: originalURL).allocatedSize
         try #require(originalAllocation > 0)
         #expect(resumed?.sharedAllocationAccumulator.duplicateAllocatedSizeByOwner == [rootURL.path: originalAllocation])
