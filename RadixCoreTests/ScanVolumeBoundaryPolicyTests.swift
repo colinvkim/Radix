@@ -146,7 +146,8 @@ struct ScanVolumeBoundaryPolicyTests {
     @Test(
         .enabled(
             if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
-            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."))
+            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."),
+        .timeLimit(.minutes(5)))
     func testMountedVolumeInsideScannedFolderBecomesLeaf() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -212,7 +213,8 @@ struct ScanVolumeBoundaryPolicyTests {
     @Test(
         .enabled(
             if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
-            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."))
+            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."),
+        .timeLimit(.minutes(5)))
     func testSameContainerMountInsideScannedFolderBecomesLeaf() async throws {
         let volumes: NestedAPFSVolumes
         do {

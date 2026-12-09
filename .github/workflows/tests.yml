@@ -22,8 +22,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Build app and run shared Xcode test plan
-        env:
-          TEST_RUNNER_RADIX_MOUNT_TESTS: "1"
         run: >-
           xcodebuild test
           -project Radix.xcodeproj
