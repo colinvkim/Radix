@@ -2393,6 +2393,43 @@ struct AppModelDependencyTests {
         #expect(model.discardPile.isEmpty)
     }
 
+    @Test
+    func testPermanentDeletionKeepsFolderThatChangedAfterConfirmationWasPrepared() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let folderURL = fixture.appending(path: "folder", directoryHint: .isDirectory)
+        let scannedURL = folderURL.appending(path: "nested/scanned.txt")
+        let addedURL = folderURL.appending(path: "nested/added.txt")
+        try manager.createDirectory(at: scannedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: scannedURL)
+        let folder = makeTestDirectoryNode(
+            id: folderURL.path, name: folderURL.lastPathComponent, children: [],
+            fileIdentity: try ScanMetadataLoader().fileSystemIdentity(at: folderURL)
+        )
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: [folder])
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder]])
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.deletePermanently = PermanentDeletion.remove
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile([folder]))
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        try #require(model.pendingTrashSelection?.nodes == [folder])
+
+        try Data([2]).write(to: addedURL)
+        model.confirmPendingCleanup(.deletePermanently)
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(manager.fileExists(atPath: scannedURL.path))
+        #expect(manager.fileExists(atPath: addedURL.path))
+        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.lastErrorMessage != nil)
+    }
+
     enum CleanupWindowState: CaseIterable {
         case active, closed, backgroundWithScan
     }
