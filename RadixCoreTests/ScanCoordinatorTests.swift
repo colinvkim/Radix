@@ -128,15 +128,17 @@ struct ScanCoordinatorTests {
         let incoming = makeTestFileNode(id: folder.id + "/incoming.txt", name: "incoming.txt")
         let updatedFolder = makeTestDirectoryNode(id: folder.id, name: folder.name, children: [child, incoming])
         let updatedRoot = makeTestDirectoryNode(id: root.id, name: root.name, children: [updatedFolder])
-        let updated = makeCoordinatorSnapshot(
-            target: target, root: updatedRoot,
-            store: FileTreeStore(root: updatedRoot, childrenByID: [root.id: [updatedFolder], folder.id: [child, incoming]]),
-            scanOptions: ScanOptions()
+        let updated = ScanSnapshot(
+            target: target,
+            treeStore: FileTreeStore(root: updatedRoot, childrenByID: [root.id: [updatedFolder], folder.id: [child, incoming]]),
+            startedAt: .now, treeReadStartedAt: Date(timeIntervalSince1970: 1), finishedAt: .now,
+            scanWarnings: [], isComplete: true, scanOptions: ScanOptions()
         )
         service.yield(.finished(updated), scanIndex: 0)
         service.finish(scanIndex: 0)
         try await waitUntil("external transfer reconciled") { !model.scanState.isScanOperationInProgress }
         #expect(model.scanState.snapshot?.id == baseline.id)
+        #expect(model.scanState.snapshot?.treeReadStartedAt == updated.treeReadStartedAt)
         #expect(model.scanState.snapshot?.treeStore.node(id: incoming.id) != nil)
         #expect(model.navigation.focusedNodeID == folder.id)
         #expect(model.navigation.selectedNodeIDs == [child.id])
