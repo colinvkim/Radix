@@ -275,21 +275,16 @@ struct SunburstChartView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .clipped()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Disk usage chart")
-            .accessibilityValue(accessibilityValue)
-            .accessibilityHint(accessibilityHint)
-            .accessibilityAction(named: String(localized: "Zoom In", comment: "Accessibility action for zooming into the disk map.")) {
-                handleViewportAction(.zoomIn, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Zoom Out", comment: "Accessibility action for zooming out of the disk map.")) {
-                handleViewportAction(.zoomOut, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Reset Zoom", comment: "Accessibility action for resetting the disk map zoom.")) {
-                handleViewportAction(.reset, in: baseChartFrame)
-            }
-            .overlay(alignment: .topLeading) {
+            .chartViewportChrome(
+                accessibilityLabel: Text("Disk usage chart"),
+                accessibilityValue: accessibilityValue,
+                accessibilityHint: Text(accessibilityHint),
+                transform: viewport.transform,
+                canAdjustViewport: canAdjustViewport,
+                layoutFailure: layoutPresentation.showsFailure ? chartModel.layoutReadiness.failure : nil,
+                retryLayout: { layoutRetryGeneration += 1 },
+                performViewportAction: { handleViewportAction($0, in: baseChartFrame) }
+            ) {
                 if let hoverSummary {
                     FloatingSummaryCard(summary: hoverSummary)
                         .padding(.top, 16)
@@ -297,25 +292,6 @@ struct SunburstChartView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         .transition(.opacity)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if canAdjustViewport {
-                    ChartViewportControls(transform: viewport.transform) { action in
-                        handleViewportAction(action, in: baseChartFrame)
-                    }
-                    .padding(.top, 16)
-                    .padding(.trailing, 18)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let layoutError = chartModel.layoutReadiness.failure,
-                   layoutPresentation.showsFailure {
-                    ChartLayoutFailureBanner(failure: layoutError) {
-                        layoutRetryGeneration += 1
-                    }
-                    .padding(18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(chartTransitionAnimation, value: chartModel.renderedLayoutVersion)
@@ -326,9 +302,6 @@ struct SunburstChartView: View {
             }
             .onChange(of: layoutID, initial: true) { _, _ in
                 if viewport.reset(for: layoutID) { clearHover() }
-            }
-            .focusedSceneValue(\.chartViewportAction) { action in
-                handleViewportAction(action, in: baseChartFrame)
             }
             .task(id: layoutTaskID) {
                 await chartModel.loadLayout(
@@ -415,32 +388,22 @@ struct SunburstChartView: View {
             return
         }
 
-        guard let segment = hitTest(at: location, in: frame),
-              let nodeID = segment.nodeID else {
-            if clickCount == 1 {
-                onSelect(nil)
-            }
-            return
-        }
-
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
-            if clickCount == 1 {
-                onSelect(nil)
-            }
-            return
-        }
-
-        if discardPileOverlay.isMovingToTrash(nodeID) {
-            return
-        }
-
-        if clickCount >= 2,
-           treeStore.node(id: nodeID)?.isDirectory == true {
-            onSegmentClick()
-            onZoom(nodeID)
-        } else {
+        switch ChartNodeClick.resolve(
+            nodeID: hitTest(at: location, in: frame)?.nodeID,
+            clickCount: clickCount,
+            discardPileOverlay: discardPileOverlay,
+            treeStore: treeStore
+        ) {
+        case .clearSelection:
+            onSelect(nil)
+        case let .select(nodeID):
             onSegmentClick()
             onSelect(nodeID)
+        case let .zoom(nodeID):
+            onSegmentClick()
+            onZoom(nodeID)
+        case nil:
+            break
         }
     }
 
