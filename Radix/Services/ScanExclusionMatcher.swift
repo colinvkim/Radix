@@ -393,14 +393,22 @@ nonisolated private struct GlobPattern: Sendable {
 
     private static func asciiTokens(for tokens: [Token], isCaseSensitive: Bool) -> [ASCIIToken]? {
         var asciiTokens: [ASCIIToken] = []
+        var pendingLiteral: [UInt8] = []
+        func appendWildcard(_ wildcard: ASCIIToken) {
+            if !pendingLiteral.isEmpty {
+                asciiTokens.append(.literal(pendingLiteral))
+                pendingLiteral = []
+            }
+            asciiTokens.append(wildcard)
+        }
         for token in tokens {
             let literal: String
             switch token {
             case .anySingle(let allowsSlash):
-                asciiTokens.append(.anySingle(allowsSlash: allowsSlash))
+                appendWildcard(.anySingle(allowsSlash: allowsSlash))
                 continue
             case .anyRun(let allowsSlash):
-                asciiTokens.append(.anyRun(allowsSlash: allowsSlash))
+                appendWildcard(.anyRun(allowsSlash: allowsSlash))
                 continue
             case .literal(let character):
                 literal = String(character)
@@ -408,12 +416,10 @@ nonisolated private struct GlobPattern: Sendable {
                 literal = run
             }
             guard literal.utf8.allSatisfy(isSingleCharacterASCII) else { return nil }
-            let bytes = isCaseSensitive ? Array(literal.utf8) : literal.utf8.map(asciiLowercased)
-            if case .literal(let previous) = asciiTokens.last {
-                asciiTokens[asciiTokens.count - 1] = .literal(previous + bytes)
-            } else {
-                asciiTokens.append(.literal(bytes))
-            }
+            pendingLiteral += literal.utf8.map { isCaseSensitive ? $0 : asciiLowercased($0) }
+        }
+        if !pendingLiteral.isEmpty {
+            asciiTokens.append(.literal(pendingLiteral))
         }
         return asciiTokens
     }
