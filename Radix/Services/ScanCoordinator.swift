@@ -530,7 +530,13 @@ final class ScanCoordinator: ObservableObject {
             )
         }
         let store = baseline.treeStore
-        guard paths.allSatisfy({ $0 != store.rootID && store.node(id: $0)?.isDirectory == true }) else {
+        let sourceFoldersCoverTransfer = await Task.detached(priority: .userInitiated) {
+            !paths.isEmpty && paths.allSatisfy { path in
+                guard path != store.rootID, store.node(id: path)?.isDirectory == true else { return false }
+                return (try? store.subtreeContainsSharedAllocationMetadata(rootedAt: path) {}) == false
+            }
+        }.value
+        guard sourceFoldersCoverTransfer else {
             return try await rescanningVolume()
         }
         var subtreeOptions = options
@@ -541,15 +547,22 @@ final class ScanCoordinator: ObservableObject {
         let capacity = await volumeCapacityProvider(baseline.target.url)
         var refreshed = baseline
         for folder in folders {
-            guard let subtree = try await finishedSnapshot(
-                of: scanService.scanSubtree(
-                    target: ScanTarget(url: folder.url, kind: .folder),
-                    preservingBehaviorOf: baseline.target,
-                    options: ScanEngine.subtreeScanOptions(subtreeOptions, at: folder.url, scanTarget: baseline.target),
-                    preservingExpansionsFrom: baseline
-                ),
-                operationID: operationID
-            ) else { return nil }
+            let scanned: ScanSnapshot?
+            do {
+                scanned = try await finishedSnapshot(
+                    of: scanService.scanSubtree(
+                        target: ScanTarget(url: folder.url, kind: .folder),
+                        preservingBehaviorOf: baseline.target,
+                        options: ScanEngine.subtreeScanOptions(subtreeOptions, at: folder.url, scanTarget: baseline.target),
+                        preservingExpansionsFrom: baseline
+                    ),
+                    operationID: operationID
+                )
+            } catch where !(error is CancellationError) {
+                try Task.checkCancellation()
+                return try await rescanningVolume()
+            }
+            guard let subtree = scanned else { return nil }
             do {
                 guard let updated = try await snapshotTransformService.replacingNodeForSubtreeRescan(
                     in: refreshed,
