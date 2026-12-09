@@ -111,7 +111,7 @@ enum FileBrowserResults {
     }
 
     nonisolated static func sorted(
-        _ nodes: [FileNodeRecord],
+        _ nodes: consuming [FileNodeRecord],
         sortOrder: [FileNodeTableComparator],
         fileTreeStore: FileTreeStore? = nil,
         cancellationCheck: @Sendable () throws -> Void
@@ -119,6 +119,48 @@ enum FileBrowserResults {
         try cancellationCheck()
         guard !sortOrder.isEmpty else { return nodes }
 
+        let sortedOffsets = try sortedOffsets(
+            nodes,
+            sortOrder: sortOrder,
+            fileTreeStore: fileTreeStore,
+            cancellationCheck: cancellationCheck
+        )
+        try cancellationCheck()
+        try permuteBySwapping(&nodes, sourceOffsets: sortedOffsets, cancellationCheck: cancellationCheck)
+        try cancellationCheck()
+        return nodes
+    }
+
+    private nonisolated static func permuteBySwapping(
+        _ nodes: inout [FileNodeRecord],
+        sourceOffsets: consuming [Int],
+        cancellationCheck: () throws -> Void
+    ) rethrows {
+        try nodes.withUnsafeMutableBufferPointer { buffer in
+            var step = 0
+            for start in sourceOffsets.indices where sourceOffsets[start] >= 0 {
+                var current = start
+                while true {
+                    if step.isMultiple(of: 256) {
+                        try cancellationCheck()
+                    }
+                    step += 1
+                    let source = sourceOffsets[current]
+                    sourceOffsets[current] = -1
+                    if source == start { break }
+                    buffer.swapAt(current, source)
+                    current = source
+                }
+            }
+        }
+    }
+
+    private nonisolated static func sortedOffsets(
+        _ nodes: [FileNodeRecord],
+        sortOrder: [FileNodeTableComparator],
+        fileTreeStore: FileTreeStore?,
+        cancellationCheck: @Sendable () throws -> Void
+    ) rethrows -> [Int] {
         let preparesItemKind = sortOrder.contains { $0.field == .itemKind }
         let preparesDescendantFileCount = sortOrder.contains { $0.field == .descendantFileCount }
         var indices: [Int] = []
@@ -149,25 +191,12 @@ enum FileBrowserResults {
         }
         try cancellationCheck()
 
-        let sortedIndices = try CancellableSort.sorted(
+        return try CancellableSort.sorted(
             &indices,
             cancellationCheck: cancellationCheck
         ) { lhs, rhs in
             keys.isOrderedBefore(lhs, rhs, in: nodes, using: sortOrder)
         }
-        try cancellationCheck()
-        var result: [FileNodeRecord] = []
-        result.reserveCapacity(sortedIndices.count)
-        var start = 0
-        while start < sortedIndices.count {
-            let end = min(start + 256, sortedIndices.count)
-            while start < end {
-                result.append(nodes[sortedIndices[start]])
-                start += 1
-            }
-            try cancellationCheck()
-        }
-        return result
     }
 
     private struct PreparedSortKeys {
