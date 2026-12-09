@@ -2355,6 +2355,44 @@ struct AppModelDependencyTests {
         try await waitUntil("queued archive opens after cloud cleanup") { model.pendingImportPreview?.archiveURL == archiveURL }
     }
 
+    @Test
+    func testClosingWindowFinishesConfirmedPermanentDeletion() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let folderURL = fixture.appending(path: "folder", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folderURL.appending(path: "nested"), withIntermediateDirectories: true)
+        try Data([1]).write(to: folderURL.appending(path: "nested/file.txt"))
+        let folder = makeTestDirectoryNode(
+            id: folderURL.path, name: folderURL.lastPathComponent, children: [],
+            fileIdentity: try ScanMetadataLoader().fileSystemIdentity(at: folderURL)
+        )
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: [folder])
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder]])
+        let gate = AsyncStream<Void>.makeStream()
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.deletePermanently = { node, url, verifyCoveredMarks in
+            for await _ in gate.stream {}
+            return try await PermanentDeletion.remove(node, at: url, verifiedCoveredMarks: verifyCoveredMarks)
+        }
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile([folder]))
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        model.confirmPendingCleanup(.deletePermanently)
+        try #require(model.trashFlow.isDeletingPermanently)
+
+        model.suspendMainWindowActivity()
+        gate.continuation.finish()
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(!manager.fileExists(atPath: folderURL.path))
+        #expect(model.discardPile.isEmpty)
+    }
+
     enum CleanupWindowState: CaseIterable {
         case active, closed, backgroundWithScan
     }
