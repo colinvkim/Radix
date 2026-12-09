@@ -67,7 +67,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
-        self.orderedNodeIndices = orderedNodeIDs.compactMap { indexByNodeID[$0] }
+        self.orderedNodeIndices = orderedNodeIDs.indices.map { FileTreeNodeIndex(rawValue: UInt32($0)) }
     }
 
     init(
@@ -374,7 +374,6 @@ nonisolated struct FileTreeStore: Sendable {
         let rootIndex: FileTreeNodeIndex
         let membership: NodeMembership
         let orderedNodeIndices: [FileTreeNodeIndex]
-        let aggregateStats: ScanAggregateStats
         let replacementRecords: [FileTreeNodeIndex: FileNodeRecord]
         let reorderedChildren: [FileTreeNodeIndex: [FileTreeNodeIndex]]
     }
@@ -410,7 +409,7 @@ nonisolated struct FileTreeStore: Sendable {
     let rootID: String
     private let nodeRecords: [FileNodeRecord]
     private let topologyArena: FileTreeTopologyArena
-    private let precomputedAggregateStats: ScanAggregateStats?
+    let aggregateStats: ScanAggregateStats
     private let logicalScope: LogicalScope?
     var summarizedAllocations: [String: SharedAllocationDeduplicator.Summary] = [:]
 
@@ -420,13 +419,6 @@ nonisolated struct FileTreeStore: Sendable {
 
     private nonisolated var activeOrderedNodeIndices: [FileTreeNodeIndex] {
         logicalScope?.orderedNodeIndices ?? topologyArena.orderedNodeIndices
-    }
-
-    private nonisolated func contains(_ index: FileTreeNodeIndex) -> Bool {
-        guard let logicalScope else {
-            return nodeRecords.indices.contains(Int(index.rawValue))
-        }
-        return logicalScope.membership.contains(index)
     }
 
     private nonisolated func activeChildren(
@@ -447,7 +439,7 @@ nonisolated struct FileTreeStore: Sendable {
         return .backing(topologyArena.children(of: index))
     }
 
-    private nonisolated func activeParentIndex(
+    nonisolated func parentIndex(
         of index: FileTreeNodeIndex
     ) -> FileTreeNodeIndex? {
         guard let logicalScope else {
@@ -540,7 +532,7 @@ nonisolated struct FileTreeStore: Sendable {
 
     nonisolated var root: FileNodeRecord {
         guard let root = node(at: activeRootIndex) else {
-            preconditionFailure("FileTreeStore rootID does not exist in nodesByID.")
+            preconditionFailure("FileTreeStore root is missing from its node records.")
         }
         return root
     }
@@ -551,18 +543,6 @@ nonisolated struct FileTreeStore: Sendable {
 
     nonisolated var backingNodeCapacity: Int {
         nodeRecords.count
-    }
-
-    /// Aggregate stats are always resolved during construction so repeated
-    /// reads never re-traverse the tree.
-    nonisolated var aggregateStats: ScanAggregateStats {
-        if let logicalScope {
-            return logicalScope.aggregateStats
-        }
-        guard let precomputedAggregateStats else {
-            preconditionFailure("FileTreeStore aggregate stats were not resolved during construction.")
-        }
-        return precomputedAggregateStats
     }
 
     nonisolated init(root: FileNodeRecord) {
@@ -633,9 +613,9 @@ nonisolated struct FileTreeStore: Sendable {
         )
         self.topologyArena = topologyArena
         if let aggregateStats, !topology.didDropReferences {
-            self.precomputedAggregateStats = aggregateStats
+            self.aggregateStats = aggregateStats
         } else {
-            self.precomputedAggregateStats = Self.computedAggregateStats(
+            self.aggregateStats = Self.computedAggregateStats(
                 nodeRecords: nodeRecords,
                 topologyArena: topologyArena
             )
@@ -825,7 +805,7 @@ nonisolated struct FileTreeStore: Sendable {
         self.rootID = nodes[rootOffset].id
         self.nodeRecords = nodes
         self.topologyArena = topologyArena
-        self.precomputedAggregateStats = statsAccumulator.stats(root: nodes[rootOffset])
+        self.aggregateStats = statsAccumulator.stats(root: nodes[rootOffset])
         self.logicalScope = nil
     }
 
@@ -843,7 +823,7 @@ nonisolated struct FileTreeStore: Sendable {
         self.rootID = rootID
         self.nodeRecords = nodeRecords
         self.topologyArena = topologyArena
-        self.precomputedAggregateStats = aggregateStats
+        self.aggregateStats = aggregateStats
         self.summarizedAllocations = summarizedAllocations
         self.logicalScope = logicalScope
     }
@@ -1013,18 +993,6 @@ nonisolated struct FileTreeStore: Sendable {
         cancellationCheck: () throws -> Void
     ) throws -> [FileTreeNodeIndex]
     where Children: Collection, Children.Element == FileTreeNodeIndex {
-        func copiedChildren() throws -> [FileTreeNodeIndex] {
-            var result: [FileTreeNodeIndex] = []
-            result.reserveCapacity(childIndices.count)
-            for (offset, childIndex) in childIndices.enumerated() {
-                if offset.isMultiple(of: 256) {
-                    try cancellationCheck()
-                }
-                result.append(childIndex)
-            }
-            return result
-        }
-
         var firstChangedPosition: Int?
         var changedCount = 0
         for (position, childIndex) in childIndices.enumerated() {
@@ -1037,10 +1005,10 @@ nonisolated struct FileTreeStore: Sendable {
             }
         }
         guard let firstChangedPosition else {
-            return try copiedChildren()
+            return Array(childIndices)
         }
         if changedCount == 1 {
-            var result = try copiedChildren()
+            var result = Array(childIndices)
             let changedChild = DisplayOrderEntry(
                 nodeIndex: result.remove(at: firstChangedPosition),
                 originalPosition: firstChangedPosition
@@ -1138,13 +1106,11 @@ nonisolated struct FileTreeStore: Sendable {
         let didReorderChildren: Bool
     }
 
-    /// Shared post-order repair pass for affected directories: restores child
-    /// display order and re-derives each directory record, deepest first.
-    /// Repairs become visible to later iterations through an internal overlay,
-    /// mirroring how callers previously stored results mid-loop. Callers persist
-    /// the returned repairs into their own storage afterwards.
+    /// Repairs affected directories deepest first: restores child display order
+    /// and re-derives each directory record. Later iterations see earlier repairs.
+    /// Callers persist the returned repairs into their own storage.
     private nonisolated static func repairedAffectedDirectories(
-        postorder directories: [FileTreeNodeIndex],
+        preorder directories: [FileTreeNodeIndex],
         isChanged: (FileTreeNodeIndex) -> Bool,
         shouldRepair: (FileTreeNodeIndex) -> Bool = { _ in true },
         baseRecordAt: (FileTreeNodeIndex) -> FileNodeRecord,
@@ -1512,7 +1478,7 @@ nonisolated struct FileTreeStore: Sendable {
             cancellationCheck: cancellationCheck
         )
         let repairs = try Self.repairedAffectedDirectories(
-            postorder: changedNodeIndices,
+            preorder: changedNodeIndices,
             isChanged: { changedByOffset[Int($0.rawValue)] },
             shouldRepair: { childSpans[Int($0.rawValue)].count > 0 },
             baseRecordAt: { nodes[Int($0.rawValue)] },
@@ -1535,18 +1501,13 @@ nonisolated struct FileTreeStore: Sendable {
         return true
     }
 
-    nonisolated func parentIndex(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
-        activeParentIndex(of: index)
-    }
-
     nonisolated func childIndices(of index: FileTreeNodeIndex) -> [FileTreeNodeIndex] {
-        guard contains(index) else { return [] }
-        return Array(activeChildren(of: index))
+        Array(activeChildren(of: index))
     }
 
     nonisolated func parentID(of id: String?) -> String? {
         guard let index = nodeIndex(id: id),
-              let parentIndex = activeParentIndex(of: index) else {
+              let parentIndex = parentIndex(of: index) else {
             return nil
         }
         return node(at: parentIndex)?.id
@@ -1560,7 +1521,7 @@ nonisolated struct FileTreeStore: Sendable {
 
     nonisolated func parent(of id: String?) -> FileNodeRecord? {
         guard let index = nodeIndex(id: id),
-              let parentIndex = activeParentIndex(of: index) else {
+              let parentIndex = parentIndex(of: index) else {
             return nil
         }
         return node(at: parentIndex)
@@ -1723,7 +1684,7 @@ nonisolated struct FileTreeStore: Sendable {
 
         var result: [FileNodeRecord] = [record]
         var cursor = index
-        while let parentIndex = activeParentIndex(of: cursor),
+        while let parentIndex = parentIndex(of: cursor),
               let parent = self.node(at: parentIndex) {
             result.append(parent)
             cursor = parentIndex
@@ -1741,7 +1702,7 @@ nonisolated struct FileTreeStore: Sendable {
             if cursor == ancestorIndex {
                 return true
             }
-            guard let parentIndex = activeParentIndex(of: cursor) else { return false }
+            guard let parentIndex = parentIndex(of: cursor) else { return false }
             cursor = parentIndex
         }
     }
@@ -1765,7 +1726,7 @@ nonisolated struct FileTreeStore: Sendable {
         of nodeIndex: FileTreeNodeIndex
     ) -> Bool {
         var cursor = nodeIndex
-        while let parentIndex = activeParentIndex(of: cursor) {
+        while let parentIndex = parentIndex(of: cursor) {
             if ancestorIndices.contains(parentIndex) {
                 return true
             }
@@ -1891,9 +1852,8 @@ nonisolated struct FileTreeStore: Sendable {
             cancellationCheck: cancellationCheck
         )
         let repairs = try Self.repairedAffectedDirectories(
-            postorder: affectedNodeIndices,
+            preorder: affectedNodeIndices,
             isChanged: { affectedAncestors[Int($0.rawValue)] },
-            shouldRepair: { !removed[Int($0.rawValue)] },
             baseRecordAt: { nodeIndex in
                 let offset = Int(nodeIndex.rawValue)
                 return repairedRecordsByOffset[offset] ?? nodeRecords[offset]
@@ -2331,7 +2291,7 @@ nonisolated struct FileTreeStore: Sendable {
         let affectedDirectories = orderedNodeIndices
             .filter { affectedDirectoryIndices.contains($0) }
         let repairs = try Self.repairedAffectedDirectories(
-            postorder: affectedDirectories,
+            preorder: affectedDirectories,
             isChanged: { changedRecordIndices.contains($0) },
             baseRecordAt: { nodeIndex in
                 replacementRecords[nodeIndex] ?? nodeRecords[Int(nodeIndex.rawValue)]
@@ -2371,7 +2331,6 @@ nonisolated struct FileTreeStore: Sendable {
             rootIndex: targetIndex,
             membership: membership,
             orderedNodeIndices: orderedNodeIndices,
-            aggregateStats: statsAccumulator.stats(root: scopedRoot),
             replacementRecords: replacementRecords,
             reorderedChildren: reorderedChildren
         )
@@ -2379,7 +2338,7 @@ nonisolated struct FileTreeStore: Sendable {
             rootID: targetID,
             nodeRecords: nodeRecords,
             topologyArena: topologyArena,
-            aggregateStats: scope.aggregateStats,
+            aggregateStats: statsAccumulator.stats(root: scopedRoot),
             summarizedAllocations: allocations.summaries,
             logicalScope: scope,
             backingStorageID: backingStorageID
@@ -2417,7 +2376,7 @@ nonisolated struct FileTreeStore: Sendable {
             var affectedNodeIndexSet = Set(affectedNodeIndices)
             affectedNodeIndexSet.formUnion(changedNodeIndices)
             let repairs = try Self.repairedAffectedDirectories(
-                postorder: affectedNodeIndices,
+                preorder: affectedNodeIndices,
                 isChanged: { affectedNodeIndexSet.contains($0) },
                 baseRecordAt: { nodes[Int($0.rawValue)] },
                 currentChildren: { nodeIndex in
