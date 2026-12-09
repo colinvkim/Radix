@@ -839,6 +839,7 @@ nonisolated enum BulkDirectoryEnumerator {
             isReadable: metadata.isReadable,
             volumeCapacity: nil,
             fileIdentity: fileIdentity,
+            isMountPoint: metadata.isMountPoint,
             linkCount: metadata.linkCount,
             cloneIdentity: metadata.cloneIdentity,
             mayShareDataBlocks: metadata.mayShareDataBlocks

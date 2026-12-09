@@ -52,8 +52,25 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: makeDefaultMounts()
         )
 
-        #expect(!(policy.shouldStopDescent(childDeviceID: dataVolumeDevice)))
-        #expect(!(policy.shouldStopDescent(childDeviceID: virtualMemoryVolumeDevice)))
+        #expect(!(policy.shouldStopDescent(childDeviceID: dataVolumeDevice, isMountPoint: false)))
+        #expect(!(policy.shouldStopDescent(childDeviceID: virtualMemoryVolumeDevice, isMountPoint: false)))
+    }
+
+    @Test
+    func testReportedMountPointStopsDescentWithinTheContainer() {
+        let policy = ScanEngine.ScanVolumeBoundaryPolicy.resolve(
+            rootPath: "/System",
+            rootDeviceID: systemVolumeDevice,
+            mountedFileSystems: makeDefaultMounts()
+        )
+
+        #expect(policy.shouldStopDescent(childDeviceID: systemVolumeDevice, isMountPoint: true))
+        #expect(policy.shouldStopDescent(childDeviceID: virtualMemoryVolumeDevice, isMountPoint: true))
+        #expect(
+            !(ScanEngine.ScanVolumeBoundaryPolicy.unrestricted.shouldStopDescent(
+                childDeviceID: systemVolumeDevice,
+                isMountPoint: true
+            )))
     }
 
     @Test
@@ -83,7 +100,7 @@ struct ScanVolumeBoundaryPolicyTests {
             let entry = try #require(result.entries.first { $0.url.lastPathComponent == name })
             let deviceID = try #require(entry.metadata?.fileIdentity?.fileSystemDeviceID)
             #expect(
-                policy.descentBoundaryError(for: entry.url, childDeviceID: deviceID) == nil,
+                policy.descentBoundaryError(for: entry.url, childDeviceID: deviceID, isMountPoint: false) == nil,
                 "The startup volume must allow traversal into \(entry.url.path).")
             if name == "System" {
                 // This is an ordinary directory on the sealed volume, so its
@@ -178,10 +195,14 @@ struct ScanVolumeBoundaryPolicyTests {
                 cancellationCheck: {}
             ))
         let dataEntry = try #require(result.entries.first { $0.url.lastPathComponent == "Data" })
-        let dataDeviceID = try #require(dataEntry.metadata?.fileIdentity?.fileSystemDeviceID)
+        let dataMetadata = try #require(dataEntry.metadata)
 
         #expect(
-            policy.descentBoundaryError(for: dataEntry.url, childDeviceID: dataDeviceID) != nil,
+            policy.descentBoundaryError(
+                for: dataEntry.url,
+                childDeviceID: dataMetadata.fileIdentity?.fileSystemDeviceID,
+                isMountPoint: dataMetadata.isMountPoint
+            ) != nil,
             "A folder scan of /System must not count the Data volume mounted at \(dataEntry.url.path).")
     }
 
@@ -223,8 +244,8 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: makeDefaultMounts()
         )
 
-        #expect(policy.shouldStopDescent(childDeviceID: externalVolumeDevice))
-        #expect(policy.shouldStopDescent(childDeviceID: diskImageDevice))
+        #expect(policy.shouldStopDescent(childDeviceID: externalVolumeDevice, isMountPoint: false))
+        #expect(policy.shouldStopDescent(childDeviceID: diskImageDevice, isMountPoint: false))
     }
 
     @Test
@@ -243,8 +264,8 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: mounts
         )
 
-        #expect(policy.shouldStopDescent(childDeviceID: diskImageDevice))
-        #expect(!(policy.shouldStopDescent(childDeviceID: dataVolumeDevice)))
+        #expect(policy.shouldStopDescent(childDeviceID: diskImageDevice, isMountPoint: false))
+        #expect(!(policy.shouldStopDescent(childDeviceID: dataVolumeDevice, isMountPoint: false)))
     }
 
     @Test
@@ -263,8 +284,8 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: mounts
         )
 
-        #expect(!(policy.shouldStopDescent(childDeviceID: 0x0200_0003)))
-        #expect(policy.shouldStopDescent(childDeviceID: dataVolumeDevice))
+        #expect(!(policy.shouldStopDescent(childDeviceID: 0x0200_0003, isMountPoint: false)))
+        #expect(policy.shouldStopDescent(childDeviceID: dataVolumeDevice, isMountPoint: false))
     }
 
     @Test
@@ -274,9 +295,9 @@ struct ScanVolumeBoundaryPolicyTests {
             rootDeviceID: systemVolumeDevice,
             mountedFileSystems: makeDefaultMounts()
         )
-        #expect(policy.shouldStopDescent(childDeviceID: nil))
+        #expect(policy.shouldStopDescent(childDeviceID: nil, isMountPoint: false))
         let url = URL(filePath: "/unverified", directoryHint: .isDirectory)
-        let error = try #require(policy.descentBoundaryError(for: url, childDeviceID: nil))
+        let error = try #require(policy.descentBoundaryError(for: url, childDeviceID: nil, isMountPoint: false))
         #expect(ScanWarningFactory.makeWarning(for: url, error: error).category == .fileSystem)
     }
 
@@ -287,8 +308,8 @@ struct ScanVolumeBoundaryPolicyTests {
             rootDeviceID: nil,
             mountedFileSystems: makeDefaultMounts()
         )
-        #expect(!(unresolvedPolicy.shouldStopDescent(childDeviceID: externalVolumeDevice)))
-        #expect(!(unresolvedPolicy.shouldStopDescent(childDeviceID: nil)))
+        #expect(!(unresolvedPolicy.shouldStopDescent(childDeviceID: externalVolumeDevice, isMountPoint: false)))
+        #expect(!(unresolvedPolicy.shouldStopDescent(childDeviceID: nil, isMountPoint: false)))
     }
 
     @Test
@@ -307,7 +328,7 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: mounts
         )
 
-        #expect(policy.shouldStopDescent(childDeviceID: 0x0100_0007))
+        #expect(policy.shouldStopDescent(childDeviceID: 0x0100_0007, isMountPoint: false))
     }
 
     @Test
@@ -318,8 +339,8 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: makeDefaultMounts()
         )
 
-        #expect(!(policy.shouldStopDescent(childDeviceID: virtualMemoryVolumeDevice)))
-        #expect(policy.shouldStopDescent(childDeviceID: externalVolumeDevice))
+        #expect(!(policy.shouldStopDescent(childDeviceID: virtualMemoryVolumeDevice, isMountPoint: false)))
+        #expect(policy.shouldStopDescent(childDeviceID: externalVolumeDevice, isMountPoint: false))
     }
 
     @Test
@@ -337,7 +358,7 @@ struct ScanVolumeBoundaryPolicyTests {
             mountedFileSystems: mounts
         )
 
-        #expect(policy.shouldStopDescent(childDeviceID: 0x0100_0007))
+        #expect(policy.shouldStopDescent(childDeviceID: 0x0100_0007, isMountPoint: false))
     }
 }
 
