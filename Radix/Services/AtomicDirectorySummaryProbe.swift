@@ -347,6 +347,17 @@ extension AtomicDirectorySummarizer {
             retainsReusableListing: false
         )]
         var activeCursorCount = 0
+        func abandonTopFrame(after error: Error) {
+            let frame = frames.removeLast()
+            partial.recordWarning(for: frame.workItem.url, error: error)
+            fullyEnumerated = false
+            if frame.retainsReusableListing {
+                retainedEntryCost -= max(1, frame.reusableEntries.count)
+            }
+            if frame.workItem.cursor != nil {
+                activeCursorCount -= 1
+            }
+        }
 
         while !frames.isEmpty {
             try cancellationCheck()
@@ -393,12 +404,7 @@ extension AtomicDirectorySummarizer {
                     } catch let cancellation as AtomicProbeCancellation {
                         throw cancellation.underlyingError
                     } catch {
-                        partial.recordWarning(for: frames[frameIndex].workItem.url, error: error)
-                        fullyEnumerated = false
-                        if frames[frameIndex].retainsReusableListing {
-                            retainedEntryCost -= max(1, frames[frameIndex].reusableEntries.count)
-                        }
-                        frames.removeLast()
+                        abandonTopFrame(after: error)
                         continue
                     }
                 }
@@ -423,7 +429,8 @@ extension AtomicDirectorySummarizer {
                     } catch BulkDirectoryEnumerator.StreamError.unavailable {
                         return nil
                     } catch {
-                        return nil
+                        abandonTopFrame(after: error)
+                        continue
                     }
                 }
                 let completedFrame = frames.removeLast()
