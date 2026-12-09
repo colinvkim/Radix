@@ -198,8 +198,6 @@ extension AtomicDirectorySummarizer {
         return AtomicSummaryWorkResult(partial: partial, pendingItems: pendingItems)
     }
 
-    /// Shared classification policy for the rare path-based compatibility
-    /// backend. Results remain local until the post-enumeration identity check.
     nonisolated static func processFoundationWorkItem(
         _ item: AtomicSummaryWorkItem,
         includeHiddenFiles: Bool,
@@ -299,26 +297,15 @@ extension AtomicDirectorySummarizer {
                 continue
             }
 
-            if childMetadata.isDirectory != hintedIsDirectory,
-               let childPath,
-               exclusionMatcher.excludesKnownNormalizedPath(
-                   childPath,
-                   isDirectory: childMetadata.isDirectory
-               ) {
-                continue
-            }
-            guard !childMetadata.isDataless else { continue }
-
-            partial.updateAccessibility(childMetadata.isReadable)
-            guard childMetadata.isDirectory else {
-                partial.accumulateFile(
-                    childMetadata,
-                    url: childURL,
-                    ownerNodeID: item.ownerNodeID,
-                    knownPath: childPath
-                )
-                continue
-            }
+            guard needsDescentAfterAccounting(
+                childURL,
+                metadata: childMetadata,
+                hintedIsDirectory: hintedIsDirectory,
+                knownPath: childPath,
+                from: item,
+                exclusionMatcher: exclusionMatcher,
+                partial: &partial
+            ) else { continue }
 
             let childIdentity: FileIdentity
             do {
@@ -327,23 +314,14 @@ extension AtomicDirectorySummarizer {
                 partial.recordWarning(for: childURL, error: error)
                 continue
             }
-            if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
-                for: childURL,
-                childDeviceID: childIdentity.fileSystemDeviceID
-            ) {
-                partial.recordWarning(for: childURL, error: boundaryError)
-                continue
-            }
-            pendingItems.append(
-                AtomicSummaryWorkItem(
-                    url: childURL,
-                    treatPackagesAsDirectories: childMetadata.isPackage
-                        ? true
-                        : item.treatPackagesAsDirectories,
-                    ownerNodeID: item.ownerNodeID,
-                    expectedIdentity: childIdentity,
-                    volumeBoundaryPolicy: item.volumeBoundaryPolicy
-                )
+            appendDirectoryWorkItem(
+                childURL,
+                metadata: childMetadata,
+                deviceID: childIdentity.fileSystemDeviceID,
+                expectedIdentity: childIdentity,
+                from: item,
+                partial: &partial,
+                pendingItems: &pendingItems
             )
         }
 
@@ -440,47 +418,85 @@ extension AtomicDirectorySummarizer {
                 continue
             }
 
-            if childMetadata.isDirectory != hintedIsDirectory,
-               let childPath,
-               exclusionMatcher.excludesKnownNormalizedPath(
-                   childPath,
-                   isDirectory: childMetadata.isDirectory
-               ) {
-                continue
-            }
-            guard !childMetadata.isDataless else { continue }
+            guard needsDescentAfterAccounting(
+                childURL,
+                metadata: childMetadata,
+                hintedIsDirectory: hintedIsDirectory,
+                knownPath: childPath,
+                from: item,
+                exclusionMatcher: exclusionMatcher,
+                partial: &partial
+            ) else { continue }
 
-            partial.updateAccessibility(childMetadata.isReadable)
-            guard childMetadata.isDirectory else {
-                partial.accumulateFile(
-                    childMetadata,
-                    url: childURL,
-                    ownerNodeID: item.ownerNodeID,
-                    knownPath: childPath
-                )
-                continue
-            }
-
-            if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
-                for: childURL,
-                childDeviceID: childMetadata.fileIdentity?.fileSystemDeviceID
-            ) {
-                partial.recordWarning(for: childURL, error: boundaryError)
-                continue
-            }
-
-            pendingItems.append(
-                AtomicSummaryWorkItem(
-                    url: childURL,
-                    treatPackagesAsDirectories: childMetadata.isPackage ? true : item.treatPackagesAsDirectories,
-                    ownerNodeID: item.ownerNodeID,
-                    expectedIdentity: childMetadata.fileIdentity?.isFileSystemIdentity == true
-                        && ScanEngine.verifiesDirectoryIdentity(at: childURL)
-                        ? childMetadata.fileIdentity
-                        : nil,
-                    volumeBoundaryPolicy: item.volumeBoundaryPolicy
-                )
+            let childIdentity = childMetadata.fileIdentity
+            appendDirectoryWorkItem(
+                childURL,
+                metadata: childMetadata,
+                deviceID: childIdentity?.fileSystemDeviceID,
+                expectedIdentity: childIdentity?.isFileSystemIdentity == true
+                    && ScanEngine.verifiesDirectoryIdentity(at: childURL)
+                    ? childIdentity
+                    : nil,
+                from: item,
+                partial: &partial,
+                pendingItems: &pendingItems
             )
         }
+    }
+
+    private nonisolated static func needsDescentAfterAccounting(
+        _ childURL: URL,
+        metadata: NodeMetadata,
+        hintedIsDirectory: Bool,
+        knownPath childPath: String?,
+        from item: AtomicSummaryWorkItem,
+        exclusionMatcher: ScanExclusionMatcher,
+        partial: inout AtomicDirectorySummaryPartial
+    ) -> Bool {
+        if metadata.isDirectory != hintedIsDirectory,
+           let childPath,
+           exclusionMatcher.excludesKnownNormalizedPath(childPath, isDirectory: metadata.isDirectory) {
+            return false
+        }
+        guard !metadata.isDataless else { return false }
+
+        partial.updateAccessibility(metadata.isReadable)
+        guard metadata.isDirectory else {
+            partial.accumulateFile(
+                metadata,
+                url: childURL,
+                ownerNodeID: item.ownerNodeID,
+                knownPath: childPath
+            )
+            return false
+        }
+        return true
+    }
+
+    private nonisolated static func appendDirectoryWorkItem(
+        _ childURL: URL,
+        metadata: NodeMetadata,
+        deviceID: UInt64?,
+        expectedIdentity: FileIdentity?,
+        from item: AtomicSummaryWorkItem,
+        partial: inout AtomicDirectorySummaryPartial,
+        pendingItems: inout [AtomicSummaryWorkItem]
+    ) {
+        if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
+            for: childURL,
+            childDeviceID: deviceID
+        ) {
+            partial.recordWarning(for: childURL, error: boundaryError)
+            return
+        }
+        pendingItems.append(
+            AtomicSummaryWorkItem(
+                url: childURL,
+                treatPackagesAsDirectories: metadata.isPackage || item.treatPackagesAsDirectories,
+                ownerNodeID: item.ownerNodeID,
+                expectedIdentity: expectedIdentity,
+                volumeBoundaryPolicy: item.volumeBoundaryPolicy
+            )
+        )
     }
 }
