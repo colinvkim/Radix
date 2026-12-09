@@ -264,6 +264,42 @@ struct AtomicProbeReplayTests {
     }
 
     @Test
+    func testMidListingFailureKeepsBulkProbeResumeState() throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let wideURL = rootURL.appending(path: "wide", directoryHint: .isDirectory)
+        try makeProbeFiles(at: wideURL, count: 1_600)
+        let rootFileNames = (0..<20).map { "root-\($0).bin" }
+        for name in rootFileNames {
+            try Data(repeating: 0x61, count: 128).write(to: rootURL.appending(path: name))
+        }
+        let cursor = try BulkDirectoryEnumerator.makeCursor(
+            at: wideURL,
+            includeHiddenFiles: true,
+            metadataLoader: ScanMetadataLoader(),
+            cancellationCheck: {}
+        )
+        defer { cursor.invalidate() }
+        let firstBatch = try #require(try cursor.nextBatch(cancellationCheck: {}))
+        #expect(firstBatch.entries.count < 1_600)
+
+        let outcome = try probe(
+            at: rootURL,
+            minFileCount: firstBatch.entries.count + 10,
+            forcedBulkFailure: BulkDirectoryEnumerator.ForcedFailure(batchCount: 1, errorCode: EIO),
+            orderedChildNames: ["wide"] + rootFileNames,
+            maxAverageFileSize: 256
+        )
+
+        let resume = try #require(outcome.resumeState)
+        defer { resume.invalidateCursors() }
+        #expect(outcome.visitedItemCount == 1 + firstBatch.entries.count + 10)
+        #expect(resume.partial.descendantFileCount == firstBatch.entries.count + 10)
+        #expect(resume.partial.warnings.map { URL(filePath: $0.path).lastPathComponent } == ["wide"])
+        #expect(!resume.partial.isAccessible)
+    }
+
+    @Test
     func testCancellationDuringDrainPropagatesAndClosesCursor() throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
