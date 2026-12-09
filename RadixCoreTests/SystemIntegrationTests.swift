@@ -369,6 +369,27 @@ struct SystemIntegrationTests {
     }
 
     @Test(arguments: [false, true])
+    func testTrashMoveRefusesSyntheticNodeAtScanRoot(withRootIdentity: Bool) throws {
+        let fixture = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let node = FileNodeRecord(
+            id: fixture.path + "\0unattributed", url: fixture, name: "System & Unattributed",
+            isDirectory: false, isSymbolicLink: false, allocatedSize: 1, logicalSize: 0,
+            descendantFileCount: 0, lastModified: nil,
+            fileIdentity: withRootIdentity ? try ScanMetadataLoader().fileSystemIdentity(at: fixture) : nil,
+            isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: true, isAutoSummarized: false
+        )
+        var trashedURLs: [URL] = []
+
+        let result = try SystemIntegration.moveToTrash(
+            node, identityVerifier: SystemIntegration.verifyTrashIdentity, trashItem: { trashedURLs.append($0) }
+        )
+
+        #expect(result != .matches)
+        #expect(trashedURLs.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
     func testIdentityBoundTrashMoveRejectsReusedIdentity(useNativeIdentity: Bool) throws {
         let fixture = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: fixture) }
