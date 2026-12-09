@@ -463,7 +463,8 @@ enum SystemIntegration {
     }
 
     nonisolated static func verifyTrashIdentity(_ node: FileNodeRecord, at url: URL) -> TrashIdentityVerificationResult {
-        guard !node.isSynthetic else { return .matches }
+        // A synthetic node stands for space no single item owns, and its URL is the scan root.
+        guard node.supportsFileActions else { return .missingScannedIdentity }
         guard let scannedIdentity = node.fileIdentity, let birthTime = scannedIdentity.birthTime else {
             return .missingScannedIdentity
         }
