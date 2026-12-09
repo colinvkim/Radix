@@ -942,50 +942,6 @@ nonisolated struct FileTreeStore: Sendable {
         return lhs.originalPosition < rhs.originalPosition
     }
 
-    private nonisolated static func cancellablySortByDisplayOrder(
-        _ entries: inout [DisplayOrderEntry],
-        nodeAt: (FileTreeNodeIndex) -> FileNodeRecord,
-        cancellationCheck: () throws -> Void
-    ) throws {
-        guard entries.count > 1 else { return }
-
-        var source = entries
-        var destination = entries
-        var width = 1
-        while width < source.count {
-            var start = 0
-            while start < source.count {
-                try cancellationCheck()
-                let middle = min(start + width, source.count)
-                let end = min(start + width + width, source.count)
-                var left = start
-                var right = middle
-                for output in start..<end {
-                    if output.isMultiple(of: 256) {
-                        try cancellationCheck()
-                    }
-                    let takesLeft = left < middle
-                        && (right >= end || !precedesInDisplayOrder(
-                            source[right],
-                            source[left],
-                            nodeAt: nodeAt
-                        ))
-                    if takesLeft {
-                        destination[output] = source[left]
-                        left += 1
-                    } else {
-                        destination[output] = source[right]
-                        right += 1
-                    }
-                }
-                start = end
-            }
-            swap(&source, &destination)
-            width = width > source.count / 2 ? source.count : width * 2
-        }
-        entries = source
-    }
-
     private nonisolated static func restoringDisplayOrderAfterChanges<Children>(
         _ childIndices: Children,
         isChanged: (FileTreeNodeIndex) -> Bool,
@@ -1053,11 +1009,9 @@ nonisolated struct FileTreeStore: Sendable {
             }
         }
 
-        try cancellablySortByDisplayOrder(
-            &changedChildren,
-            nodeAt: nodeAt,
-            cancellationCheck: cancellationCheck
-        )
+        try CancellableSort.sort(&changedChildren, cancellationCheck: cancellationCheck) {
+            precedesInDisplayOrder($0, $1, nodeAt: nodeAt)
+        }
 
         var result: [FileTreeNodeIndex] = []
         result.reserveCapacity(childIndices.count)
