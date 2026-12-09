@@ -979,7 +979,7 @@ final class ScanCoordinator: ObservableObject {
         } catch {
             failFolderRescan(
                 error,
-                nodeName: baseline.root.name,
+                nodeName: baseline.target.displayName,
                 rescanID: rescanID
             )
         }
