@@ -423,7 +423,7 @@ final class ScanCoordinator: ObservableObject {
         let contextID = snapshotContextID
         let revision = snapshotRevision
         activeScanID = operationID
-        let stream = scanService.rescan(
+        let rescan = baseline.target.kind == .volume ? nil : scanService.rescan(
             target: baseline.target, options: options, from: baseline,
             relistingDirectoryPaths: relistingDirectoryPaths
         )
@@ -431,17 +431,13 @@ final class ScanCoordinator: ObservableObject {
             defer { completion() }
             guard let self else { return }
             do {
-                var replacement: ScanSnapshot?
-                for try await event in stream {
-                    guard activeScanID == operationID else { return }
-                    switch event {
-                    case .progress(let metrics): handleProgress(metrics, operationID: operationID)
-                    case .executionMode(let mode): handleExecutionMode(mode)
-                    case .finished(let completed): replacement = completed
-                    case .warning: break
-                    }
+                let replacement = if let rescan {
+                    try await finishedSnapshot(of: rescan, operationID: operationID)
+                } else {
+                    try await rescanningSourceFolders(
+                        relistingDirectoryPaths, ofVolumeScan: baseline, options: options, operationID: operationID
+                    )
                 }
-                try Task.checkCancellation()
                 guard let replacement else {
                     completeFolderRescanWithoutReplacement(id: operationID)
                     return
@@ -491,6 +487,67 @@ final class ScanCoordinator: ObservableObject {
             }
         }
         return true
+    }
+
+    private func finishedSnapshot(
+        of stream: AsyncThrowingStream<ScanProgressEvent, Error>,
+        operationID: UUID
+    ) async throws -> ScanSnapshot? {
+        var finished: ScanSnapshot?
+        for try await event in stream {
+            guard activeScanID == operationID else { return nil }
+            switch event {
+            case .progress(let metrics): handleProgress(metrics, operationID: operationID)
+            case .executionMode(let mode): handleExecutionMode(mode)
+            case .finished(let snapshot): finished = snapshot
+            case .warning: break
+            }
+        }
+        try Task.checkCancellation()
+        return finished
+    }
+
+    private func rescanningSourceFolders(
+        _ paths: [String],
+        ofVolumeScan baseline: ScanSnapshot,
+        options: ScanOptions,
+        operationID: UUID
+    ) async throws -> ScanSnapshot? {
+        var options = options
+        if options.exclusionRootPath == nil {
+            options.exclusionRootPath = baseline.target.url.path
+        }
+        let store = baseline.treeStore
+        let folders = store.topLevelNodeIDs(from: paths.filter { $0 != store.rootID })
+            .compactMap { store.node(id: $0) }
+            .filter(\.isDirectory)
+        let capacity = await volumeCapacityProvider(baseline.target.url)
+        var refreshed = baseline
+        for folder in folders {
+            guard let subtree = try await finishedSnapshot(
+                of: scanService.scanSubtree(
+                    target: ScanTarget(url: folder.url, kind: .folder),
+                    preservingBehaviorOf: baseline.target,
+                    options: ScanEngine.subtreeScanOptions(options, at: folder.url, scanTarget: baseline.target),
+                    preservingExpansionsFrom: baseline
+                ),
+                operationID: operationID
+            ) else { return nil }
+            do {
+                guard let updated = try await snapshotTransformService.replacingNodeForSubtreeRescan(
+                    in: refreshed,
+                    id: folder.id,
+                    with: subtree.treeStore,
+                    additionalWarnings: subtree.scanWarnings,
+                    volumeCapacity: capacity.capacity,
+                    reconcilesVolumeCapacity: capacity.reconcilesTree
+                ) else { return nil }
+                refreshed = updated
+            } catch ScanSnapshotTransformError.sharedAllocationRequiresFullScan {
+                return nil
+            }
+        }
+        return refreshed
     }
 
     func stopScan(resetState: Bool = true) {
