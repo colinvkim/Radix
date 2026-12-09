@@ -104,6 +104,63 @@ struct ScanVolumeBoundaryPolicyTests {
     }
 
     @Test
+    func testBulkListedMountPointOpensWithItsListedIdentity() throws {
+        let volumesURL = URL(filePath: "/System/Volumes", directoryHint: .isDirectory)
+        let result = try #require(
+            try BulkDirectoryEnumerator.directoryEntries(
+                at: volumesURL,
+                includeHiddenFiles: true,
+                metadataLoader: ScanMetadataLoader(),
+                cancellationCheck: {}
+            ))
+        let dataEntry = try #require(result.entries.first { $0.url.lastPathComponent == "Data" })
+
+        let outcome = try ScanDirectoryDescriptorPool().openRoot(
+            at: dataEntry.url,
+            expectedIdentity: dataEntry.metadata?.fileIdentity
+        )
+        guard case .lease(let lease) = outcome else {
+            Issue.record("The Data volume mount point should open without a fallback.")
+            return
+        }
+        lease.close()
+    }
+
+    @Test
+    func testMountedVolumeInsideScannedFolderBecomesLeaf() async throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let mountURL = rootURL.appending(path: "Mounted", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: mountURL, withIntermediateDirectories: false)
+        let volume: RAMDiskVolume
+        do {
+            volume = try RAMDiskVolume(mountedAt: mountURL)
+        } catch {
+            try Test.cancel("This test needs to mount a RAM disk: \(error)")
+        }
+        defer { volume.detach() }
+        try Data(repeating: 0x5A, count: 64 * 1_024).write(to: mountURL.appending(path: "foreign.bin"))
+
+        var finalSnapshot: ScanSnapshot?
+        for try await event in ScanEngine().scan(target: ScanTarget(url: rootURL), options: ScanOptions()) {
+            if case .finished(let snapshot) = event {
+                finalSnapshot = snapshot
+            }
+        }
+
+        let snapshot = try #require(finalSnapshot)
+        let mountNode = try #require(snapshot.treeStore.children(of: snapshot.root.id).first { $0.name == "Mounted" })
+        #expect(!snapshot.treeStore.containsChildren(id: mountNode.id))
+        #expect(snapshot.root.allocatedSize == 0)
+        let boundaryMessage = ScanWarningFactory.makeWarning(
+            for: mountURL,
+            error: NSError(domain: NSPOSIXErrorDomain, code: Int(EXDEV))
+        ).message
+        #expect(snapshot.scanWarnings.map(\.message) == [boundaryMessage])
+        #expect(snapshot.scanWarnings.map { URL(filePath: $0.path).lastPathComponent } == ["Mounted"])
+    }
+
+    @Test
     func testForeignContainerMountsBecomeLeaves() {
         let policy = ScanEngine.ScanVolumeBoundaryPolicy.resolve(
             rootPath: "/",
@@ -226,5 +283,46 @@ struct ScanVolumeBoundaryPolicyTests {
         )
 
         #expect(policy.shouldStopDescent(childDeviceID: 0x0100_0007))
+    }
+}
+
+private struct RAMDiskVolume {
+    private let device: String
+
+    init(mountedAt mountURL: URL) throws {
+        let attachOutput = try Self.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://4096")
+        guard let device = attachOutput.split(whereSeparator: \.isWhitespace).first else {
+            throw TestFixtureError("hdiutil attach printed no device: \(attachOutput)")
+        }
+        self.device = String(device)
+        do {
+            try Self.run("/sbin/newfs_hfs", self.device)
+            try Self.run("/usr/sbin/diskutil", "mount", "-mountPoint", mountURL.path, self.device)
+        } catch {
+            detach()
+            throw error
+        }
+    }
+
+    func detach() {
+        _ = try? Self.run("/usr/bin/hdiutil", "detach", device, "-force")
+    }
+
+    @discardableResult
+    private static func run(_ executablePath: String, _ arguments: String...) throws -> String {
+        let process = Process()
+        process.executableURL = URL(filePath: executablePath)
+        process.arguments = arguments
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw TestFixtureError(
+                "\(executablePath) \(arguments.joined(separator: " ")) exited with \(process.terminationStatus)")
+        }
+        return String(decoding: data, as: UTF8.self)
     }
 }
