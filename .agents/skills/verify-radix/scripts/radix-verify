@@ -1,0 +1,324 @@
+#!/usr/bin/env bash
+# radix-verify: launch, inspect, drive, and tear down an isolated Radix Debug
+# instance for verification. See ../SKILL.md for the full recipe.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
+ROOT="$REPO/.build/verify-radix"
+BUILT_APP="$REPO/.build/xcode-derived-data/Build/Products/Debug/Radix.app"
+AX_SRC="$SCRIPT_DIR/radix-ax.swift"
+AX_BIN="$ROOT/bin/radix-ax"
+BUNDLE_PREFIX="com.colinkim.Radix.verify"
+
+die() { echo "radix-verify: $*" >&2; exit 1; }
+log() { echo "radix-verify: $*" >&2; }
+
+usage() {
+  cat <<'EOF'
+usage: radix-verify <command> [args]
+
+  build                      xcodebuild the Debug app (incremental)
+  launch [--run-id ID] [--no-build] [--onboarding]
+                             copy the build under a per-run bundle id, seed a
+                             fixture home, start it, wait until usable
+  doctor                     read-only health check of the current run
+  ax <radix-ax args>         drive the current run's process (logged to evidence)
+  shot <name>                screenshot the main window region -> evidence/<name>.png
+  snap <name>                AX tree of all windows -> evidence/<name>.ax.txt
+  note <text>                append a line to evidence/notes.md
+  wait-path [--gone] <path> [timeout]
+                             wait for a file to appear (or vanish)
+  fixture                    print the fixture folder path
+  env                        print run variables (RUN_ID PID BUNDLE_ID ...)
+  cleanup [--run-id ID|--all]
+                             stop the run's process, delete its defaults
+                             domain and scratch; keep evidence
+  runs                       list runs and whether their process is alive
+
+The current run is read from .build/verify-radix/current unless RADIX_RUN_ID is set.
+EOF
+}
+
+# --- run state ---------------------------------------------------------------
+
+resolve_run() {
+  RUN_ID="${RADIX_RUN_ID:-}"
+  if [[ -z "$RUN_ID" && -f "$ROOT/current" ]]; then RUN_ID="$(cat "$ROOT/current")"; fi
+  [[ -n "$RUN_ID" ]] || die "no current run; start one with: radix-verify launch"
+  RUN_DIR="$ROOT/runs/$RUN_ID"
+  EVIDENCE="$ROOT/evidence/$RUN_ID"
+  [[ -f "$RUN_DIR/state.env" ]] || die "run $RUN_ID has no state (cleaned up?)"
+  # shellcheck disable=SC1091
+  source "$RUN_DIR/state.env"
+}
+
+pid_is_ours() {
+  # True only when PID is alive AND is the executable inside this run's copy.
+  local pid="$1" app="$2"
+  [[ -n "$pid" ]] || return 1
+  local cmd
+  cmd="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+  [[ "$cmd" == "$app/Contents/MacOS/Radix"* ]]
+}
+
+ensure_ax() {
+  mkdir -p "$ROOT/bin"
+  if [[ ! -x "$AX_BIN" || "$AX_SRC" -nt "$AX_BIN" ]]; then
+    log "compiling radix-ax"
+    swiftc -O -o "$AX_BIN" "$AX_SRC" -framework ApplicationServices -framework AppKit >/dev/null
+  fi
+}
+
+run_ax() { ensure_ax; RADIX_PID="$PID" "$AX_BIN" "$@"; }
+
+# --- commands ----------------------------------------------------------------
+
+cmd_build() {
+  mkdir -p "$ROOT"
+  log "building Debug app (log: $ROOT/build.log)"
+  if ! (cd "$REPO" && xcodebuild -project Radix.xcodeproj -scheme Radix \
+      -configuration Debug -destination 'platform=macOS' \
+      -derivedDataPath .build/xcode-derived-data build) >"$ROOT/build.log" 2>&1; then
+    grep -E "error:|BUILD FAILED" "$ROOT/build.log" | head -20 >&2 || true
+    die "build failed; see $ROOT/build.log"
+  fi
+  log "build succeeded"
+}
+
+make_fixture() {
+  # Deterministic tree with known sizes. Random bytes so APFS cannot compress.
+  local fx="$1" run_id="$2"
+  mkdir -p "$fx"/{Media,Archives,Documents/Reports/2026/Q4,Clones,Cleanup,Tiny}
+  head -c 25165824 /dev/urandom >"$fx/Media/clip-a.mov"       # 24 MiB
+  head -c 16777216 /dev/urandom >"$fx/Media/clip-b.mov"       # 16 MiB
+  head -c 8388608  /dev/urandom >"$fx/Archives/backup-2025.zip" # 8 MiB
+  head -c 2097152  /dev/urandom >"$fx/Documents/Reports/annual-report.pdf" # 2 MiB
+  head -c 1048576  /dev/urandom >"$fx/Documents/Reports/2026/Q4/ledger.dat" # 1 MiB
+  printf 'Radix verification fixture notes\n' >"$fx/Documents/notes.txt"
+  head -c 6291456  /dev/urandom >"$fx/Clones/original.bin"     # 6 MiB
+  cp -c "$fx/Clones/original.bin" "$fx/Clones/clone-of-original.bin" # APFS clone, shares blocks
+  head -c 3145728  /dev/urandom >"$fx/Cleanup/discard-$run_id.log" # 3 MiB, safe to trash
+  for i in $(seq -w 1 400); do printf '%s' "$i" >"$fx/Tiny/t$i.txt"; done
+}
+
+cmd_launch() {
+  local run_id="" build=1 onboarding=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --run-id) run_id="$2"; shift 2 ;;
+      --no-build) build=0; shift ;;
+      --onboarding) onboarding=1; shift ;;
+      *) die "unknown launch option: $1" ;;
+    esac
+  done
+  [[ -n "$run_id" ]] || run_id="r$(date +%Y%m%d-%H%M%S)"
+  [[ "$run_id" =~ ^[A-Za-z0-9-]+$ ]] || die "run id must be letters, digits, hyphens"
+
+  local run_dir="$ROOT/runs/$run_id"
+  [[ ! -e "$run_dir" ]] || die "run $run_id already exists; clean it up or pick another --run-id"
+
+  if [[ $build -eq 1 ]]; then cmd_build; fi
+  [[ -d "$BUILT_APP" ]] || die "no Debug build at $BUILT_APP; run: radix-verify build"
+  ensure_ax
+  RADIX_PID=$$ "$AX_BIN" trusted >/dev/null || die "Accessibility is not granted to this terminal"
+
+  local app="$run_dir/Radix.app" home="$run_dir/home" evidence="$ROOT/evidence/$run_id"
+  local bundle_id="$BUNDLE_PREFIX.$run_id"
+  mkdir -p "$run_dir" "$home"/{Desktop,Documents,Downloads,Library/Preferences} "$evidence"
+
+  # A private copy with its own bundle id: its UserDefaults domain, saved state
+  # and LaunchServices identity never touch the installed com.colinkim.Radix.
+  ditto "$BUILT_APP" "$app"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$app/Contents/Info.plist"
+  codesign --force --sign - --preserve-metadata=entitlements,flags "$app" >/dev/null 2>&1 \
+    || die "ad-hoc re-sign of the copy failed"
+
+  defaults delete "$bundle_id" >/dev/null 2>&1 || true
+  if [[ $onboarding -eq 0 ]]; then defaults write "$bundle_id" didCompleteOnboarding -bool YES; fi
+  defaults write "$bundle_id" SUEnableAutomaticChecks -bool NO   # no Sparkle prompt or network check
+  defaults write "$bundle_id" SUHasLaunchedBefore -bool YES
+
+  make_fixture "$home/RadixFixture" "$run_id"
+
+  # CFFIXED_USER_HOME points the app's Home/Library smart locations at the
+  # fixture home. It does NOT isolate UserDefaults; the bundle id does that.
+  # LLVM_PROFILE_FILE keeps the Debug build's coverage output out of the repo root.
+  CFFIXED_USER_HOME="$home" LLVM_PROFILE_FILE="$run_dir/default.profraw" nohup "$app/Contents/MacOS/Radix" -ApplePersistenceIgnoreState YES \
+    >"$run_dir/app.log" 2>&1 </dev/null &
+  local pid=$!
+  disown "$pid" 2>/dev/null || true
+
+  cat >"$run_dir/state.env" <<EOF
+RUN_ID=$run_id
+PID=$pid
+APP=$app
+BUNDLE_ID=$bundle_id
+FIXTURE_HOME=$home
+FIXTURE=$home/RadixFixture
+APP_LOG=$run_dir/app.log
+EOF
+  echo "$run_id" >"$ROOT/current"
+
+  # Ready = the main window is up and its empty state (or onboarding) is rendered.
+  local ready_query=(role=AXStaticText "name=Choose a Folder or Disk")
+  if [[ $onboarding -eq 1 ]]; then ready_query=(role=AXWindow name=Radix); fi
+  if ! RADIX_PID="$pid" "$AX_BIN" wait "${ready_query[@]}" --timeout 30 >/dev/null; then
+    tail -20 "$run_dir/app.log" >&2 || true
+    die "run $run_id did not become ready; run: radix-verify cleanup --run-id $run_id"
+  fi
+  RADIX_PID="$pid" "$AX_BIN" activate >/dev/null || true
+
+  echo "run_id=$run_id"
+  echo "pid=$pid"
+  echo "bundle_id=$bundle_id"
+  echo "fixture=$home/RadixFixture"
+  echo "evidence=$evidence"
+  echo "ready"
+}
+
+cmd_doctor() {
+  resolve_run
+  local ok=1
+  check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1"; ok=0; fi; }
+  check "process $PID is alive and is this run's copy" 'pid_is_ours "$PID" "$APP"'
+  check "copy has bundle id $BUNDLE_ID" \
+    '[[ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]]'
+  check "copy matches the latest Debug build binary" 'cmp -s "$APP/Contents/MacOS/Radix.debug.dylib" "$BUILT_APP/Contents/MacOS/Radix.debug.dylib" 2>/dev/null || cmp -s "$APP/Contents/MacOS/Radix" "$BUILT_APP/Contents/MacOS/Radix"'
+  check "Accessibility trusted for this terminal" 'run_ax trusted >/dev/null 2>&1'
+  check "main window \"Radix\" is exposed to AX" 'run_ax find role=AXWindow name=Radix >/dev/null 2>&1'
+  check "main window is on screen (screenshot possible)" 'run_ax cgwindow >/dev/null 2>&1'
+  check "defaults domain $BUNDLE_ID exists (isolated from com.colinkim.Radix)" 'defaults read "$BUNDLE_ID" >/dev/null 2>&1'
+  check "fixture present at $FIXTURE" '[[ -f "$FIXTURE/Media/clip-a.mov" ]]'
+  echo "run=$RUN_ID pid=$PID evidence=$EVIDENCE log=$APP_LOG"
+  [[ $ok -eq 1 ]] || exit 1
+}
+
+cmd_ax() {
+  resolve_run
+  pid_is_ours "$PID" "$APP" || die "process $PID for run $RUN_ID is not running"
+  mkdir -p "$EVIDENCE"
+  local out status=0
+  out="$(run_ax "$@" 2>&1)" || status=$?
+  printf '[%s] ax %s\n%s\n(exit %s)\n' "$(date +%H:%M:%S)" "$*" "$out" "$status" >>"$EVIDENCE/actions.log"
+  printf '%s\n' "$out"
+  return "$status"
+}
+
+cmd_shot() {
+  resolve_run
+  local name="${1:?usage: shot <name>}"
+  mkdir -p "$EVIDENCE"
+  run_ax activate >/dev/null
+  sleep 0.4
+  # Capture the main window's screen rect so sheets, popovers and menus over it are included.
+  local rect
+  rect="$(run_ax rect role=AXWindow id=main)" || die "main window not found for screenshot"
+  screencapture -x -R "$rect" "$EVIDENCE/$name.png" || die "screencapture failed (Screen Recording permission?)"
+  [[ -s "$EVIDENCE/$name.png" ]] || die "screenshot is empty"
+  echo "$EVIDENCE/$name.png"
+}
+
+cmd_snap() {
+  resolve_run
+  local name="${1:?usage: snap <name>}"
+  mkdir -p "$EVIDENCE"
+  run_ax tree >"$EVIDENCE/$name.ax.txt"
+  echo "$EVIDENCE/$name.ax.txt"
+}
+
+cmd_wait_path() {
+  # wait-path [--gone] <path> [timeout-seconds]: poll a filesystem side effect.
+  local gone=0
+  if [[ "${1:-}" == "--gone" ]]; then gone=1; shift; fi
+  local path="${1:?usage: wait-path [--gone] <path> [timeout]}" timeout="${2:-15}" waited=0
+  while true; do
+    if [[ $gone -eq 1 && ! -e "$path" ]] || [[ $gone -eq 0 && -e "$path" ]]; then
+      echo "$([[ $gone -eq 1 ]] && echo gone || echo exists): $path"; return 0
+    fi
+    (( waited >= timeout * 5 )) && die "timed out after ${timeout}s waiting for $path ($([[ $gone -eq 1 ]] && echo to vanish || echo to appear))"
+    sleep 0.2; waited=$((waited + 1))
+  done
+}
+
+cmd_note() {
+  resolve_run
+  mkdir -p "$EVIDENCE"
+  printf -- '- [%s] %s\n' "$(date +%H:%M:%S)" "$*" >>"$EVIDENCE/notes.md"
+}
+
+cleanup_one() {
+  local run_id="$1" run_dir="$ROOT/runs/$1"
+  if [[ -f "$run_dir/state.env" ]]; then
+    # shellcheck disable=SC1091
+    source "$run_dir/state.env"
+    if pid_is_ours "$PID" "$APP"; then
+      kill "$PID" 2>/dev/null || true
+      for _ in $(seq 1 25); do pid_is_ours "$PID" "$APP" || break; sleep 0.2; done
+      if pid_is_ours "$PID" "$APP"; then kill -9 "$PID" 2>/dev/null || true; fi
+      log "stopped pid $PID"
+    fi
+    defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
+    rm -f "$HOME/Library/Preferences/$BUNDLE_ID.plist"
+    rm -rf "$(getconf DARWIN_USER_TEMP_DIR)$BUNDLE_ID.savedState" \
+      "$HOME/Library/Saved Application State/$BUNDLE_ID.savedState" \
+      "$HOME/Library/Caches/$BUNDLE_ID" "$HOME/Library/HTTPStorages/$BUNDLE_ID" \
+      "$HOME/Library/HTTPStorages/$BUNDLE_ID.binarycookies" "$HOME/Library/WebKit/$BUNDLE_ID"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+      -u "$APP" >/dev/null 2>&1 || true
+    # Fixture files the run moved to the Trash carry the run id in their name.
+    find "$HOME/.Trash" -maxdepth 1 -name "*$run_id*" -exec rm -rf {} + 2>/dev/null || true
+  fi
+  rm -rf "$run_dir"
+  if [[ -f "$ROOT/current" && "$(cat "$ROOT/current")" == "$run_id" ]]; then rm -f "$ROOT/current"; fi
+  local evidence="$ROOT/evidence/$run_id"
+  if [[ -d "$evidence" ]]; then
+    echo "cleaned $run_id; evidence kept at $evidence"
+    ls -1 "$evidence" | sed 's/^/  /'
+  else
+    echo "cleaned $run_id; no evidence was captured"
+  fi
+}
+
+cmd_cleanup() {
+  if [[ "${1:-}" == "--all" ]]; then
+    [[ -d "$ROOT/runs" ]] || { echo "no runs"; return; }
+    for dir in "$ROOT"/runs/*/; do [[ -d "$dir" ]] && cleanup_one "$(basename "$dir")"; done
+    return
+  fi
+  local run_id="${RADIX_RUN_ID:-}"
+  if [[ "${1:-}" == "--run-id" ]]; then run_id="${2:?}"; fi
+  if [[ -z "$run_id" && -f "$ROOT/current" ]]; then run_id="$(cat "$ROOT/current")"; fi
+  [[ -n "$run_id" ]] || { echo "no current run"; return; }
+  cleanup_one "$run_id"
+}
+
+cmd_runs() {
+  [[ -d "$ROOT/runs" ]] || { echo "no runs"; return; }
+  for dir in "$ROOT"/runs/*/; do
+    [[ -f "$dir/state.env" ]] || continue
+    (
+      # shellcheck disable=SC1091
+      source "$dir/state.env"
+      if pid_is_ours "$PID" "$APP"; then state=alive; else state=dead; fi
+      echo "$RUN_ID pid=$PID $state bundle=$BUNDLE_ID"
+    )
+  done
+}
+
+case "${1:-}" in
+  build) shift; cmd_build "$@" ;;
+  launch) shift; cmd_launch "$@" ;;
+  doctor) shift; cmd_doctor "$@" ;;
+  ax) shift; cmd_ax "$@" ;;
+  shot) shift; cmd_shot "$@" ;;
+  snap) shift; cmd_snap "$@" ;;
+  note) shift; cmd_note "$@" ;;
+  wait-path) shift; cmd_wait_path "$@" ;;
+  fixture) resolve_run; echo "$FIXTURE" ;;
+  env) resolve_run; cat "$RUN_DIR/state.env"; echo "EVIDENCE=$EVIDENCE" ;;
+  cleanup) shift; cmd_cleanup "$@" ;;
+  runs) cmd_runs ;;
+  ""|-h|--help|help) usage ;;
+  *) usage; exit 1 ;;
+esac
