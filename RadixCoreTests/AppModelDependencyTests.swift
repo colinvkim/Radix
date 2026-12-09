@@ -166,8 +166,8 @@ struct AppModelDependencyTests {
             return TrashMoveOutcome(.matches)
         }
         actions.open = { recorder.openedURLs.append($0) }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
+        actions.copyPaths = { recorder.copiedPathURLs.append(contentsOf: $0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
         let file = makeTestFileNode(id: "/selection/file.txt", name: "file.txt")
@@ -728,8 +728,8 @@ struct AppModelDependencyTests {
         actions.fileExists = { _ in true }
         actions.open = { recorder.openedURLs.append($0) }
         actions.openInTerminal = { recorder.terminalItemURLs.append($0) }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
+        actions.copyPaths = { recorder.copiedPathURLs.append(contentsOf: $0) }
         actions.verifyTrashIdentity = { _ in .mismatch }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -757,7 +757,7 @@ struct AppModelDependencyTests {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.revealMany = { recorder.revealedManyURLs.append($0) }
+        actions.reveal = { recorder.revealedManyURLs.append($0) }
         actions.copyPaths = { recorder.copiedPathManyURLs.append($0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         let first = makeTestFileNode(id: "/selection/first.txt", name: "first.txt")
@@ -783,9 +783,7 @@ struct AppModelDependencyTests {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.revealMany = { recorder.revealedManyURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedManyURLs.append($0) }
         actions.copyPaths = { recorder.copiedPathManyURLs.append($0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         let first = makeTestFileNode(id: "/selection/first.txt", name: "first.txt")
@@ -802,10 +800,8 @@ struct AppModelDependencyTests {
         model.copyPrimarySelectionPath()
         model.requestMovePrimarySelectionToTrash()
 
-        #expect(recorder.revealedURLs == [first.url])
-        #expect(recorder.revealedManyURLs.isEmpty)
-        #expect(recorder.copiedPathURLs == [first.url])
-        #expect(recorder.copiedPathManyURLs.isEmpty)
+        #expect(recorder.revealedManyURLs == [[first.url]])
+        #expect(recorder.copiedPathManyURLs == [[first.url]])
         #expect(model.pendingTrashSelection?.nodes.map(\.id) == [first.id])
         #expect(model.lastErrorMessage == nil)
     }
@@ -3129,7 +3125,7 @@ struct AppModelDependencyTests {
             requestedDefaultFileNames.append(defaultFileName)
             return archiveURL
         }
-        actions.reveal = { recorder.revealedURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions, scanArchiveService: archiveService))
         let file = makeTestFileNode(id: "/export/file.txt", name: "file.txt")
         let root = makeTestDirectoryNode(id: "/export", name: "Export", children: [file])

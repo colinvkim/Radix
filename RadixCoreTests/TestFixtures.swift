@@ -84,8 +84,6 @@ extension AppSystemActions {
         open: { _ in },
         openInTerminal: { _ in },
         reveal: { _ in },
-        revealMany: { _ in },
-        copyPath: { _ in },
         copyPaths: { _ in },
         moveToTrash: { _ in TrashMoveOutcome(.matches) },
         deletePermanently: { _, _, _ in throw FileActionError.unsupported },

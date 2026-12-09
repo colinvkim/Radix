@@ -1051,7 +1051,7 @@ final class AppModel: ObservableObject {
 
     func revealExportedSnapshotInFinder() {
         guard let exportConfirmation else { return }
-        dependencies.systemActions.reveal(exportConfirmation.archiveURL)
+        dependencies.systemActions.reveal([exportConfirmation.archiveURL])
         dismissExportConfirmation()
     }
 
@@ -1235,7 +1235,7 @@ final class AppModel: ObservableObject {
             presentError(FileActionError.unavailable(path: node.url.path))
             return
         }
-        dependencies.systemActions.reveal(node.url)
+        dependencies.systemActions.reveal([node.url])
     }
 
     private func copyComparisonPath(_ url: URL?) {
@@ -1244,7 +1244,7 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            try dependencies.systemActions.copyPath(url)
+            try dependencies.systemActions.copyPaths([url])
         } catch {
             presentError(error)
         }
@@ -2102,11 +2102,7 @@ final class AppModel: ObservableObject {
     func revealSelectedInFinder() {
         do {
             let nodes = try validatedSelectedNodes(requiresLivePath: true)
-            if let node = nodes.first, nodes.count == 1 {
-                dependencies.systemActions.reveal(node.url)
-            } else {
-                dependencies.systemActions.revealMany(nodes.map(\.url))
-            }
+            dependencies.systemActions.reveal(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2115,7 +2111,7 @@ final class AppModel: ObservableObject {
     func revealPrimarySelectionInFinder() {
         do {
             let node = try validatedSelection(requiresLivePath: true)
-            dependencies.systemActions.reveal(node.url)
+            dependencies.systemActions.reveal([node.url])
         } catch {
             presentError(error)
         }
@@ -2124,18 +2120,14 @@ final class AppModel: ObservableObject {
     func revealNodesInFinder(_ nodes: [FileNodeRecord]) {
         do {
             let nodes = try validatedNodes(nodes, requiresLivePath: true)
-            if let node = nodes.first, nodes.count == 1 {
-                dependencies.systemActions.reveal(node.url)
-            } else {
-                dependencies.systemActions.revealMany(nodes.map(\.url))
-            }
+            dependencies.systemActions.reveal(nodes.map(\.url))
         } catch {
             presentError(error)
         }
     }
 
     func revealTargetInFinder(_ target: ScanTarget) {
-        dependencies.systemActions.reveal(target.url)
+        dependencies.systemActions.reveal([target.url])
     }
 
     func openSelected() {
@@ -2189,11 +2181,7 @@ final class AppModel: ObservableObject {
     func copySelectedPath() {
         do {
             let nodes = try validatedSelectedNodesForPathCopy()
-            if let node = nodes.first, nodes.count == 1 {
-                try dependencies.systemActions.copyPath(node.url)
-            } else {
-                try dependencies.systemActions.copyPaths(nodes.map(\.url))
-            }
+            try dependencies.systemActions.copyPaths(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2202,7 +2190,7 @@ final class AppModel: ObservableObject {
     func copyPrimarySelectionPath() {
         do {
             let node = try validatedSelectionForPathCopy()
-            try dependencies.systemActions.copyPath(node.url)
+            try dependencies.systemActions.copyPaths([node.url])
         } catch {
             presentError(error)
         }
@@ -2211,11 +2199,7 @@ final class AppModel: ObservableObject {
     func copyPaths(for nodes: [FileNodeRecord]) {
         do {
             let nodes = try validatedNodesForPathCopy(nodes)
-            if let node = nodes.first, nodes.count == 1 {
-                try dependencies.systemActions.copyPath(node.url)
-            } else {
-                try dependencies.systemActions.copyPaths(nodes.map(\.url))
-            }
+            try dependencies.systemActions.copyPaths(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2231,15 +2215,7 @@ final class AppModel: ObservableObject {
 
     func requestMovePrimarySelectionToTrash() {
         do {
-            let node = try validatedSelectionForMutation()
-            guard node.supportsMoveToTrash(
-                activeTarget: scanCoordinator.selectedTarget,
-                trashSafetyPolicy: scanCoordinator.trashSafetyPolicy
-            ) else {
-                throw FileActionError.unsupported
-            }
-
-            pendingTrashSelection = PendingTrashSelection(nodes: [node])
+            try requestTrashMove(for: [validatedSelectionForMutation()])
         } catch {
             presentError(error)
         }
@@ -3103,16 +3079,8 @@ final class AppModel: ObservableObject {
     }
 
     private func prepareForScan(_ target: ScanTarget) {
-        cancelDiscardPilePreparation()
         let isTourTarget = tourSession.contains(target)
-        lastErrorMessage = nil
-        scanComparison = nil
-        navigationModel.reset()
-        pendingComparisonSetup = nil
-        pendingImportPreview = nil
-        pendingTrashSelection = nil
-        pendingCloudFileAction = nil
-        trashFlow.clearOptimisticTrashVisibility()
+        resetWorkspaceForNewSnapshot()
         sidebarModel.setActiveTargetID(isTourTarget ? nil : target.id)
 
         if !isTourTarget {
@@ -3137,6 +3105,12 @@ final class AppModel: ObservableObject {
     }
 
     private func prepareForImportedSnapshot() {
+        resetWorkspaceForNewSnapshot()
+        sidebarModel.setActiveTargetID(nil)
+        quickLookController.closePreview()
+    }
+
+    private func resetWorkspaceForNewSnapshot() {
         cancelDiscardPilePreparation()
         lastErrorMessage = nil
         scanComparison = nil
@@ -3146,8 +3120,6 @@ final class AppModel: ObservableObject {
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
         trashFlow.clearOptimisticTrashVisibility()
-        sidebarModel.setActiveTargetID(nil)
-        quickLookController.closePreview()
     }
 
     private func scanOptions(
