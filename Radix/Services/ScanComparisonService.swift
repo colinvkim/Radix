@@ -1091,7 +1091,7 @@ nonisolated struct ScanComparisonService: Sendable {
     }
 
     private static func movableFileIdentity(for node: FileNodeRecord) -> FileIdentity? {
-        guard !node.isDirectory, !node.isSymbolicLink, !node.isSynthetic, node.linkCount == 1 else {
+        guard node.isRealFile, node.linkCount == 1 else {
             return nil
         }
         return node.fileIdentity
@@ -1460,6 +1460,20 @@ nonisolated struct ScanComparisonService: Sendable {
             cloneMemberFileIdentities.formUnion(other.cloneMemberFileIdentities)
             cloneMemberPaths.formUnion(other.cloneMemberPaths)
         }
+
+        mutating func include(_ node: FileNodeRecord, relativePath: @autoclosure () -> String?) {
+            guard node.isRealFile else { return }
+            if node.linkCount > 1, let identity = node.fileIdentity {
+                hardLinkIdentities.insert(identity)
+            }
+            if let cloneIdentity = node.cloneIdentity, let relativePath = relativePath() {
+                cloneIdentities.insert(cloneIdentity)
+                cloneMemberPaths.insert(relativePath)
+                if let fileIdentity = node.fileIdentity {
+                    cloneMemberFileIdentities.insert(fileIdentity)
+                }
+            }
+        }
     }
 
     private static func normalizedAllocatedSizes(
@@ -1492,23 +1506,11 @@ nonisolated struct ScanComparisonService: Sendable {
             if position.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
-            guard let node = snapshot.treeStore.node(at: nodeIndex),
-                  !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic else {
-                continue
-            }
-            if node.linkCount > 1, let identity = node.fileIdentity {
-                references.hardLinkIdentities.insert(identity)
-            }
-            if let cloneIdentity = node.cloneIdentity,
-               let path = relativePath(for: node.id, rootID: snapshot.treeStore.rootID) {
-                references.cloneIdentities.insert(cloneIdentity)
-                references.cloneMemberPaths.insert(path)
-                if let fileIdentity = node.fileIdentity {
-                    references.cloneMemberFileIdentities.insert(fileIdentity)
-                }
-            }
+            guard let node = snapshot.treeStore.node(at: nodeIndex) else { continue }
+            references.include(
+                node,
+                relativePath: relativePath(for: node.id, rootID: snapshot.treeStore.rootID)
+            )
         }
         return references
     }
@@ -1523,9 +1525,7 @@ nonisolated struct ScanComparisonService: Sendable {
                 try Task.checkCancellation()
             }
             guard let node = snapshot.treeStore.node(at: nodeIndex),
-                  !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic,
+                  node.isRealFile,
                   let relativePath = relativePath(
                     for: node.id,
                     rootID: snapshot.treeStore.rootID
@@ -1686,21 +1686,7 @@ nonisolated struct ScanComparisonService: Sendable {
     ) -> SharedAllocationReferences {
         var references = SharedAllocationReferences()
         for (path, node) in nodes {
-            guard !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic else {
-                continue
-            }
-            if node.linkCount > 1, let identity = node.fileIdentity {
-                references.hardLinkIdentities.insert(identity)
-            }
-            if let cloneIdentity = node.cloneIdentity {
-                references.cloneIdentities.insert(cloneIdentity)
-                references.cloneMemberPaths.insert(path)
-                if let fileIdentity = node.fileIdentity {
-                    references.cloneMemberFileIdentities.insert(fileIdentity)
-                }
-            }
+            references.include(node, relativePath: path)
         }
         return references
     }
@@ -1711,9 +1697,7 @@ nonisolated struct ScanComparisonService: Sendable {
     ) -> [FileIdentity: [String]] {
         var pathsByIdentity: [FileIdentity: [String]] = [:]
         for (relativePath, node) in nodes {
-            guard !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic,
+            guard node.isRealFile,
                   let identity = node.fileIdentity,
                   identities.contains(identity) else {
                 continue
@@ -1729,9 +1713,7 @@ nonisolated struct ScanComparisonService: Sendable {
     ) -> [CloneIdentity: [String]] {
         var pathsByIdentity: [CloneIdentity: Set<String>] = [:]
         for (path, node) in nodes {
-            guard !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic,
+            guard node.isRealFile,
                   let cloneIdentity = node.cloneIdentity else {
                 continue
             }
@@ -1747,9 +1729,7 @@ nonisolated struct ScanComparisonService: Sendable {
     ) -> [FileIdentity: String] {
         var pathsByIdentity: [FileIdentity: String] = [:]
         for (path, node) in nodes {
-            guard !node.isDirectory,
-                  !node.isSymbolicLink,
-                  !node.isSynthetic,
+            guard node.isRealFile,
                   let fileIdentity = node.fileIdentity else {
                 continue
             }
@@ -1780,10 +1760,7 @@ nonisolated struct ScanComparisonService: Sendable {
                 if let path = representativePaths[fileIdentity] {
                     candidates.insert(path)
                 }
-            } else if let node = currentNodes[otherPath],
-                      !node.isDirectory,
-                      !node.isSymbolicLink,
-                      !node.isSynthetic {
+            } else if let node = currentNodes[otherPath], node.isRealFile {
                 candidates.insert(otherPath)
             }
         }
@@ -1961,5 +1938,11 @@ private nonisolated extension String {
     func trimmingPrefix(_ prefix: String) -> String {
         guard hasPrefix(prefix) else { return self }
         return String(dropFirst(prefix.count))
+    }
+}
+
+private nonisolated extension FileNodeRecord {
+    var isRealFile: Bool {
+        !isDirectory && !isSymbolicLink && !isSynthetic
     }
 }
