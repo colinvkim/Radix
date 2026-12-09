@@ -163,6 +163,7 @@ final class ScanCoordinator: ObservableObject {
     private var completionNoticeDismissTask: Task<Void, Never>?
     private var activeScanID: UUID? {
         didSet {
+            canApplyBackgroundRefreshMayHaveChanged()
             if oldValue != nil, activeScanID == nil {
                 activeScanCompletion = nil
                 notifyWhenIdle()
@@ -176,11 +177,17 @@ final class ScanCoordinator: ObservableObject {
     private var lastProgressPublishTime: ContinuousClock.Instant?
     private var snapshotContextID = UUID()
     private var snapshotRevision: UInt64 = 0
+    private var backgroundRefreshApplicationWaiter: CheckedContinuation<Void, Never>?
     var onScanFinished: ((ScanSnapshot) -> Void)?
     var onBecameIdle: (() -> Void)?
     var onFolderRescanStarted: ((FileNodeRecord.ID) -> Void)?
     var onFolderRescanFinished: ((FileNodeRecord.ID, FolderRescanResult) -> Void)?
     var canApplyBackgroundRefresh: () -> Bool = { true }
+
+    func canApplyBackgroundRefreshMayHaveChanged() {
+        backgroundRefreshApplicationWaiter?.resume()
+        backgroundRefreshApplicationWaiter = nil
+    }
 
     private func notifyWhenIdle() {
         guard !isScanOperationInProgress, expandingNodeID == nil else { return }
@@ -812,7 +819,7 @@ final class ScanCoordinator: ObservableObject {
                     return
                 }
                 if isUnchanged {
-                    guard try await waitForBackgroundRefreshApplication(
+                    guard await waitForBackgroundRefreshApplication(
                         id: rescanID,
                         snapshotContextID: baselineContextID,
                         snapshotRevision: baselineRevision
@@ -836,7 +843,7 @@ final class ScanCoordinator: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard try await waitForBackgroundRefreshApplication(
+            guard await waitForBackgroundRefreshApplication(
                 id: rescanID,
                 snapshotContextID: baselineContextID,
                 snapshotRevision: baselineRevision
@@ -856,7 +863,7 @@ final class ScanCoordinator: ObservableObject {
 
             try Task.checkCancellation()
             guard let updatedSnapshot,
-                  try await waitForBackgroundRefreshApplication(
+                  await waitForBackgroundRefreshApplication(
                 id: rescanID,
                 snapshotContextID: baselineContextID,
                 snapshotRevision: baselineRevision
@@ -1004,9 +1011,9 @@ final class ScanCoordinator: ObservableObject {
         id rescanID: UUID,
         snapshotContextID baselineContextID: UUID,
         snapshotRevision baselineRevision: UInt64
-    ) async throws -> Bool {
+    ) async -> Bool {
         while folderRescanState?.isBackground == true, !canApplyBackgroundRefresh() {
-            try await Task.sleep(for: .milliseconds(100))
+            await withCheckedContinuation { backgroundRefreshApplicationWaiter = $0 }
             guard folderRescanContextIsCurrent(
                 id: rescanID,
                 snapshotContextID: baselineContextID,
@@ -1212,6 +1219,7 @@ final class ScanCoordinator: ObservableObject {
         }
         snapshotRevision &+= 1
         self.snapshot = snapshot
+        canApplyBackgroundRefreshMayHaveChanged()
     }
 
     private func completeCancelledScan(scanID: UUID) {
