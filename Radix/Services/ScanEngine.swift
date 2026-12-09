@@ -137,6 +137,13 @@ nonisolated final class ScanEngine: Sendable {
 
     struct ScanBehavior: Sendable {
         let excludesStartupVolumeInternals: Bool
+
+        static func scanning(_ scanTarget: ScanTarget) -> ScanBehavior {
+            ScanBehavior(
+                excludesStartupVolumeInternals: scanTarget.kind == .volume
+                    && scanTarget.url.path == "/"
+            )
+        }
     }
 
     nonisolated struct ScanMountedFileSystem: Sendable {
@@ -877,10 +884,7 @@ nonisolated final class ScanEngine: Sendable {
         guard shouldTraverseDirectory(metadata: directoryMetadata, options: options) else {
             throw ScanEngineError.missingRootNode
         }
-        let behavior = ScanBehavior(
-            excludesStartupVolumeInternals: scanTarget.kind == .volume
-                && scanTarget.url.path == "/"
-        )
+        let behavior = ScanBehavior.scanning(scanTarget)
         let exclusionMatcher = ScanExclusionMatcher(
             patterns: options.exclusionPatterns,
             rootPath: options.exclusionRootPath ?? scanTarget.url.path
@@ -1011,10 +1015,7 @@ nonisolated final class ScanEngine: Sendable {
         var metrics = ScanMetrics()
         var warnings: [ScanWarning] = []
         var emissionState = ScanEmissionState()
-        let behavior = ScanBehavior(
-            excludesStartupVolumeInternals: scanTarget.kind == .volume
-                && scanTarget.url.path == "/"
-        )
+        let behavior = ScanBehavior.scanning(scanTarget)
         let exclusionMatcher = ScanExclusionMatcher(
             patterns: options.exclusionPatterns,
             rootPath: options.exclusionRootPath ?? target.url.path
