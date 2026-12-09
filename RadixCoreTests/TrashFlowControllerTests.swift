@@ -317,6 +317,44 @@ struct TrashFlowControllerTests {
         #expect(attemptedIDs.sorted() == ["/batch-0/first", "/batch-1/first"])
     }
 
+    @Test(arguments: [false, true])
+    func testReleasingControllerStopsPermanentDeletionBeforeTheNextItem(firstItemFinishes: Bool) async throws {
+        var controller: TrashFlowController? = TrashFlowController()
+        let first = makeTestFileNode(id: "/first", name: "first")
+        let second = makeTestFileNode(id: "/second", name: "second")
+        let batch = TrashFlowController.DiscardPileTrashBatch(
+            unavailable: [],
+            resolvedURLsByOperationID: [
+                first.id: URL(filePath: first.id), second.id: URL(filePath: second.id),
+            ],
+            coveredMarks: [:]
+        )
+        let gate = AsyncStream<Void>.makeStream()
+        var attemptedIDs: [String] = []
+        var completed: TrashFlowController.CompletedPermanentDeletion?
+        controller?.startPermanentDeletion(
+            [first, second],
+            batch: batch,
+            delete: { node, _, _ in
+                attemptedIDs.append(node.id)
+                for await _ in gate.stream {}
+                if Task.isCancelled, !firstItemFinishes { return .incomplete(error: CancellationError()) }
+                return .removed(coveredMarks: [])
+            },
+            onFinish: { completed = $0 }
+        )
+        try await waitUntil("deletion enters its first item") { attemptedIDs.count == 1 }
+
+        controller = nil
+        gate.continuation.finish()
+
+        try await waitUntil("cancelled deletion reports its outcome") { completed != nil }
+        #expect(attemptedIDs == [first.id])
+        #expect(completed?.removedNodes == (firstItemFinishes ? [first] : []))
+        #expect(completed?.incompleteNode == (firstItemFinishes ? nil : first))
+        #expect(completed?.error == nil)
+    }
+
     @Test
     func testCancellationBeforeTaskStartsDoesNotMoveFiles() async throws {
         let controller = TrashFlowController()
