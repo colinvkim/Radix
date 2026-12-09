@@ -650,6 +650,8 @@ struct AppModelDependencyTests {
         #expect(model.errorAlertTitle == "Scan Failed")
         #expect(model.canRescanFromErrorAlert)
         model.dismissErrorPresentation()
+        #expect(model.errorAlertTitle == "Scan Failed")
+        #expect(model.canRescanFromErrorAlert)
 
         model.revealSelectedInFinder()
 
