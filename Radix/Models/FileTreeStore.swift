@@ -492,30 +492,6 @@ nonisolated struct FileTreeStore: Sendable {
         let didDropReferences: Bool
     }
 
-    private struct MaterializedDirectoryTotals {
-        var allocatedSize: Int64 = 0
-        var logicalSize: Int64 = 0
-        var descendantFileCount = 0
-        var childrenAreAccessible = true
-
-        mutating func include(_ child: FileNodeRecord) {
-            allocatedSize = ScanIntegerMath.saturatingAdd(
-                allocatedSize,
-                child.allocatedSize
-            )
-            logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.logicalSize)
-            childrenAreAccessible = childrenAreAccessible && child.isAccessible
-            if child.isDirectory {
-                descendantFileCount = ScanIntegerMath.saturatingAdd(
-                    descendantFileCount,
-                    child.descendantFileCount
-                )
-            } else if !child.isSymbolicLink && !child.isSynthetic {
-                descendantFileCount = ScanIntegerMath.saturatingAdd(descendantFileCount, 1)
-            }
-        }
-    }
-
     private enum StoreError: LocalizedError {
         case replacementIDCollision(String)
         case overlappingReplacementTargets(String, String)
@@ -2542,11 +2518,7 @@ nonisolated struct FileTreeStore: Sendable {
         _ node: FileNodeRecord,
         children: Children
     ) -> FileNodeRecord where Children.Element == FileNodeRecord {
-        var totals = MaterializedDirectoryTotals()
-        for child in children {
-            totals.include(child)
-        }
-        return repairingDirectoryRecord(node, totals: totals)
+        repairingDirectoryRecord(node, totals: FileNodeChildTotals(children))
     }
 
     private nonisolated static func repairingDirectoryRecord(
@@ -2554,16 +2526,15 @@ nonisolated struct FileTreeStore: Sendable {
         childIndices: ArraySlice<FileTreeNodeIndex>,
         nodes: [FileNodeRecord]
     ) -> FileNodeRecord {
-        var totals = MaterializedDirectoryTotals()
-        for childIndex in childIndices {
-            totals.include(nodes[Int(childIndex.rawValue)])
-        }
-        return repairingDirectoryRecord(node, totals: totals)
+        repairingDirectoryRecord(
+            node,
+            totals: FileNodeChildTotals(childIndices.lazy.map { nodes[Int($0.rawValue)] })
+        )
     }
 
     private nonisolated static func repairingDirectoryRecord(
         _ node: FileNodeRecord,
-        totals: MaterializedDirectoryTotals
+        totals: FileNodeChildTotals
     ) -> FileNodeRecord {
         return FileNodeRecord(
             id: node.id,
