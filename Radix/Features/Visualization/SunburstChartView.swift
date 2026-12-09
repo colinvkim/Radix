@@ -199,7 +199,7 @@ struct SunburstChartView: View {
             }
             .contentShape(Rectangle())
             .overlay {
-                SunburstInteractionOverlay(
+                ChartInteractionOverlay(
                     attachViewport: viewport.attach,
                     onHover: { location in
                         guard layoutPresentation.canUseRenderedLayout else { return }
@@ -502,7 +502,7 @@ struct SunburstChartView: View {
         at location: CGPoint,
         in frame: CGRect,
         discardPileOverlay: DiscardPileVisualizationOverlay
-    ) -> SunburstFileDragItem? {
+    ) -> ChartFileDragItem? {
         guard let segment = hitTest(at: location, in: frame),
               let nodeID = segment.nodeID,
               discardPileOverlay.allowsChartNodeAction(for: nodeID),
@@ -512,9 +512,10 @@ struct SunburstChartView: View {
             return nil
         }
 
-        return SunburstFileDragItem(
+        return ChartFileDragItem(
             session: session,
-            segment: segment
+            imageSize: SunburstDragImage.size,
+            image: { _ in SunburstDragImage.image(for: segment) }
         )
     }
 

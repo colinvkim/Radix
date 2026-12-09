@@ -133,7 +133,7 @@ struct TreemapChartView: View {
             }
             .contentShape(Rectangle())
             .overlay {
-                TreemapInteractionOverlay(
+                ChartInteractionOverlay(
                     attachViewport: viewport.attach,
                     onHover: { location in
                         guard layoutPresentation.canUseRenderedLayout else { return }
@@ -463,11 +463,15 @@ struct TreemapChartView: View {
         at location: CGPoint,
         in frame: CGRect,
         discardPileOverlay: DiscardPileVisualizationOverlay
-    ) -> TreemapFileDragItem? {
+    ) -> ChartFileDragItem? {
         guard let segment = fileDragSegment(at: location, in: frame, discardPileOverlay: discardPileOverlay),
               let nodeID = segment.nodeID,
               let session = fileDragController.prepare(nodeIDs: [nodeID]) else { return nil }
-        return TreemapFileDragItem(session: session, segment: segment)
+        return ChartFileDragItem(
+            session: session,
+            imageSize: TreemapDragImage.size,
+            image: { TreemapDragImage.image(for: segment, appearance: $0) }
+        )
     }
 
     private func zoomViewport(
