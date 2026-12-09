@@ -278,8 +278,7 @@ struct TreemapChartView: View {
         _ direction: ChartSpatialSelectionDirection,
         in size: CGSize
     ) -> Bool {
-        guard layoutPresentationState.canUseRenderedLayout,
-              let nodeID = chartModel.spatialSelectionNodeID(
+        guard let nodeID = chartModel.spatialSelectionNodeID(
             from: selectedNodeID,
             moving: direction,
             in: size,

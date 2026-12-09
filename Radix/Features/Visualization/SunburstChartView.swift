@@ -71,7 +71,7 @@ struct SunburstChartView: View {
         _chartModel = StateObject(wrappedValue: chartModel())
     }
 
-    private var displayedNode: FileNodeRecord? {
+    private var displayedNode: FileNodeRecord {
         if isHoveringCenter, let parentNode {
             return parentNode
         }
@@ -345,8 +345,7 @@ struct SunburstChartView: View {
         _ direction: ChartSpatialSelectionDirection,
         in baseChartFrame: CGRect
     ) -> Bool {
-        guard layoutPresentationState.canUseRenderedLayout,
-              let segment = chartModel.keyboardSelection(
+        guard let segment = chartModel.keyboardSelection(
             from: selectedNodeID,
             moving: direction,
             excludingMovingToTrashNodeIDs: discardPileOverlay.movingToTrashNodeIDs
@@ -450,7 +449,7 @@ struct SunburstChartView: View {
             return hoverSummary.accessibilityDescription
         }
 
-        let node = displayedNode ?? rootNode
+        let node = displayedNode
         let status = discardPileOverlay.role(for: node.id)?.statusText
             ?? node.itemKind(activeTarget: activeTarget)
         return String(localized: "\(node.displayName), \(RadixFormatters.size(node.allocatedSize)), \(status)", comment: "Accessibility value describing the selected sunburst segment.")
