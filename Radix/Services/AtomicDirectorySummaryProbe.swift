@@ -534,33 +534,28 @@ extension AtomicDirectorySummarizer {
                     )
                 }
 
-                let isTraversablePackageSymlink = metadata.isSymbolicLink
-                    && metadata.isPackage
-                    && !frames[frameIndex].workItem.treatPackagesAsDirectories
-                if !metadata.isSymbolicLink || isTraversablePackageSymlink {
-                    let treatsPackagesAsDirectories = metadata.isPackage
-                        ? true
-                        : frames[frameIndex].workItem.treatPackagesAsDirectories
-                    let retainsReusableListing = !treatsPackagesAsDirectories
-                        && retainedEntryCost < replayEntryLimit
-                    if retainsReusableListing {
-                        retainedEntryCost += 1
-                    }
-                    frames.append(
-                        BulkAtomicProbeFrame(
-                            workItem: AtomicSummaryWorkItem(
-                                url: entry.url,
-                                treatPackagesAsDirectories: treatsPackagesAsDirectories,
-                                ownerNodeID: frames[frameIndex].workItem.ownerNodeID,
-                                expectedIdentity: ScanEngine.verifiesDirectoryIdentity(at: entry.url)
-                                    ? metadata.fileIdentity : nil,
-                                volumeBoundaryPolicy: frames[frameIndex].workItem
-                                    .volumeBoundaryPolicy
-                            ),
-                            retainsReusableListing: retainsReusableListing
-                        )
-                    )
+                let treatsPackagesAsDirectories = metadata.isPackage
+                    ? true
+                    : frames[frameIndex].workItem.treatPackagesAsDirectories
+                let retainsReusableListing = !treatsPackagesAsDirectories
+                    && retainedEntryCost < replayEntryLimit
+                if retainsReusableListing {
+                    retainedEntryCost += 1
                 }
+                frames.append(
+                    BulkAtomicProbeFrame(
+                        workItem: AtomicSummaryWorkItem(
+                            url: entry.url,
+                            treatPackagesAsDirectories: treatsPackagesAsDirectories,
+                            ownerNodeID: frames[frameIndex].workItem.ownerNodeID,
+                            expectedIdentity: ScanEngine.verifiesDirectoryIdentity(at: entry.url)
+                                ? metadata.fileIdentity : nil,
+                            volumeBoundaryPolicy: frames[frameIndex].workItem
+                                .volumeBoundaryPolicy
+                        ),
+                        retainsReusableListing: retainsReusableListing
+                    )
+                )
                 continue
             }
             partial.accumulateFile(

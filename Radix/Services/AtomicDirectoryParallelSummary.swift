@@ -395,13 +395,6 @@ extension AtomicDirectorySummarizer {
                 continue
             }
 
-            let isTraversablePackageSymlink = childMetadata.isSymbolicLink
-                && childMetadata.isPackage
-                && !item.treatPackagesAsDirectories
-            guard !childMetadata.isSymbolicLink || isTraversablePackageSymlink else {
-                continue
-            }
-
             let childIdentity: FileIdentity
             do {
                 childIdentity = try metadataLoader.fileSystemIdentity(at: childURL)
@@ -545,13 +538,6 @@ extension AtomicDirectorySummarizer {
                     ownerNodeID: item.ownerNodeID,
                     knownPath: childPath
                 )
-                continue
-            }
-
-            let isTraversablePackageSymlink = childMetadata.isSymbolicLink
-                && childMetadata.isPackage
-                && !item.treatPackagesAsDirectories
-            guard !childMetadata.isSymbolicLink || isTraversablePackageSymlink else {
                 continue
             }
 
