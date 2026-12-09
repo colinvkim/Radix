@@ -89,16 +89,12 @@ final class SunburstChartModel: ObservableObject {
         movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>,
         treeStore: DiskMapTreeStore
     ) -> DiscardPileVisualizationOverlay {
-        let renderedSegments = renderState.segments
-        return discardPileOverlayCache.overlay(
+        discardPileOverlayCache.overlay(
+            for: renderState.segments,
             renderedLayoutVersion: renderState.version,
             queuedRootNodeIDs: queuedRootNodeIDs,
             movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
-            treeStore: treeStore,
-            renderedNodeIDs: { Set(renderedSegments.compactMap(\.nodeID)) },
-            renderedAggregateContainerNodeIDs: {
-                Set(renderedSegments.lazy.filter(\.isAggregate).map(\.containerNodeID))
-            }
+            treeStore: treeStore
         )
     }
 
@@ -154,23 +150,15 @@ final class SunburstChartModel: ObservableObject {
                 depthLimit: depthLimit
             )
         }
-        clearHover()
+        setHoveredSegmentID(nil)
         layoutReadiness.start()
 
-        switch await layoutRequests.outcome(for: request) {
-        case let .success(segments):
-            apply(segments)
-            layoutReadiness.succeed(layoutID: layoutID)
-            return true
-        case let .failure(error):
-            layoutReadiness.fail(error, layoutID: layoutID)
-            return false
-        case .cancelled:
-            layoutReadiness.cancel()
-            return false
-        case .superseded:
+        guard let outcome = await layoutRequests.outcome(for: request),
+              let segments = layoutReadiness.finish(outcome, layoutID: layoutID) else {
             return false
         }
+        apply(segments)
+        return true
     }
 
     private func apply(_ segments: [SunburstSegment]) {
@@ -186,13 +174,6 @@ final class SunburstChartModel: ObservableObject {
         renderState = nextRenderState
         selectionIndex = nextSelectionIndex
         selectionOverlayCache = nil
-    }
-
-    private func clearHover() {
-        guard hoveredSegmentID != nil else { return }
-        var nextState = renderState
-        nextState.hoveredSegmentID = nil
-        renderState = nextState
     }
 }
 

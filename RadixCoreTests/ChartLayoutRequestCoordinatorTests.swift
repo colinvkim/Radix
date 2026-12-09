@@ -21,10 +21,8 @@ struct ChartLayoutRequestCoordinatorTests {
         #expect(value == 29)
 
         await operation.finish(completion.result)
-        guard case .superseded = await coordinator.outcome(for: old) else {
-            Issue.record("An older generation must remain superseded after its operation finishes.")
-            return
-        }
+        let oldOutcome = await coordinator.outcome(for: old)
+        #expect(oldOutcome == nil, "An older generation must remain superseded after its operation finishes.")
     }
 
     @Test(arguments: [false, true])

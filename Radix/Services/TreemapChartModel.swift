@@ -82,16 +82,12 @@ final class TreemapChartModel: ObservableObject {
         movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>,
         treeStore: DiskMapTreeStore
     ) -> DiscardPileVisualizationOverlay {
-        let renderedSegments = renderState.segments
-        return discardPileOverlayCache.overlay(
+        discardPileOverlayCache.overlay(
+            for: renderState.segments,
             renderedLayoutVersion: renderState.version,
             queuedRootNodeIDs: queuedRootNodeIDs,
             movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
-            treeStore: treeStore,
-            renderedNodeIDs: { Set(renderedSegments.compactMap(\.nodeID)) },
-            renderedAggregateContainerNodeIDs: {
-                Set(renderedSegments.lazy.filter(\.isAggregate).map(\.containerNodeID))
-            }
+            treeStore: treeStore
         )
     }
 
@@ -136,23 +132,15 @@ final class TreemapChartModel: ObservableObject {
                 size: size
             )
         }
-        clearHover()
+        setHoveredSegmentID(nil)
         layoutReadiness.start()
 
-        switch await layoutRequests.outcome(for: request) {
-        case let .success(layout):
-            apply(layout)
-            layoutReadiness.succeed(layoutID: layoutID)
-            return true
-        case let .failure(error):
-            layoutReadiness.fail(error, layoutID: layoutID)
-            return false
-        case .cancelled:
-            layoutReadiness.cancel()
-            return false
-        case .superseded:
+        guard let outcome = await layoutRequests.outcome(for: request),
+              let layout = layoutReadiness.finish(outcome, layoutID: layoutID) else {
             return false
         }
+        apply(layout)
+        return true
     }
 
     private func apply(_ layout: TreemapChartLayout) {
@@ -200,13 +188,6 @@ final class TreemapChartModel: ObservableObject {
             candidates: candidates,
             entryCandidates: entryCandidates
         )
-    }
-
-    private func clearHover() {
-        guard hoveredSegmentID != nil else { return }
-        var nextState = renderState
-        nextState.hoveredSegmentID = nil
-        renderState = nextState
     }
 }
 
