@@ -678,7 +678,6 @@ nonisolated struct FileTreeStore: Sendable {
     }
 
     /// Fast construction for scanner output with a precomputed traversal order.
-    /// Without `indexByNodeID`, the node index is rebuilt from `nodes`.
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
@@ -1010,9 +1009,6 @@ nonisolated struct FileTreeStore: Sendable {
         let didReorderChildren: Bool
     }
 
-    /// Repairs affected directories deepest first: restores child display order
-    /// and re-derives each directory record. Later iterations see earlier repairs.
-    /// Callers persist the returned repairs into their own storage.
     private nonisolated static func repairedAffectedDirectories(
         preorder directories: [FileTreeNodeIndex],
         isChanged: (FileTreeNodeIndex) -> Bool,

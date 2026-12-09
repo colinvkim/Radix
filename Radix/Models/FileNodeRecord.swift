@@ -148,7 +148,6 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
     }
 }
 
-/// A directory's totals derived from its direct children.
 nonisolated struct FileNodeChildTotals {
     private(set) var allocatedSize: Int64 = 0
     private(set) var logicalSize: Int64 = 0
