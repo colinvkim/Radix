@@ -1108,7 +1108,6 @@ nonisolated struct ScanComparisonService: Sendable {
     private struct AggregateAccumulator {
         let parentPath: String?
         var directChangeKind: ScanComparisonChangeKind?
-        var allocatedDelta: Int64 = 0
         var increasedAllocatedSize: Int64 = 0
         var reclaimedAllocatedSize: Int64 = 0
         var addedCount = 0
@@ -1123,10 +1122,6 @@ nonisolated struct ScanComparisonService: Sendable {
             if isDirect {
                 directChangeKind = row.kind
             }
-            allocatedDelta = ScanComparisonIntegerMath.addingClamped(
-                allocatedDelta,
-                row.allocatedDelta
-            )
             if row.allocatedDelta > 0 {
                 increasedAllocatedSize = ScanComparisonIntegerMath.addingClamped(
                     increasedAllocatedSize,
