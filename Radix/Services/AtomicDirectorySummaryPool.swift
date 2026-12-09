@@ -935,10 +935,9 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func nextLeaseLocked() -> Lease? {
         while let jobID = runnableJobIDs.first {
             runnableJobIDs.removeFirst()
-            guard let job = jobs[jobID], !job.pendingItems.isEmpty else {
-                continue
-            }
+            guard let job = jobs[jobID] else { continue }
             job.isRunnable = false
+            guard !job.pendingItems.isEmpty else { continue }
             let item = job.pendingItems.removeLast()
             let leaseID = nextLeaseID
             nextLeaseID += 1
