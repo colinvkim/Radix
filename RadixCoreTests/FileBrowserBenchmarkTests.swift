@@ -54,7 +54,7 @@ struct FileBrowserBenchmarkTests {
             }
             #expect(measurement.value.count == phase.count)
             if !phase.order.isEmpty, measurement.value.count > 1 {
-                Self.assertSorted(measurement.value, using: phase.order, fileTreeStore: fixture.store)
+                Self.assertSorted(measurement.value, using: phase.order)
             }
             Self.report(
                 phase: phase.name,
@@ -298,11 +298,7 @@ struct FileBrowserBenchmarkTests {
         let sortedResults = sortingMeasurement.value
         let sortingPeakRSS = BenchmarkSupport.peakResidentBytes()
         #expect(sortedResults.count == fixture.fileCount)
-        Self.assertSorted(
-            sortedResults,
-            using: sortOrder,
-            fileTreeStore: fixture.store
-        )
+        Self.assertSorted(sortedResults, using: sortOrder)
         let sortFingerprint = Self.fingerprint(sortedResults)
         Self.report(
             phase: "sorting",
@@ -854,7 +850,6 @@ struct FileBrowserBenchmarkTests {
     private static func assertSorted(
         _ nodes: [FileNodeRecord],
         using sortOrder: [FileNodeTableComparator],
-        fileTreeStore: FileTreeStore? = nil,
         sourceLocation: SourceLocation = #_sourceLocation
     ) {
         for offset in 1..<nodes.count {
@@ -862,7 +857,7 @@ struct FileBrowserBenchmarkTests {
             let rhs = nodes[offset]
             var result = ComparisonResult.orderedSame
             for comparator in sortOrder {
-                result = comparator.compare(lhs, rhs, fileTreeStore: fileTreeStore)
+                result = comparator.compare(lhs, rhs)
                 if result != .orderedSame {
                     break
                 }

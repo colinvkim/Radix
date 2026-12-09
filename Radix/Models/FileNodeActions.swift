@@ -157,15 +157,11 @@ nonisolated struct FileNodeActionAvailability: Equatable, Sendable {
 }
 
 extension FileNodeRecord {
-    nonisolated func supportsMoveToTrash(trashSafetyPolicy: TrashSafetyPolicy) -> Bool {
-        supportsFileActions && trashSafetyPolicy.blockReason(for: url) == nil
-    }
-
     nonisolated func supportsMoveToTrash(
         activeTarget: ScanTarget?,
         trashSafetyPolicy: TrashSafetyPolicy = .live()
     ) -> Bool {
-        guard supportsMoveToTrash(trashSafetyPolicy: trashSafetyPolicy) else { return false }
+        guard supportsFileActions, trashSafetyPolicy.blockReason(for: url) == nil else { return false }
         guard let activeTarget else { return true }
         return !(activeTarget.kind == .volume && activeTarget.id == id)
     }

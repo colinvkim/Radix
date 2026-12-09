@@ -61,10 +61,10 @@ nonisolated struct FileBrowserDisplayProjection: Sendable {
 }
 
 struct FileBrowserDisplayState {
-    var nodes: [FileNodeRecord]
-    var context: FileBrowserDisplayContext
-    var indexesByNodeID: [FileNodeRecord.ID: Int]
-    var displayValueCache: FileBrowserDisplayValueCache
+    let nodes: [FileNodeRecord]
+    let context: FileBrowserDisplayContext
+    let indexesByNodeID: [FileNodeRecord.ID: Int]
+    let displayValueCache: FileBrowserDisplayValueCache
 
     init(
         nodes: [FileNodeRecord] = [],
@@ -87,11 +87,7 @@ struct FileBrowserDisplayState {
     }
 
     func node(id: FileNodeRecord.ID) -> FileNodeRecord? {
-        guard let index = indexesByNodeID[id],
-              nodes.indices.contains(index) else {
-            return nil
-        }
-        return nodes[index]
+        indexesByNodeID[id].map { nodes[$0] }
     }
 
     func nodes(ids: Set<FileNodeRecord.ID>) -> [FileNodeRecord] {
