@@ -10,6 +10,7 @@ nonisolated struct ScanWarning: Identifiable, Hashable, Sendable {
     let path: String
     let message: String
     let category: ScanWarningCategory
+    var affectsCoverage = true
 }
 
 nonisolated struct ScanAggregateStats: Sendable {

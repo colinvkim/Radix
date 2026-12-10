@@ -1710,6 +1710,58 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
+    func testRepairedStatsWarningKeepsComparisonRows() async throws {
+        let file = makeTestFileNode(id: "/scan/file", name: "file", size: 10)
+        let addedFile = makeTestFileNode(id: "/scan/added", name: "added", size: 50)
+        func snapshot(_ files: [FileNodeRecord]) -> ScanSnapshot {
+            let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: files)
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: files]))
+        }
+        let service = ScanArchiveService()
+        let archiveURL = try makeTemporaryArchiveURL()
+        _ = try await service.export(snapshot: snapshot([file, addedFile]), to: archiveURL, options: versionFourOptions())
+        try rewriteJSONObject(at: archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)) { object in
+            object["totalAllocatedSize"] = 1
+        }
+        let imported = try await service.importSnapshot(from: archiveURL).snapshot
+        #expect(imported.scanWarnings.map(\.path) == ["/scan"])
+
+        let comparison = try await ScanComparisonService().compare(before: snapshot([file]), after: imported)
+
+        #expect(comparison.rows.map(\.relativePath) == ["added"])
+        #expect(comparison.summary.grossIncreasedAllocatedSize == 50)
+    }
+
+    @Test(arguments: [4, 5])
+    func testWarningCoverageRoundTripsThroughArchive(formatVersion: Int) async throws {
+        let file = makeTestFileNode(id: "/scan/file", name: "file", size: 10)
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [file])
+        let snapshot = makeTestSnapshot(
+            root: root,
+            store: FileTreeStore(root: root, childrenByID: [root.id: [file]]),
+            warnings: [
+                ScanWarningFactory.makeAllocationOverlapWarning(for: root.url, overlappingBytes: 4_096),
+                ScanWarning(path: "/scan/blocked", message: "Permission denied", category: .permissionDenied),
+            ]
+        )
+
+        let imported = try await exportAndImport(snapshot, formatVersion: formatVersion, service: ScanArchiveService())
+
+        #expect(imported.scanWarnings.map(\.path) == ["/scan", "/scan/blocked"])
+        #expect(imported.scanWarnings.map(\.affectsCoverage) == [false, true])
+    }
+
+    @Test
+    func testWarningFromOlderArchiveAffectsCoverage() throws {
+        let record = try ScanArchiveService.makeJSONDecoder().decode(
+            ScanArchiveWarningV1.self,
+            from: Data(#"{"path":"/scan","message":"Overlap","category":"fileSystem"}"#.utf8)
+        )
+
+        #expect(try record.modelWarning().affectsCoverage)
+    }
+
+    @Test
     func testImportRepairsMismatchedMaterializedDirectoryTotals() async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()

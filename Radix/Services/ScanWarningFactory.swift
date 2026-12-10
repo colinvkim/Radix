@@ -31,6 +31,15 @@ nonisolated enum ScanWarningFactory {
         )
     }
 
+    nonisolated static func makeAllocationOverlapWarning(for url: URL, overlappingBytes: Int64) -> ScanWarning {
+        ScanWarning(
+            path: url.path,
+            message: String(localized: "File allocations overlap by \(overlappingBytes) bytes; APFS clones or files changed during the scan may share physical storage.", comment: "Scan warning about overlapping allocated storage."),
+            category: .fileSystem,
+            affectsCoverage: false
+        )
+    }
+
     nonisolated static func diagnosticErrorDescription(_ error: Error) -> String {
         let nsError = error as NSError
         return "\(nsError.domain):\(nsError.code)"

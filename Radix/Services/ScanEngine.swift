@@ -1124,10 +1124,9 @@ nonisolated final class ScanEngine: Sendable {
             in: treeStore,
             capacity: metrics.volumeCapacity
         ) {
-            let warning = ScanWarning(
-                path: target.url.path,
-                message: String(localized: "File allocations overlap by \(overlappingBytes) bytes; APFS clones or files changed during the scan may share physical storage.", comment: "Scan warning about overlapping allocated storage."),
-                category: .fileSystem
+            let warning = ScanWarningFactory.makeAllocationOverlapWarning(
+                for: target.url,
+                overlappingBytes: overlappingBytes
             )
             warnings.append(warning)
             continuation.yield(.warning(warning))
