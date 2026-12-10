@@ -3354,7 +3354,7 @@ struct ScanEngineTests {
     @Test
     func testStartupVolumeScanExcludesSyntheticAndDuplicateNamespaces() {
         let startupBehavior = ScanEngine.ScanBehavior(excludesStartupVolumeInternals: true)
-        let standardBehavior = ScanEngine.ScanBehavior.standard
+        let standardBehavior = ScanEngine.ScanBehavior(excludesStartupVolumeInternals: false)
 
         #expect(
             !(ScanDirectoryEntryFilter.includes(
