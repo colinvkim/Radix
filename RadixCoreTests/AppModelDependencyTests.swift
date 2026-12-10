@@ -638,6 +638,29 @@ struct AppModelDependencyTests {
     }
 
     @Test
+    func testActionErrorAfterFailedScanIsNotTitledAsScanFailure() async throws {
+        let scanService = ControlledAppModelScanService()
+        let model = AppModel(dependencies: makeDependencies(scanService: scanService))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.startScan(makeTestTarget("/failed-scan"))
+        try await waitUntil("scan started") { scanService.requests.count == 1 }
+        scanService.finish(scanIndex: 0, throwing: CocoaError(.fileReadNoPermission))
+        try await waitUntil("scan failure presented") { model.lastErrorMessage != nil }
+        #expect(model.errorAlertTitle == "Scan Failed")
+        #expect(model.canRescanFromErrorAlert)
+        model.dismissErrorPresentation()
+        #expect(model.errorAlertTitle == "Scan Failed")
+        #expect(model.canRescanFromErrorAlert)
+
+        model.revealSelectedInFinder()
+
+        #expect(model.lastErrorMessage == FileActionError.noSelection.localizedDescription)
+        #expect(model.errorAlertTitle == "Action Failed")
+        #expect(!model.canRescanFromErrorAlert)
+    }
+
+    @Test
     func testCompletedScansRecordUsageStats() async throws {
         let scanService = ControlledAppModelScanService()
         let usageStats = TestAppUsageStatsStore()

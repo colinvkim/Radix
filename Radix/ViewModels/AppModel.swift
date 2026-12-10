@@ -153,9 +153,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var isExportPanelPresented = false
     @Published var lastErrorMessage: String? {
         didSet {
-            if lastErrorMessage == nil {
-                lastActionErrorTitle = nil
-            }
             synchronizeErrorPresentation()
         }
     }
@@ -275,7 +272,12 @@ final class AppModel: ObservableObject {
         }
     )
 
-    private var lastActionErrorTitle: String?
+    private enum ErrorSource: Equatable {
+        case scan
+        case action(title: String?)
+    }
+
+    private var errorSource = ErrorSource.action(title: nil)
     private let sidebarScanCacheController: SidebarScanCacheController
     private var folderRefreshController: FolderRefreshController?
     private var deferredCleanupRescan: (targetID: String, snapshotID: UUID?, onCompletion: ScanCoordinator.ScanCompletion?)?
@@ -658,14 +660,19 @@ final class AppModel: ObservableObject {
     }
 
     var errorAlertTitle: String {
-        if scanCoordinator.phase == .failed {
+        if isPresentingScanFailure {
             return String(localized: "Scan Failed", comment: "Alert title shown when a scan fails.")
         }
-        return lastActionErrorTitle ?? String(localized: "Action Failed", comment: "Fallback alert title shown when a file action fails.")
+        if case .action(let title?) = errorSource { return title }
+        return String(localized: "Action Failed", comment: "Fallback alert title shown when a file action fails.")
     }
 
     var canRescanFromErrorAlert: Bool {
-        scanCoordinator.phase == .failed && scanCoordinator.canRescan
+        isPresentingScanFailure && scanCoordinator.canRescan
+    }
+
+    private var isPresentingScanFailure: Bool {
+        errorSource == .scan && scanCoordinator.phase == .failed
     }
 
     var isArchiveOperationInProgress: Bool {
@@ -2931,18 +2938,13 @@ final class AppModel: ObservableObject {
     }
 
     private func presentError(_ error: Error, title: String? = nil) {
-        if let title {
-            lastActionErrorTitle = title
-        } else if let fileActionError = error as? FileActionError {
-            lastActionErrorTitle = fileActionError.alertTitle
-        } else {
-            lastActionErrorTitle = nil
-        }
-        lastErrorMessage = error.localizedDescription
+        presentErrorMessage(
+            error.localizedDescription, source: .action(title: title ?? (error as? FileActionError)?.alertTitle)
+        )
     }
 
-    private func presentErrorMessage(_ message: String) {
-        lastActionErrorTitle = nil
+    private func presentErrorMessage(_ message: String, source: ErrorSource = .action(title: nil)) {
+        errorSource = source
         lastErrorMessage = message
     }
 
@@ -3340,7 +3342,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] message in
                 guard let self,
                       !tourSession.isActive || tourSession.contains(scanCoordinator.selectedTarget) else { return }
-                presentErrorMessage(message)
+                presentErrorMessage(message, source: .scan)
             }
             .store(in: &cancellables)
     }
