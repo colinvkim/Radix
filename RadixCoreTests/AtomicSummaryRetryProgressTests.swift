@@ -21,11 +21,7 @@ struct AtomicSummaryRetryProgressTests {
         let events = AsyncThrowingStream<ScanProgressEvent, Error>.makeStream()
         defer { events.continuation.finish() }
         let visits = RetryVisitRecorder()
-        let reporter = AtomicSummaryProgressReporter(
-            metrics: ScanMetrics(),
-            continuation: events.continuation,
-            visitHandler: visits.record
-        )
+        let reporter = AtomicSummaryProgressReporter(visitHandler: visits.record)
 
         let result = try AtomicDirectorySummarizer.processPooledWorkItem(
             AtomicSummaryWorkItem(
@@ -59,17 +55,13 @@ struct AtomicSummaryRetryProgressTests {
         let events = AsyncThrowingStream<ScanProgressEvent, Error>.makeStream()
         defer { events.continuation.finish() }
         let visits = RetryVisitRecorder()
-        let reporter = AtomicSummaryProgressReporter(
-            metrics: ScanMetrics(),
-            continuation: events.continuation,
-            visitHandler: visits.record
-        )
+        let reporter = AtomicSummaryProgressReporter(visitHandler: visits.record)
         let url = URL(filePath: "/summary")
 
         reporter.emit(currentURL: url, visitedItemCount: 64)
         reporter.emit(currentURL: url, visitedItemCount: 32)
         reporter.emit(currentURL: url, visitedItemCount: 64)
-        reporter.finish(currentURL: url, visitedItemCount: 65)
+        reporter.emit(currentURL: url, visitedItemCount: 65)
 
         #expect(visits.deltas == [64, 1])
     }
@@ -107,10 +99,7 @@ struct AtomicSummaryRetryProgressTests {
             exclusionMatcher: matcher,
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: AtomicSummaryProgressReporter(
-                metrics: ScanMetrics(),
-                continuation: events.continuation
-            ),
+            progressReporter: AtomicSummaryProgressReporter { _, _ in },
             forcesFoundationTraversal: false
         )
         let seededVisits = probe.partial.visitedItemCount
@@ -121,7 +110,7 @@ struct AtomicSummaryRetryProgressTests {
         let pool = AtomicDirectorySummaryPool(workerLimit: 1, progressEmissionInterval: 0)
         pool.updateProgress(base, continuation: events.continuation)
 
-        let summary = try await pool.summarize(
+        let finished = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: identity,
@@ -163,7 +152,6 @@ struct AtomicSummaryRetryProgressTests {
             }
         }
 
-        let finished = try #require(summary)
         #expect(finished.descendantFileCount == 2_048)
         #expect(finished.logicalSize == 14_336)
         #expect(finished.visitedItemCount == 2_048)
