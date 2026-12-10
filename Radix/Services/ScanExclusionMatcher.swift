@@ -362,7 +362,17 @@ nonisolated private struct GlobPattern: Sendable {
         case anyRun(allowsSlash: Bool)
     }
 
+    private enum ASCIIToken: Sendable {
+        /// Lowercased when matching is case-insensitive.
+        case literal([UInt8])
+        case anySingle(allowsSlash: Bool)
+        case anyRun(allowsSlash: Bool)
+    }
+
     private let tokens: [Token]
+    /// ASCII case folding is one byte to one byte, so an all-ASCII pattern can match
+    /// an all-ASCII value without Foundation. `nil` when the pattern has other characters.
+    private let asciiTokens: [ASCIIToken]?
     private let isCaseSensitive: Bool
 
     init(pattern: String, matchesPath: Bool, isCaseSensitive: Bool) {
@@ -400,13 +410,69 @@ nonisolated private struct GlobPattern: Sendable {
         }
 
         self.tokens = tokens
+        self.asciiTokens = Self.asciiTokens(for: tokens, isCaseSensitive: isCaseSensitive)
         self.isCaseSensitive = isCaseSensitive
     }
 
+    private static func asciiTokens(for tokens: [Token], isCaseSensitive: Bool) -> [ASCIIToken]? {
+        var asciiTokens: [ASCIIToken] = []
+        var pendingLiteral: [UInt8] = []
+        func appendWildcard(_ wildcard: ASCIIToken) {
+            if !pendingLiteral.isEmpty {
+                asciiTokens.append(.literal(pendingLiteral))
+                pendingLiteral = []
+            }
+            asciiTokens.append(wildcard)
+        }
+        for token in tokens {
+            let literal: String
+            switch token {
+            case .anySingle(let allowsSlash):
+                appendWildcard(.anySingle(allowsSlash: allowsSlash))
+                continue
+            case .anyRun(let allowsSlash):
+                appendWildcard(.anyRun(allowsSlash: allowsSlash))
+                continue
+            case .literal(let character):
+                literal = String(character)
+            case .literalRun(let run):
+                literal = run
+            }
+            guard literal.utf8.allSatisfy(isSingleCharacterASCII) else { return nil }
+            pendingLiteral += literal.utf8.map { isCaseSensitive ? $0 : asciiLowercased($0) }
+        }
+        if !pendingLiteral.isEmpty {
+            asciiTokens.append(.literal(pendingLiteral))
+        }
+        return asciiTokens
+    }
+
+    /// "\r\n" is one Character, so a carriage return cannot be matched byte by byte.
+    private static func isSingleCharacterASCII(_ byte: UInt8) -> Bool {
+        byte < 0x80 && byte != UInt8(ascii: "\r")
+    }
+
+    private static func asciiLowercased(_ byte: UInt8) -> UInt8 {
+        (UInt8(ascii: "A")...UInt8(ascii: "Z")).contains(byte) ? byte | 0x20 : byte
+    }
+
     func matches<Value: StringProtocol>(_ value: Value) -> Bool {
+        if let asciiTokens {
+            let foldsCase = !isCaseSensitive
+            let result = value.utf8.withContiguousStorageIfAvailable { bytes in
+                Self.asciiMatches(asciiTokens, in: bytes, foldsCase: foldsCase)
+            } ?? {
+                var nativeValue = String(value)
+                return nativeValue.withUTF8 { bytes in
+                    Self.asciiMatches(asciiTokens, in: bytes, foldsCase: foldsCase)
+                }
+            }()
+            if let result {
+                return result
+            }
+        }
         let characters = Array(value)
         let boundaries = isCaseSensitive ? [] : Array(value.indices) + [value.endIndex]
-        let boundaryOffsets = Dictionary(uniqueKeysWithValues: boundaries.enumerated().map { ($0.element, $0.offset) })
         var previous = Array(repeating: false, count: characters.count + 1)
         var current = previous
         previous[0] = true
@@ -426,7 +492,7 @@ nonisolated private struct GlobPattern: Sendable {
                         of: literal,
                         options: [.caseInsensitive, .anchored],
                         range: boundaries[valueIndex]..<value.endIndex
-                    ), let endOffset = boundaryOffsets[range.upperBound] else {
+                    ), let endOffset = boundaries[valueIndex...].firstIndex(of: range.upperBound) else {
                         continue
                     }
                     current[endOffset] = true
@@ -447,5 +513,49 @@ nonisolated private struct GlobPattern: Sendable {
         }
 
         return previous[characters.count]
+    }
+
+    /// Returns `nil` when `value` is not all single-character ASCII.
+    private static func asciiMatches(
+        _ tokens: [ASCIIToken],
+        in value: UnsafeBufferPointer<UInt8>,
+        foldsCase: Bool
+    ) -> Bool? {
+        guard value.allSatisfy(isSingleCharacterASCII) else { return nil }
+        let count = value.count
+        let slash = UInt8(ascii: "/")
+        return withUnsafeTemporaryAllocation(of: Bool.self, capacity: 2 * (count + 1)) { storage in
+            var previous = UnsafeMutableBufferPointer(rebasing: storage[...count])
+            var current = UnsafeMutableBufferPointer(rebasing: storage[(count + 1)...])
+            previous.initialize(repeating: false)
+            current.initialize(repeating: false)
+            previous[0] = true
+
+            for token in tokens {
+                current.update(repeating: false)
+                switch token {
+                case .literal(let literal):
+                    guard literal.count <= count else { return false }
+                    for start in 0...(count - literal.count) where previous[start] {
+                        current[start + literal.count] = literal.indices.allSatisfy { offset in
+                            let byte = value[start + offset]
+                            return (foldsCase ? asciiLowercased(byte) : byte) == literal[offset]
+                        }
+                    }
+                case .anySingle(let allowsSlash):
+                    for index in 0..<count where previous[index] {
+                        current[index + 1] = allowsSlash || value[index] != slash
+                    }
+                case .anyRun(let allowsSlash):
+                    current[0] = previous[0]
+                    for index in 0..<count {
+                        current[index + 1] = previous[index + 1]
+                            || (current[index] && (allowsSlash || value[index] != slash))
+                    }
+                }
+                swap(&previous, &current)
+            }
+            return previous[count]
+        }
     }
 }
