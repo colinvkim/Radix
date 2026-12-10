@@ -309,18 +309,12 @@ struct FileBrowserTableView: View {
     }
 
     private func canRequestZoom(for node: FileNodeRecord) -> Bool {
-        canZoomInto(node: node) || shouldShowPackageContentsHint(for: node)
+        canZoomInto(node: node)
+            || FileBrowserPackageContents.areHidden(for: node, fileTreeStore: scanState.fileTreeStore)
     }
 
     private func isExpanding(_ node: FileNodeRecord) -> Bool {
         scanState.expandingNodeID == node.id
-    }
-
-    private func shouldShowPackageContentsHint(for node: FileNodeRecord) -> Bool {
-        node.isPackage &&
-            node.isDirectory &&
-            !node.isAutoSummarized &&
-            (node.descendantFileCount > 0 || node.allocatedSize > 0 || node.logicalSize > 0)
     }
 
     private func packageContentsAreHidden(for node: FileNodeRecord) -> Bool {

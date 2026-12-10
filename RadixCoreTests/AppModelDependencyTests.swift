@@ -2751,13 +2751,13 @@ struct AppModelDependencyTests {
         }
 
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
-        #expect(mountedVolumeNode.supportsMoveToTrash(trashSafetyPolicy: model.scanState.trashSafetyPolicy))
+        #expect(mountedVolumeNode.supportsMoveToTrash(activeTarget: nil, trashSafetyPolicy: model.scanState.trashSafetyPolicy))
 
         protectsMountedVolume = true
         mountedVolumeEvents.send(())
 
         try await waitUntil("trash safety policy refresh") {
-            !mountedVolumeNode.supportsMoveToTrash(trashSafetyPolicy: model.scanState.trashSafetyPolicy)
+            !mountedVolumeNode.supportsMoveToTrash(activeTarget: nil, trashSafetyPolicy: model.scanState.trashSafetyPolicy)
         }
     }
 
