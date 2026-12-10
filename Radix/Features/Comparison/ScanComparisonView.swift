@@ -182,7 +182,7 @@ struct ScanComparisonView: View {
 
             if effectiveDisplayMode == .significant, let selectedAggregateNode {
                 aggregateSelectionActions(for: selectedAggregateNode)
-            } else if let selectedRow {
+            } else if let selectedRow = browserModel.selectedRow {
                 selectionActions(for: selectedRow)
             }
         }
@@ -552,10 +552,6 @@ struct ScanComparisonView: View {
                 .help("\(node.affectedCount) changes summarized")
                 .accessibilityLabel(Text("No net change", tableName: "Interface"))
         }
-    }
-
-    private var selectedRow: ScanComparisonRow? {
-        singleRow(in: browserModel.selection)
     }
 
     private var selectedAggregateNode: ScanComparisonChangeTreeNode? {
