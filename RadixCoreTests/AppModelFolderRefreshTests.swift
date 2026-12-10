@@ -622,7 +622,7 @@ private nonisolated final class AppFolderRefreshScanner: ScanEventStreaming, @un
         scan(target: target, options: options)
     }
 
-    func rescan(target: ScanTarget, options: ScanOptions, from baseline: ScanSnapshot)
+    func rescan(target: ScanTarget, options: ScanOptions, from baseline: ScanSnapshot, relistingDirectoryPaths: [String])
         -> AsyncThrowingStream<ScanProgressEvent, Error> {
         scan(target: target, options: options)
     }

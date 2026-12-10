@@ -21,11 +21,6 @@ nonisolated protocol ScanEventStreaming: Sendable {
     nonisolated func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
-    ) -> AsyncThrowingStream<ScanProgressEvent, Error>
-    nonisolated func rescan(
-        target: ScanTarget,
-        options: ScanOptions,
         from baseline: ScanSnapshot,
         relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error>
@@ -39,10 +34,9 @@ extension ScanEventStreaming {
     nonisolated func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot,
-        relistingDirectoryPaths: [String]
+        from baseline: ScanSnapshot
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
-        rescan(target: target, options: options, from: baseline)
+        rescan(target: target, options: options, from: baseline, relistingDirectoryPaths: [])
     }
 }
 
@@ -51,6 +45,12 @@ enum ScanExpansionResult {
     case cancelled
     case expanded(replacementRootID: FileNodeRecord.ID)
     case failed(message: String)
+}
+
+private struct OperationContext: Equatable {
+    let id: UUID
+    let snapshotContextID: UUID
+    let snapshotRevision: UInt64
 }
 
 nonisolated enum ScanCompletionNotice: Equatable, Sendable {
@@ -143,7 +143,7 @@ final class ScanCoordinator: ObservableObject {
             if oldValue != nil, expandingNodeID == nil { notifyWhenIdle() }
         }
     }
-    @Published private(set) var trashSafetyPolicy: TrashSafetyPolicy
+    @Published var trashSafetyPolicy: TrashSafetyPolicy
     @Published private(set) var scanCompletionNotice: ScanCompletionNotice?
     @Published private(set) var folderRescanState: FolderRescanState?
     @Published private(set) var backgroundRefreshManualRescanNodeIDs: Set<FileNodeRecord.ID> = []
@@ -189,6 +189,16 @@ final class ScanCoordinator: ObservableObject {
         backgroundRefreshApplicationWaiter = nil
     }
 
+    @concurrent
+    nonisolated static func liveVolumeCapacity(for url: URL) async -> VolumeCapacityRefresh {
+        let capacity = (try? ScanMetadataLoader().metadata(for: url, includeVolumeDetails: true))?.volumeCapacity
+        let fileSystemType = ScanEngine.defaultVolumeFileSystemType(for: url)
+        return VolumeCapacityRefresh(
+            capacity: capacity,
+            reconcilesTree: fileSystemType.map { ScanEngine.shouldReconcileVolumeCapacity(fileSystemType: $0) } ?? false
+        )
+    }
+
     private func notifyWhenIdle() {
         guard !isScanOperationInProgress, expandingNodeID == nil else { return }
         onBecameIdle?()
@@ -197,21 +207,7 @@ final class ScanCoordinator: ObservableObject {
     init(
         scanService: any ScanEventStreaming = IncrementalScanService(),
         snapshotTransformService: any ScanSnapshotTransforming = ScanSnapshotTransformService(),
-        volumeCapacityProvider: @escaping @Sendable (URL) async -> VolumeCapacityRefresh = { url in
-            await Task.detached(priority: .utility) {
-                let capacity = (try? ScanMetadataLoader().metadata(
-                    for: url,
-                    includeVolumeDetails: true
-                ))?.volumeCapacity
-                let fileSystemType = ScanEngine.defaultVolumeFileSystemType(for: url)
-                return VolumeCapacityRefresh(
-                    capacity: capacity,
-                    reconcilesTree: fileSystemType.map {
-                        ScanEngine.shouldReconcileVolumeCapacity(fileSystemType: $0)
-                    } ?? false
-                )
-            }.value
-        },
+        volumeCapacityProvider: @escaping @Sendable (URL) async -> VolumeCapacityRefresh = liveVolumeCapacity,
         progressThrottleDuration: Duration = .milliseconds(100),
         progressNow: @escaping () -> ContinuousClock.Instant = { .now },
         sleepForProgress: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
@@ -266,10 +262,6 @@ final class ScanCoordinator: ObservableObject {
 
     var fileTreeStore: FileTreeStore? {
         snapshot?.treeStore
-    }
-
-    func replaceTrashSafetyPolicy(_ policy: TrashSafetyPolicy) {
-        trashSafetyPolicy = policy
     }
 
     func canRescanFolder(id nodeID: FileNodeRecord.ID) -> Bool {
@@ -375,10 +367,8 @@ final class ScanCoordinator: ObservableObject {
             scanTarget: baseline.target
         )
 
-        let rescanID = UUID()
-        let baselineContextID = snapshotContextID
-        let baselineRevision = snapshotRevision
-        activeScanID = rescanID
+        let context = OperationContext(id: UUID(), snapshotContextID: snapshotContextID, snapshotRevision: snapshotRevision)
+        activeScanID = context.id
         folderRescanState = FolderRescanState(nodeName: node.name, origin: origin)
         onFolderRescanStarted?(nodeID)
 
@@ -390,14 +380,7 @@ final class ScanCoordinator: ObservableObject {
             preservingExpansionsFrom: baseline
         )
         scanTask = Task { [weak self] in
-            await self?.consumeFolderRescanStream(
-                stream,
-                node: node,
-                baseline: baseline,
-                rescanID: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            )
+            await self?.consumeFolderRescanStream(stream, node: node, baseline: baseline, context: context)
         }
         return true
     }
@@ -426,9 +409,8 @@ final class ScanCoordinator: ObservableObject {
         resetProgressThrottling()
         progress.executionMode = .preparingIncremental
         folderRescanState = FolderRescanState(nodeName: baseline.target.displayName, origin: .fileTransfer)
-        let operationID = UUID()
-        let contextID = snapshotContextID
-        let revision = snapshotRevision
+        let context = OperationContext(id: UUID(), snapshotContextID: snapshotContextID, snapshotRevision: snapshotRevision)
+        let operationID = context.id
         activeScanID = operationID
         let rescan = baseline.target.kind == .volume ? nil : scanService.rescan(
             target: baseline.target, options: options, from: baseline,
@@ -449,17 +431,7 @@ final class ScanCoordinator: ObservableObject {
                     completeFolderRescanWithoutReplacement(id: operationID)
                     return
                 }
-                func preservingID(_ updated: ScanSnapshot, id: UUID) -> ScanSnapshot {
-                    ScanSnapshot(
-                        id: id, target: updated.target, treeStore: updated.treeStore,
-                        startedAt: updated.startedAt, finishedAt: updated.finishedAt,
-                        scanWarnings: updated.scanWarnings, isComplete: updated.isComplete,
-                        scanOptions: updated.scanOptions, volumeCapacity: updated.volumeCapacity,
-                        source: updated.source, incrementalCheckpoint: updated.incrementalCheckpoint,
-                        preservingExpansionsFrom: updated
-                    )
-                }
-                let refreshed = preservingID(replacement, id: baseline.id)
+                let refreshed = replacement.with(id: baseline.id, incrementalCheckpoint: replacement.incrementalCheckpoint)
                 let scoped: ScanSnapshot?
                 if refreshed.target == displayed.target {
                     scoped = refreshed
@@ -471,9 +443,7 @@ final class ScanCoordinator: ObservableObject {
                     completeFolderRescanWithoutReplacement(id: operationID)
                     return
                 }
-                guard folderRescanContextIsCurrent(
-                    id: operationID, snapshotContextID: contextID, snapshotRevision: revision
-                ) else {
+                guard currentOperationContext == context else {
                     completeFolderRescanWithoutReplacement(id: operationID)
                     return
                 }
@@ -483,7 +453,7 @@ final class ScanCoordinator: ObservableObject {
                     return
                 }
                 finishFolderRescan(
-                    with: preservingID(scoped, id: displayed.id),
+                    with: scoped.with(id: displayed.id, incrementalCheckpoint: scoped.incrementalCheckpoint),
                     nodeName: baseline.target.displayName,
                     rescanID: operationID, showsCompletionNotice: false
                 )
@@ -651,7 +621,7 @@ final class ScanCoordinator: ObservableObject {
         scanErrorMessage = nil
         progress.executionMode = nil
         resetProgressThrottling()
-        apply(snapshot: snapshot)
+        publishSnapshot(snapshot, startsNewContext: true)
         completedScanSnapshot = snapshot.source.allowsFileMutation ? snapshot : nil
 
         var metrics = ScanMetrics()
@@ -704,8 +674,6 @@ final class ScanCoordinator: ObservableObject {
                 }
                 return true
             }
-            return false
-        } catch is CancellationError {
             return false
         } catch {
             return false
@@ -762,7 +730,7 @@ final class ScanCoordinator: ObservableObject {
                 }
             }
         } catch is CancellationError {
-            completeCancelledScan(scanID: scanID)
+            completeScanIfActive(scanID: scanID)
             return
         } catch {
             failScan(error, scanID: scanID)
@@ -776,10 +744,9 @@ final class ScanCoordinator: ObservableObject {
         _ stream: AsyncThrowingStream<ScanProgressEvent, Error>,
         node: FileNodeRecord,
         baseline: ScanSnapshot,
-        rescanID: UUID,
-        snapshotContextID baselineContextID: UUID,
-        snapshotRevision baselineRevision: UInt64
+        context: OperationContext
     ) async {
+        let rescanID = context.id
         do {
             var replacement: ScanSnapshot?
             for try await event in stream {
@@ -797,12 +764,7 @@ final class ScanCoordinator: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard folderRescanContextIsCurrent(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ),
-                  let replacement else {
+            guard currentOperationContext == context, let replacement else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -823,20 +785,12 @@ final class ScanCoordinator: ObservableObject {
                     comparison.cancel()
                 }
                 try Task.checkCancellation()
-                guard folderRescanContextIsCurrent(
-                    id: rescanID,
-                    snapshotContextID: baselineContextID,
-                    snapshotRevision: baselineRevision
-                ) else {
+                guard currentOperationContext == context else {
                     completeFolderRescanWithoutReplacement(id: rescanID)
                     return
                 }
                 if isUnchanged {
-                    guard await waitForBackgroundRefreshApplication(
-                        id: rescanID,
-                        snapshotContextID: baselineContextID,
-                        snapshotRevision: baselineRevision
-                    ) else {
+                    guard await waitForBackgroundRefreshApplication(context) else {
                         completeFolderRescanWithoutReplacement(id: rescanID)
                         return
                     }
@@ -856,11 +810,7 @@ final class ScanCoordinator: ObservableObject {
             }
 
             try Task.checkCancellation()
-            guard await waitForBackgroundRefreshApplication(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ) else {
+            guard await waitForBackgroundRefreshApplication(context) else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -875,12 +825,7 @@ final class ScanCoordinator: ObservableObject {
             )
 
             try Task.checkCancellation()
-            guard let updatedSnapshot,
-                  await waitForBackgroundRefreshApplication(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ) else {
+            guard let updatedSnapshot, await waitForBackgroundRefreshApplication(context) else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -893,11 +838,7 @@ final class ScanCoordinator: ObservableObject {
         } catch is CancellationError {
             completeFolderRescanWithoutReplacement(id: rescanID)
         } catch ScanSnapshotTransformError.sharedAllocationRequiresFullScan {
-            guard folderRescanContextIsCurrent(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ) else {
+            guard currentOperationContext == context else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -911,11 +852,7 @@ final class ScanCoordinator: ObservableObject {
                 )
             }
         } catch {
-            guard folderRescanContextIsCurrent(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ) else {
+            guard currentOperationContext == context else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -1004,40 +941,24 @@ final class ScanCoordinator: ObservableObject {
         } catch {
             failFolderRescan(
                 error,
-                nodeName: baseline.root.name,
+                nodeName: baseline.target.displayName,
                 rescanID: rescanID
             )
         }
     }
 
-    private func folderRescanContextIsCurrent(
-        id rescanID: UUID,
-        snapshotContextID baselineContextID: UUID,
-        snapshotRevision baselineRevision: UInt64
-    ) -> Bool {
-        activeScanID == rescanID
-            && snapshotContextID == baselineContextID
-            && snapshotRevision == baselineRevision
+    private var currentOperationContext: OperationContext? {
+        activeScanID.map {
+            OperationContext(id: $0, snapshotContextID: snapshotContextID, snapshotRevision: snapshotRevision)
+        }
     }
 
-    private func waitForBackgroundRefreshApplication(
-        id rescanID: UUID,
-        snapshotContextID baselineContextID: UUID,
-        snapshotRevision baselineRevision: UInt64
-    ) async -> Bool {
+    private func waitForBackgroundRefreshApplication(_ context: OperationContext) async -> Bool {
         while folderRescanState?.isBackground == true, !canApplyBackgroundRefresh() {
             await withCheckedContinuation { backgroundRefreshApplicationWaiter = $0 }
-            guard folderRescanContextIsCurrent(
-                id: rescanID,
-                snapshotContextID: baselineContextID,
-                snapshotRevision: baselineRevision
-            ) else { return false }
+            guard currentOperationContext == context else { return false }
         }
-        return folderRescanContextIsCurrent(
-            id: rescanID,
-            snapshotContextID: baselineContextID,
-            snapshotRevision: baselineRevision
-        )
+        return currentOperationContext == context
     }
 
     private func consumeExpansionStream(
@@ -1160,17 +1081,14 @@ final class ScanCoordinator: ObservableObject {
         let onCompletion = activeScanCompletion
         let folderNodeID = folderRescanState?.origin.nodeID
         flushPendingProgress(operationID: scanID)
-        apply(snapshot: snapshot)
+        publishSnapshot(snapshot, startsNewContext: true)
         completedScanSnapshot = snapshot
 
         var completedMetrics = scanMetrics
         completedMetrics.recalculateProgress(isComplete: true)
         publishProgress(completedMetrics)
 
-        activeScanID = nil
-        scanTask = nil
-        folderRescanState = nil
-        phase = .displaying
+        endOperation(phase: .displaying)
         publishCompletionNotice(for: progress.executionMode)
         onScanFinished?(snapshot)
         if let folderNodeID {
@@ -1218,10 +1136,6 @@ final class ScanCoordinator: ObservableObject {
         }
     }
 
-    private func apply(snapshot: ScanSnapshot) {
-        publishSnapshot(snapshot, startsNewContext: true)
-    }
-
     private func publishSnapshot(
         _ snapshot: ScanSnapshot?,
         startsNewContext: Bool
@@ -1235,34 +1149,26 @@ final class ScanCoordinator: ObservableObject {
         canApplyBackgroundRefreshMayHaveChanged()
     }
 
-    private func completeCancelledScan(scanID: UUID) {
-        guard activeScanID == scanID else { return }
-
-        resetProgressThrottling()
-        if snapshot == nil {
-            phase = .idle
-        }
-        activeScanID = nil
-        scanTask = nil
-    }
-
     private func failScan(_ error: Error, scanID: UUID) {
         guard activeScanID == scanID else { return }
 
         resetProgressThrottling()
-        phase = .failed
         scanErrorMessage = error.localizedDescription
-        activeScanID = nil
-        scanTask = nil
+        endOperation(phase: .failed)
     }
 
     private func completeScanIfActive(scanID: UUID) {
         guard activeScanID == scanID else { return }
 
         resetProgressThrottling()
-        phase = snapshot == nil ? .idle : .displaying
+        endOperation(phase: snapshot == nil ? .idle : .displaying)
+    }
+
+    private func endOperation(phase newPhase: AppModelPhase) {
         activeScanID = nil
         scanTask = nil
+        folderRescanState = nil
+        phase = newPhase
     }
 
     private func finishFolderRescan(
@@ -1296,10 +1202,7 @@ final class ScanCoordinator: ObservableObject {
             }
         }
 
-        activeScanID = nil
-        scanTask = nil
-        folderRescanState = nil
-        phase = .displaying
+        endOperation(phase: .displaying)
         if !isBackground, showsCompletionNotice {
             publishCompletionNotice(.folderUpdated(name: nodeName))
         }
@@ -1316,10 +1219,7 @@ final class ScanCoordinator: ObservableObject {
         let folderNodeID = folderRescanState?.origin.nodeID
 
         resetProgressThrottling()
-        activeScanID = nil
-        scanTask = nil
-        folderRescanState = nil
-        phase = snapshot == nil ? .idle : .displaying
+        endOperation(phase: snapshot == nil ? .idle : .displaying)
         if let folderNodeID {
             onFolderRescanFinished?(folderNodeID, result)
         }
