@@ -3150,7 +3150,7 @@ struct ScanEngineTests {
 
         let scope = try #require(try combined.logicalScope(rootedAt: package.path, cancellationCheck: {}))
         #expect(scope.root.allocatedSize == packageBytes)
-        let remaining = try #require(try combined.removingSubtree(id: owner.path, cancellationCheck: {}))
+        let remaining = try combined.removingSubtrees(rootedAt: [owner.path], cancellationCheck: {})
         #expect(remaining.root.allocatedSize == packageBytes)
         #expect(remaining.node(id: package.path)?.allocatedSize == packageBytes)
     }
