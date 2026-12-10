@@ -35,6 +35,24 @@ struct ChartLayoutReadiness: Equatable, Sendable {
     mutating func cancel() {
         isPending = false
     }
+
+    /// Records how the current request ended and returns its output on success.
+    mutating func finish<Output>(
+        _ outcome: ChartLayoutRequestOutcome<Output>,
+        layoutID: String
+    ) -> Output? {
+        switch outcome {
+        case let .success(output):
+            succeed(layoutID: layoutID)
+            return output
+        case let .failure(failure):
+            fail(failure, layoutID: layoutID)
+            return nil
+        case .cancelled:
+            cancel()
+            return nil
+        }
+    }
 }
 
 struct ChartLayoutPresentationState: Equatable, Sendable {
@@ -61,7 +79,6 @@ struct ChartLayoutPresentationState: Equatable, Sendable {
 
 struct ChartLayoutRequest<Output: Sendable> {
     fileprivate let generation: Int
-    fileprivate let layoutID: String
     fileprivate let task: Task<Output, any Error>
 }
 
@@ -69,14 +86,12 @@ enum ChartLayoutRequestOutcome<Output: Sendable> {
     case success(Output)
     case failure(ChartLayoutFailure)
     case cancelled
-    case superseded
 }
 
 /// Owns the cancellation and stale-result rules shared by asynchronous chart layouts.
 @MainActor
 final class ChartLayoutRequestCoordinator<Output: Sendable> {
     private var generation = 0
-    private var activeLayoutID: String?
     private var activeTask: Task<Output, any Error>?
 
     deinit {
@@ -84,27 +99,22 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
     }
 
     func start(
-        layoutID: String,
         operation: @escaping @Sendable () async throws -> Output
     ) -> ChartLayoutRequest<Output> {
         generation += 1
-        activeLayoutID = layoutID
         activeTask?.cancel()
 
         let task = Task(priority: .userInitiated) {
             try await operation()
         }
         activeTask = task
-        return ChartLayoutRequest(
-            generation: generation,
-            layoutID: layoutID,
-            task: task
-        )
+        return ChartLayoutRequest(generation: generation, task: task)
     }
 
+    /// Returns nil when a newer request started after this one.
     func outcome(
         for request: ChartLayoutRequest<Output>
-    ) async -> ChartLayoutRequestOutcome<Output> {
+    ) async -> ChartLayoutRequestOutcome<Output>? {
         do {
             let output = try await withTaskCancellationHandler {
                 try await request.task.value
@@ -112,17 +122,17 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
                 request.task.cancel()
             }
             try Task.checkCancellation()
-            guard isCurrent(request) else { return .superseded }
+            guard isCurrent(request) else { return nil }
 
             activeTask = nil
             return .success(output)
         } catch is CancellationError {
-            guard isCurrent(request) else { return .superseded }
+            guard isCurrent(request) else { return nil }
 
             activeTask = nil
             return .cancelled
         } catch {
-            guard isCurrent(request) else { return .superseded }
+            guard isCurrent(request) else { return nil }
 
             activeTask = nil
             return .failure(ChartLayoutFailure(error: error))
@@ -130,6 +140,6 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
     }
 
     private func isCurrent(_ request: ChartLayoutRequest<Output>) -> Bool {
-        generation == request.generation && activeLayoutID == request.layoutID
+        generation == request.generation
     }
 }

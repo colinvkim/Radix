@@ -11,7 +11,7 @@ nonisolated struct ChartViewportTransform: Equatable {
     var offset: CGSize
 
     init(scale: CGFloat = Self.minimumScale, offset: CGSize = .zero) {
-        let clampedScale = Self.clampedScale(scale, maximumScale: Self.maximumScale)
+        let clampedScale = Self.clampedScale(scale)
         self.scale = clampedScale
         self.offset = clampedScale <= Self.minimumScale ? .zero : offset
     }
@@ -53,10 +53,9 @@ nonisolated struct ChartViewportTransform: Equatable {
     func zoomed(
         by factor: CGFloat,
         anchor: CGPoint?,
-        in baseFrame: CGRect,
-        maximumScale: CGFloat = Self.maximumScale
+        in baseFrame: CGRect
     ) -> ChartViewportTransform {
-        let nextScale = Self.clampedScale(scale * factor, maximumScale: maximumScale)
+        let nextScale = Self.clampedScale(scale * factor)
         guard nextScale > Self.minimumScale else {
             return .identity
         }
@@ -77,7 +76,7 @@ nonisolated struct ChartViewportTransform: Equatable {
         )
 
         return ChartViewportTransform(scale: nextScale, offset: nextOffset)
-            .constrained(to: baseFrame, maximumScale: maximumScale)
+            .constrained(to: baseFrame)
     }
 
     func panned(by delta: CGSize, in baseFrame: CGRect) -> ChartViewportTransform {
@@ -128,11 +127,8 @@ nonisolated struct ChartViewportTransform: Equatable {
         )
     }
 
-    func constrained(
-        to baseFrame: CGRect,
-        maximumScale: CGFloat = Self.maximumScale
-    ) -> ChartViewportTransform {
-        let nextScale = Self.clampedScale(scale, maximumScale: maximumScale)
+    func constrained(to baseFrame: CGRect) -> ChartViewportTransform {
+        let nextScale = Self.clampedScale(scale)
         guard nextScale > Self.minimumScale else {
             return .identity
         }
@@ -147,8 +143,8 @@ nonisolated struct ChartViewportTransform: Equatable {
         return ChartViewportTransform(scale: nextScale, offset: nextOffset)
     }
 
-    private static func clampedScale(_ scale: CGFloat, maximumScale: CGFloat) -> CGFloat {
-        scale.clamped(to: minimumScale...max(minimumScale, maximumScale))
+    private static func clampedScale(_ scale: CGFloat) -> CGFloat {
+        scale.clamped(to: minimumScale...maximumScale)
     }
 }
 

@@ -558,7 +558,8 @@ private nonisolated final class ProgressProbeScanService: ScanEventStreaming, @u
     func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
+        from baseline: ScanSnapshot,
+        relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
         _ = baseline
         return scan(target: target, options: options)

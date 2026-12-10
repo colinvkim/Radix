@@ -6,14 +6,14 @@ import Testing
 @MainActor
 struct ChartLayoutRequestCoordinatorTests {
     @Test(arguments: SupersededCompletion.allCases)
-    private func testSupersededRequestCannotWinWhenLayoutIDIsReused(completion: SupersededCompletion) async throws {
+    private func testSupersededRequestCannotWin(completion: SupersededCompletion) async throws {
         let coordinator = ChartLayoutRequestCoordinator<Int>()
         let operation = LayoutOperation()
-        let old = coordinator.start(layoutID: "same-layout") { try await operation.run() }
+        let old = coordinator.start { try await operation.run() }
         defer { Task { await operation.finish(.success(-1)) } }
         try await waitUntil("old layout operation started") { await operation.isWaiting }
 
-        let latest = coordinator.start(layoutID: "same-layout") { 29 }
+        let latest = coordinator.start { 29 }
         guard case .success(let value) = await coordinator.outcome(for: latest) else {
             Issue.record("The latest generation should return its output.")
             return
@@ -21,16 +21,14 @@ struct ChartLayoutRequestCoordinatorTests {
         #expect(value == 29)
 
         await operation.finish(completion.result)
-        guard case .superseded = await coordinator.outcome(for: old) else {
-            Issue.record("An older generation must remain superseded after its operation finishes.")
-            return
-        }
+        let oldOutcome = await coordinator.outcome(for: old)
+        #expect(oldOutcome == nil, "An older generation must remain superseded after its operation finishes.")
     }
 
     @Test(arguments: [false, true])
     func testFailureAndCancellationLeaveCoordinatorReusable(isCancellation: Bool) async {
         let coordinator = ChartLayoutRequestCoordinator<Int>()
-        let failed = coordinator.start(layoutID: "failed") {
+        let failed = coordinator.start {
             if isCancellation { throw CancellationError() }
             throw LayoutTestError.rejected
         }
@@ -45,7 +43,7 @@ struct ChartLayoutRequestCoordinatorTests {
             Issue.record("A current request must report its failure or cancellation.")
         }
 
-        let retry = coordinator.start(layoutID: "retry") { 41 }
+        let retry = coordinator.start { 41 }
         guard case .success(let value) = await coordinator.outcome(for: retry) else {
             Issue.record("A failed request must not prevent a retry.")
             return
@@ -57,7 +55,7 @@ struct ChartLayoutRequestCoordinatorTests {
     func testCancellingOutcomeWaiterCancelsUnderlyingRequest() async throws {
         let coordinator = ChartLayoutRequestCoordinator<Int>()
         let operation = LayoutOperation()
-        let request = coordinator.start(layoutID: "cancelled") { try await operation.run() }
+        let request = coordinator.start { try await operation.run() }
         defer { Task { await operation.finish(.success(-1)) } }
         try await waitUntil("layout operation started") { await operation.isWaiting }
         let waiter = Task { await coordinator.outcome(for: request) }
@@ -76,7 +74,7 @@ struct ChartLayoutRequestCoordinatorTests {
     func testDeinitializationCancelsRunningRequest() async throws {
         var coordinator: ChartLayoutRequestCoordinator<Int>? = ChartLayoutRequestCoordinator()
         let operation = LayoutOperation()
-        _ = try #require(coordinator).start(layoutID: "pending") { try await operation.run() }
+        _ = try #require(coordinator).start { try await operation.run() }
         defer { Task { await operation.finish(.success(-1)) } }
         try await waitUntil("layout operation started before release") { await operation.isWaiting }
 

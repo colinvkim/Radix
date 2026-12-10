@@ -160,15 +160,14 @@ struct ChartViewportTransformTests {
     }
 
     @Test
-    func testZoomRespectsCustomMaximumScale() {
+    func testZoomStopsAtMaximumScale() {
         let baseFrame = CGRect(x: 0, y: 0, width: 200, height: 100)
         let transform = ChartViewportTransform().zoomed(
-            by: 4,
+            by: 10,
             anchor: nil,
-            in: baseFrame,
-            maximumScale: 2
+            in: baseFrame
         )
 
-        #expect(transform.scale == 2)
+        #expect(transform.scale == ChartViewportTransform.maximumScale)
     }
 }

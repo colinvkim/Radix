@@ -4,6 +4,16 @@ nonisolated enum SunburstColorRole: Hashable, Sendable {
     case normal
     case aggregate
     case freeSpace
+
+    init(nodeID: String?, isAggregate: Bool) {
+        if isAggregate {
+            self = .aggregate
+        } else if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
+            self = .freeSpace
+        } else {
+            self = .normal
+        }
+    }
 }
 
 nonisolated struct SunburstColorToken: Hashable, Sendable {
@@ -50,7 +60,7 @@ nonisolated struct SunburstColorToken: Hashable, Sendable {
     }
 }
 
-nonisolated struct SunburstColorComponents: Equatable, Hashable, Sendable {
+nonisolated struct DiskMapColorComponents: Equatable, Hashable, Sendable {
     let hue: Double
     let saturation: Double
     let brightness: Double
@@ -96,12 +106,12 @@ nonisolated enum SunburstColorResolver {
         components(for: token).color
     }
 
-    nonisolated static func components(for token: SunburstColorToken) -> SunburstColorComponents {
+    nonisolated static func components(for token: SunburstColorToken) -> DiskMapColorComponents {
         switch token.role {
         case .aggregate:
-            return SunburstColorComponents(hue: 0, saturation: 0, brightness: 0.55)
+            return DiskMapColorComponents(hue: 0, saturation: 0, brightness: 0.55)
         case .freeSpace:
-            return SunburstColorComponents(hue: 0, saturation: 0, brightness: 0.62)
+            return DiskMapColorComponents(hue: 0, saturation: 0, brightness: 0.62)
         case .normal:
             break
         }
@@ -130,7 +140,7 @@ nonisolated enum SunburstColorResolver {
             upper: 0.9
         )
 
-        return SunburstColorComponents(
+        return DiskMapColorComponents(
             hue: hue,
             saturation: saturation,
             brightness: brightness

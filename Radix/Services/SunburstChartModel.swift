@@ -89,16 +89,12 @@ final class SunburstChartModel: ObservableObject {
         movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>,
         treeStore: DiskMapTreeStore
     ) -> DiscardPileVisualizationOverlay {
-        let renderedSegments = renderState.segments
-        return discardPileOverlayCache.overlay(
+        discardPileOverlayCache.overlay(
+            for: renderState.segments,
             renderedLayoutVersion: renderState.version,
             queuedRootNodeIDs: queuedRootNodeIDs,
             movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
-            treeStore: treeStore,
-            renderedNodeIDs: { Set(renderedSegments.compactMap(\.nodeID)) },
-            renderedAggregateContainerNodeIDs: {
-                Set(renderedSegments.lazy.filter(\.isAggregate).map(\.containerNodeID))
-            }
+            treeStore: treeStore
         )
     }
 
@@ -147,30 +143,22 @@ final class SunburstChartModel: ObservableObject {
         depthLimit: Int,
         layoutID: String
     ) async -> Bool {
-        let request = layoutRequests.start(layoutID: layoutID) { [layoutService] in
+        let request = layoutRequests.start { [layoutService] in
             try await layoutService.segments(
                 in: treeStore,
                 rootID: rootID,
                 depthLimit: depthLimit
             )
         }
-        clearHover()
+        setHoveredSegmentID(nil)
         layoutReadiness.start()
 
-        switch await layoutRequests.outcome(for: request) {
-        case let .success(segments):
-            apply(segments)
-            layoutReadiness.succeed(layoutID: layoutID)
-            return true
-        case let .failure(error):
-            layoutReadiness.fail(error, layoutID: layoutID)
-            return false
-        case .cancelled:
-            layoutReadiness.cancel()
-            return false
-        case .superseded:
+        guard let outcome = await layoutRequests.outcome(for: request),
+              let segments = layoutReadiness.finish(outcome, layoutID: layoutID) else {
             return false
         }
+        apply(segments)
+        return true
     }
 
     private func apply(_ segments: [SunburstSegment]) {
@@ -186,13 +174,6 @@ final class SunburstChartModel: ObservableObject {
         renderState = nextRenderState
         selectionIndex = nextSelectionIndex
         selectionOverlayCache = nil
-    }
-
-    private func clearHover() {
-        guard hoveredSegmentID != nil else { return }
-        var nextState = renderState
-        nextState.hoveredSegmentID = nil
-        renderState = nextState
     }
 }
 
@@ -316,23 +297,13 @@ private struct SunburstSelectionIndex {
         let current = ring[location.index]
 
         switch direction {
-        case .left:
+        case .left, .right:
             guard ring.count > 1 else { return nil }
+            let step = direction == .left ? -1 : 1
             for offset in 1..<ring.count {
-                let index = (location.index - offset + ring.count) % ring.count
-                guard let nodeID = ring[index].nodeID else { continue }
-                if !excludedNodeIDs.contains(nodeID) {
-                    return ring[index]
-                }
-            }
-            return nil
-        case .right:
-            guard ring.count > 1 else { return nil }
-            for offset in 1..<ring.count {
-                let index = (location.index + offset) % ring.count
-                guard let nodeID = ring[index].nodeID else { continue }
-                if !excludedNodeIDs.contains(nodeID) {
-                    return ring[index]
+                let candidate = ring[(location.index + (step * offset) + ring.count) % ring.count]
+                if Self.isAvailable(candidate, excluding: excludedNodeIDs) {
+                    return candidate
                 }
             }
             return nil
@@ -398,10 +369,7 @@ private struct SunburstSelectionIndex {
         }
         let midpoint = (current.startAngle.radians + current.endAngle.radians) / 2
         return targetRing.first { segment in
-            guard let nodeID = segment.nodeID,
-                  !excludedNodeIDs.contains(nodeID) else {
-                return false
-            }
+            guard Self.isAvailable(segment, excluding: excludedNodeIDs) else { return false }
             let tolerance = 0.000_000_001
             return midpoint >= segment.startAngle.radians - tolerance
                 && midpoint <= segment.endAngle.radians + tolerance
@@ -415,14 +383,18 @@ private struct SunburstSelectionIndex {
             return entrySegment
         }
         for depth in ringsByDepth.keys.sorted() {
-            if let segment = ringsByDepth[depth]?.first(where: { segment in
-                guard let nodeID = segment.nodeID else { return false }
-                return !excludedNodeIDs.contains(nodeID)
-            }) {
+            if let segment = ringsByDepth[depth]?.first(where: { Self.isAvailable($0, excluding: excludedNodeIDs) }) {
                 return segment
             }
         }
         return nil
+    }
+
+    private static func isAvailable(
+        _ segment: SunburstSegment,
+        excluding excludedNodeIDs: Set<FileNodeRecord.ID>
+    ) -> Bool {
+        segment.nodeID.map { !excludedNodeIDs.contains($0) } ?? false
     }
 
     private static func precedes(
