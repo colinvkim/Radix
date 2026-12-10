@@ -619,7 +619,6 @@ struct TreemapResponsivenessBenchmark {
                 UInt64(bitPattern: Int64(segment.groupedItemCount ?? -1)),
                 into: &hash
             )
-            ChartBenchmarkSupport.hash(UInt64(segment.isDirectory ? 1 : 0), into: &hash)
             ChartBenchmarkSupport.hash(UInt64(segment.showsContainerHeader ? 1 : 0), into: &hash)
             ChartBenchmarkSupport.hash(Double(segment.rect.minX).bitPattern, into: &hash)
             ChartBenchmarkSupport.hash(Double(segment.rect.minY).bitPattern, into: &hash)

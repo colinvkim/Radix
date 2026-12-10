@@ -13,7 +13,6 @@ nonisolated struct TreemapSegment: Identifiable, Hashable, Sendable {
     let totalSize: Int64
     let isAggregate: Bool
     let groupedItemCount: Int?
-    let isDirectory: Bool
     let showsContainerHeader: Bool
 }
 
@@ -140,7 +139,7 @@ nonisolated enum TreemapLayout {
                 siblingIndex: siblingIndex,
                 siblingCount: siblingCount,
                 depth: depth,
-                role: colorRole(for: entry)
+                role: SunburstColorRole(nodeID: entry.nodeID, isAggregate: entry.isAggregate)
             )
             segments.append(TreemapSegment(
                 id: entry.id,
@@ -153,7 +152,6 @@ nonisolated enum TreemapLayout {
                 totalSize: entry.totalSize,
                 isAggregate: entry.isAggregate,
                 groupedItemCount: entry.groupedItemCount,
-                isDirectory: entry.node?.isDirectory == true,
                 showsContainerHeader: showsContainerHeader
             ))
 
@@ -202,47 +200,27 @@ nonisolated enum TreemapLayout {
             totalWeight += Double(max(child.allocatedSize, 1))
         }
         let availableArea = max(bounds.width * bounds.height, 1)
-        var visible: [Entry] = []
-        var groupedCount = 0
-        var onlyGroupedChild: FileNodeRecord?
-        var groupedSize: Int64 = 0
-
-        for child in children {
-            try cancellationCheck()
-            let layoutSize = max(child.allocatedSize, 1)
-            let projectedArea = availableArea * CGFloat(Double(layoutSize) / max(totalWeight, 1))
-            if projectedArea < minimumTileArea {
-                groupedCount += 1
-                if groupedCount == 1 {
-                    onlyGroupedChild = child
-                } else {
-                    onlyGroupedChild = nil
-                }
-                groupedSize = ScanIntegerMath.addingClamped(
-                    groupedSize,
-                    max(child.allocatedSize, 0)
-                )
-            } else {
-                visible.append(Entry(node: child))
-            }
+        let (visible, grouped) = try DiskMapChildGrouping.group(
+            children,
+            cancellationCheck: cancellationCheck
+        ) { child in
+            availableArea * CGFloat(Double(max(child.allocatedSize, 1)) / max(totalWeight, 1)) < minimumTileArea
         }
-
-        if groupedCount > 1 {
-            visible.append(Entry(
+        var entries = visible.map(Entry.init(node:))
+        if let grouped {
+            entries.append(Entry(
                 id: "treemap-aggregate-\(parentID)",
                 nodeID: nil,
                 label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
-                totalSize: groupedSize,
+                totalSize: grouped.size,
                 isAggregate: true,
-                groupedItemCount: groupedCount,
+                groupedItemCount: grouped.count,
                 colorID: "treemap-aggregate-\(parentID)",
                 node: nil
             ))
-        } else if let onlyGroupedChild {
-            visible.append(Entry(node: onlyGroupedChild))
         }
 
-        return try CancellableSort.sorted(&visible, cancellationCheck: cancellationCheck) {
+        return try CancellableSort.sorted(&entries, cancellationCheck: cancellationCheck) {
             if $0.totalSize == $1.totalSize {
                 return $0.id.localizedStandardCompare($1.id) == .orderedAscending
             }
@@ -408,12 +386,6 @@ nonisolated enum TreemapLayout {
         )
     }
 
-    private nonisolated static func colorRole(for entry: Entry) -> SunburstColorRole {
-        if entry.isAggregate { return .aggregate }
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(entry.nodeID) { return .freeSpace }
-        return .normal
-    }
-
     private nonisolated static func colorableIndexes(
         for entries: [Entry],
         cancellationCheck: CancellationCheck
@@ -482,13 +454,6 @@ nonisolated enum TreemapLayout {
 nonisolated enum TreemapRenderer {
     private nonisolated static let displayInset: CGFloat = 0.75
 
-    nonisolated static func rect(for segment: TreemapSegment, in size: CGSize) -> CGRect {
-        rect(
-            for: segment,
-            in: CGRect(origin: .zero, size: size)
-        )
-    }
-
     nonisolated static func rect(
         for segment: TreemapSegment,
         in contentFrame: CGRect
@@ -552,18 +517,6 @@ nonisolated enum TreemapRenderer {
             min(rect.width, rect.height) * 0.12
         )
         return rect.insetBy(dx: inset, dy: inset)
-    }
-
-    nonisolated static func strokeRect(
-        for segment: TreemapSegment,
-        in size: CGSize,
-        lineWidth: CGFloat
-    ) -> CGRect? {
-        strokeRect(
-            for: segment,
-            in: CGRect(origin: .zero, size: size),
-            lineWidth: lineWidth
-        )
     }
 
     nonisolated static func strokeRect(

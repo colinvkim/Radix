@@ -578,6 +578,7 @@ final class AppModel: ObservableObject {
             focusedNodeID: nodeID,
             canRefresh: canRefresh
         )
+        scanCoordinator.canApplyBackgroundRefreshMayHaveChanged()
     }
 
     private func observeAutomaticFolderRefresh() {
@@ -3178,7 +3179,7 @@ final class AppModel: ObservableObject {
 
     private func refreshAvailableTargets() {
         targetCapacityDescriptionsRefreshTask?.cancel()
-        scanCoordinator.replaceTrashSafetyPolicy(dependencies.systemActions.trashSafetyPolicy())
+        scanCoordinator.trashSafetyPolicy = dependencies.systemActions.trashSafetyPolicy()
         availableTargets = dependencies.systemActions.defaultTargets()
 
         let loadDescriptions = dependencies.systemActions.targetCapacityDescriptions

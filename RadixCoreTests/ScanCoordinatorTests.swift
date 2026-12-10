@@ -1067,6 +1067,7 @@ struct ScanCoordinatorTests {
             try #require(didRemove)
         }
         canApply = true
+        coordinator.canApplyBackgroundRefreshMayHaveChanged()
         try await waitUntil("deferred refresh completed") { completion != nil }
         #expect(completion == (removeFile ? .cancelled : .updated))
         #expect(await transform.recordedReplacementIDs() == (removeFile ? [] : [target.id]))
@@ -3396,7 +3397,8 @@ private final class RescanRecordingService: ScanEventStreaming, @unchecked Senda
     func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
+        from baseline: ScanSnapshot,
+        relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
         lock.lock()
         storedRescanRequests.append(
@@ -3669,7 +3671,8 @@ private final class ControlledScanService: ScanEventStreaming, @unchecked Sendab
     func rescan(
         target: ScanTarget,
         options: ScanOptions,
-        from baseline: ScanSnapshot
+        from baseline: ScanSnapshot,
+        relistingDirectoryPaths: [String]
     ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
         lock.lock()
         storedRescanRequests.append(

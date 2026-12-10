@@ -17,6 +17,26 @@ nonisolated struct ScanIncrementalCheckpoint: Codable, Hashable, Sendable {
     }
 }
 
+extension ScanSnapshot {
+    nonisolated func with(id: UUID, incrementalCheckpoint: ScanIncrementalCheckpoint?) -> ScanSnapshot {
+        ScanSnapshot(
+            id: id,
+            target: target,
+            treeStore: treeStore,
+            startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
+            finishedAt: finishedAt,
+            scanWarnings: scanWarnings,
+            isComplete: isComplete,
+            scanOptions: scanOptions,
+            volumeCapacity: volumeCapacity,
+            source: source,
+            incrementalCheckpoint: incrementalCheckpoint,
+            preservingExpansionsFrom: self
+        )
+    }
+}
+
 /// Filesystem-independent flags consumed by the incremental rescan planner.
 /// The Darwin provider translates FSEvents constants into these values so the
 /// planner and its tests do not depend on CoreServices numeric constants.

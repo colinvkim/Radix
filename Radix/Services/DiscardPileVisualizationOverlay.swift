@@ -323,6 +323,16 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
     }
 }
 
+/// The parts of a rendered chart segment that Discard Pile marks depend on.
+nonisolated protocol DiskMapChartSegment {
+    var nodeID: String? { get }
+    var containerNodeID: String { get }
+    var isAggregate: Bool { get }
+}
+
+extension SunburstSegment: nonisolated DiskMapChartSegment {}
+extension TreemapSegment: nonisolated DiskMapChartSegment {}
+
 nonisolated struct DiscardPileVisualizationOverlayCache {
     private struct Key: Equatable {
         let treeContentID: UUID
@@ -334,12 +344,11 @@ nonisolated struct DiscardPileVisualizationOverlayCache {
     private var cached: (key: Key, overlay: DiscardPileVisualizationOverlay)?
 
     mutating func overlay(
+        for renderedSegments: [some DiskMapChartSegment],
         renderedLayoutVersion: Int,
         queuedRootNodeIDs: Set<FileNodeRecord.ID>,
         movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>,
-        treeStore: DiskMapTreeStore,
-        renderedNodeIDs: () -> Set<FileNodeRecord.ID>,
-        renderedAggregateContainerNodeIDs: () -> Set<FileNodeRecord.ID>
+        treeStore: DiskMapTreeStore
     ) -> DiscardPileVisualizationOverlay {
         let key = Key(
             treeContentID: treeStore.contentID,
@@ -352,8 +361,10 @@ nonisolated struct DiscardPileVisualizationOverlayCache {
         }
 
         let overlay = DiscardPileVisualizationOverlay(
-            renderedNodeIDs: renderedNodeIDs(),
-            renderedAggregateContainerNodeIDs: renderedAggregateContainerNodeIDs(),
+            renderedNodeIDs: Set(renderedSegments.lazy.compactMap(\.nodeID)),
+            renderedAggregateContainerNodeIDs: Set(
+                renderedSegments.lazy.filter(\.isAggregate).map(\.containerNodeID)
+            ),
             queuedRootNodeIDs: queuedRootNodeIDs,
             movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
             treeStore: treeStore

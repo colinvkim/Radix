@@ -17,8 +17,8 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
     private let top: Top
     private let bottom: Bottom
 
-    @State private var topFraction: CGFloat = 0.56
-    @State private var dragStartFraction: CGFloat?
+    @SceneStorage("workspaceSplitTopFraction") private var topFraction = 0.56
+    @State private var dragStartFraction: Double?
     @FocusState private var isResizeHandleFocused: Bool
 
     init(
@@ -251,10 +251,6 @@ private struct PaneResizeHandle: NSViewRepresentable {
             dragStartY = nil
             onDragEnded()
             showResizeCursor()
-        }
-
-        override func hitTest(_ point: NSPoint) -> NSView? {
-            bounds.contains(point) ? self : nil
         }
 
         func refreshTracking() {
