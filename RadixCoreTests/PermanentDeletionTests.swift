@@ -467,6 +467,51 @@ struct PermanentDeletionTests {
         #expect(try Data(contentsOf: second) == written)
     }
 
+    @Test
+    func stopsAtHardLinkItCannotLookUpUntilConfirmedAgain() async throws {
+        let root = try makeCanonicalTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: root) }
+        let first = root.appending(path: "first")
+        let outer = root.appending(path: "outer", directoryHint: .isDirectory)
+        let folder = outer.appending(path: "selected", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data([1]).write(to: first)
+        try manager.linkItem(at: first, to: folder.appending(path: "second"))
+        let firstNode = try scannedNode(at: first)
+        let folderNode = try scannedNode(at: folder)
+        let firstConfirmed = try PermanentDeletion.inspect(at: first)
+        let folderConfirmed = try PermanentDeletion.inspect(at: folder)
+        var changeCheck = PermanentDeletion.ChangeCheck()
+
+        // Without search permission on every folder above the other link, the volume can't look the file up.
+        try #require(chmod(outer.path, 0) == 0)
+        defer { chmod(outer.path, 0o700) }
+        let firstOutcome = try await PermanentDeletion.remove(
+            firstNode, at: first, unchangedAfter: firstConfirmed.newestChange, changeCheck: &changeCheck
+        ) { _ in [] }
+        try #require(chmod(outer.path, 0o700) == 0)
+        guard case .removed = firstOutcome else {
+            Issue.record("The first link was not removed.")
+            return
+        }
+        let stopped = try await PermanentDeletion.remove(
+            folderNode, at: folder, unchangedAfter: folderConfirmed.newestChange, changeCheck: &changeCheck
+        ) { _ in [] }
+        guard case .changedAfterConfirmation = stopped else {
+            Issue.record("Without reading the file after the removal, Radix can't tell it from a write.")
+            return
+        }
+
+        let retried = try await remove(folderNode, at: folder) { _ in [] }
+
+        guard case .removed = retried else {
+            Issue.record("A new confirmation covers the earlier removal.")
+            return
+        }
+        #expect(try manager.contentsOfDirectory(atPath: outer.path).isEmpty)
+    }
+
     private func remove(
         _ node: FileNodeRecord,
         at url: URL,

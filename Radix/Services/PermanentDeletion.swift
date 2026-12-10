@@ -78,25 +78,38 @@ nonisolated enum PermanentDeletion {
     }
 
     /// Recognizes the changes a batch makes itself. Removing a link changes the
-    /// status time and link count of the file's other links, but not their
-    /// modification time.
+    /// status time of the file's other links, but not their modification time.
+    /// Right after each removal the check reads that status time through the
+    /// file's identity, so a later visit can tell the removal from a write
+    /// after it, even one that restored the modification time.
     nonisolated struct ChangeCheck: Sendable {
         private struct File: Hashable {
             let device: dev_t
             let inode: ino_t
+
+            init(_ status: stat) {
+                device = status.st_dev
+                inode = status.st_ino
+            }
         }
 
-        private var remainingLinks: [File: nlink_t] = [:]
+        private var removalTimes: [File: StatusTime] = [:]
 
         fileprivate func changed(_ status: stat, after limit: StatusTime) -> Bool {
-            guard StatusTime(status.st_ctimespec) > limit else { return false }
-            guard let links = remainingLinks[File(device: status.st_dev, inode: status.st_ino)] else { return true }
-            return status.st_nlink != links || StatusTime(status.st_mtimespec) > limit
+            let time = StatusTime(status.st_ctimespec)
+            guard time > limit else { return false }
+            guard let removalTime = removalTimes[File(status)] else { return true }
+            return time > removalTime || StatusTime(status.st_mtimespec) > limit
         }
 
+        /// `/.vol/<device>/<inode>` finds the file without a name or read
+        /// permission. A file the volume cannot find that way keeps no time,
+        /// so the batch stops at its next link.
         fileprivate mutating func recordRemoval(of status: stat) {
             guard status.st_mode & S_IFMT != S_IFDIR, status.st_nlink > 1 else { return }
-            remainingLinks[File(device: status.st_dev, inode: status.st_ino)] = status.st_nlink - 1
+            var current = stat()
+            guard lstat("/.vol/\(status.st_dev)/\(status.st_ino)", &current) == 0, sameEntry(current, status) else { return }
+            removalTimes[File(current)] = StatusTime(current.st_ctimespec)
         }
     }
 
