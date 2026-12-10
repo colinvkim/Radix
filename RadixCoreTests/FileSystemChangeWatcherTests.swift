@@ -133,7 +133,7 @@ struct FileSystemChangeWatcherTests {
         }
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func watcherReplaysCheckpointAndKeepsDeliveringLiveEvents() async throws {
         let root = try makeWatcherTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -143,30 +143,20 @@ struct FileSystemChangeWatcherTests {
         try Data([1]).write(to: historicalFile)
         let stream = DarwinFileSystemChangeWatcher(latency: 0.01).changes(for: root, since: checkpoint)
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask {
-                var foundHistoricalFile = false
-                for try await batch in stream {
-                    if batch.contains(where: { $0.path == historicalFile.path && $0.flags.contains(.itemCreated) }) {
-                        if !foundHistoricalFile {
-                            foundHistoricalFile = true
-                            try Data([2]).write(to: liveFile)
-                        }
-                    }
-                    if foundHistoricalFile,
-                       batch.contains(where: { $0.path == liveFile.path && $0.flags.contains(.itemCreated) }) {
-                        return
-                    }
+        var foundHistoricalFile = false
+        for try await batch in stream {
+            if batch.contains(where: { $0.path == historicalFile.path && $0.flags.contains(.itemCreated) }) {
+                if !foundHistoricalFile {
+                    foundHistoricalFile = true
+                    try Data([2]).write(to: liveFile)
                 }
-                throw WatcherTestError.streamEnded
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(15))
-                throw WatcherTestError.timedOut
+            if foundHistoricalFile,
+               batch.contains(where: { $0.path == liveFile.path && $0.flags.contains(.itemCreated) }) {
+                return
             }
-            try await group.next()
-            group.cancelAll()
         }
+        throw WatcherTestError.streamEnded
     }
 
     @Test
@@ -204,7 +194,6 @@ struct FileSystemChangeWatcherTests {
 }
 
 private enum WatcherTestError: Error {
-    case timedOut
     case streamEnded
 }
 
