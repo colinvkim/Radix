@@ -165,7 +165,7 @@ enum FileBrowserResults {
         let preparesDescendantFileCount = sortOrder.contains { $0.field == .descendantFileCount }
         var indices: [Int] = []
         indices.reserveCapacity(nodes.count)
-        var keys = PreparedSortKeys()
+        var keys = PreparedSortKeys(displayNames: Array(repeating: nil, count: nodes.count))
         if preparesItemKind {
             keys.itemKinds.reserveCapacity(nodes.count)
         }
@@ -199,11 +199,33 @@ enum FileBrowserResults {
         }
     }
 
-    private struct PreparedSortKeys {
+    private nonisolated struct PreparedSortKeys {
+        /// Each display name bridged on its first comparison, because
+        /// `String.localizedStandardCompare` bridges both strings on every call.
+        var displayNames: [NSString?]
         var itemKinds: [String] = []
         var descendantFileCounts: [Int] = []
 
-        nonisolated func compare(
+        mutating func displayName(at offset: Int, in nodes: [FileNodeRecord]) -> NSString {
+            if let name = displayNames[offset] {
+                return name
+            }
+            let name = nodes[offset].displayName as NSString
+            displayNames[offset] = name
+            return name
+        }
+
+        @inline(never)
+        mutating func compareDisplayNames(
+            _ lhs: Int,
+            _ rhs: Int,
+            in nodes: [FileNodeRecord]
+        ) -> ComparisonResult {
+            let lhsName = displayName(at: lhs, in: nodes)
+            return lhsName.localizedStandardCompare(displayName(at: rhs, in: nodes) as String)
+        }
+
+        mutating func compare(
             _ lhs: Int,
             _ rhs: Int,
             in nodes: [FileNodeRecord],
@@ -211,7 +233,7 @@ enum FileBrowserResults {
         ) -> ComparisonResult {
             let result: ComparisonResult = switch comparator.field {
             case .name:
-                nodes[lhs].displayName.localizedStandardCompare(nodes[rhs].displayName)
+                compareDisplayNames(lhs, rhs, in: nodes)
             case .allocatedSize:
                 FileNodeSortComparison.compare(nodes[lhs].allocatedSize, nodes[rhs].allocatedSize)
             case .itemKind:
@@ -225,7 +247,7 @@ enum FileBrowserResults {
             return FileNodeSortComparison.applying(comparator.order, to: result)
         }
 
-        nonisolated func isOrderedBefore(
+        mutating func isOrderedBefore(
             _ lhs: Int,
             _ rhs: Int,
             in nodes: [FileNodeRecord],
@@ -243,12 +265,11 @@ enum FileBrowserResults {
                     continue
                 }
             }
-            return FileNodeSortComparison.fallback(
-                lhsName: nodes[lhs].displayName,
-                lhsID: nodes[lhs].id,
-                rhsName: nodes[rhs].displayName,
-                rhsID: nodes[rhs].id
-            ) == .orderedAscending
+            let nameResult = compareDisplayNames(lhs, rhs, in: nodes)
+            if nameResult != .orderedSame {
+                return nameResult == .orderedAscending
+            }
+            return nodes[lhs].id.localizedStandardCompare(nodes[rhs].id) == .orderedAscending
         }
     }
 }

@@ -842,6 +842,41 @@ struct FileBrowserModelTests {
         #expect(fallbackResult.map(\.id) == [alpha.id, zeta.id])
     }
 
+    @Test
+    func testNameOrderMatchesLocalizedStandardCompare() {
+        let names = [
+            "file2", "file10", "file02", "File2", "FILE10", "1.10", "1.9", "v1.2.10", "v1.2.9",
+            "readme", "README", "ReadMe", "e", "é", "e\u{301}", "É", "è", "Ä", "A\u{308}", "a", "ä",
+            "résumé", "re\u{301}sume\u{301}", "resume", "ß", "ss", "ﬁle", "ＡＢＣ", "ABC", "abc",
+            "ｱ", "ア", "ガ", "カ\u{3099}", "日本語", "中文", "한국어", "Ελληνικά", "Кириллица", "العربية",
+            "١٢٣", "123", "🙂", "👍🏽", ".hidden", "_x", "-x", " space", "item-0001.dat", "item-1.dat",
+        ]
+        let nodes = ["/b", "/a"].flatMap { folder in
+            names.enumerated().map { offset, name in
+                makeTestFileNode(id: "\(folder)/\(name)", name: name, size: Int64(offset % 3))
+            }
+        }
+
+        for comparator in [
+            FileNodeTableComparator(field: .name),
+            FileNodeTableComparator(field: .name, order: .reverse),
+            FileNodeTableComparator(field: .allocatedSize, order: .reverse),
+        ] {
+            let expected = nodes.sorted { lhs, rhs in
+                var result = comparator.compare(lhs, rhs)
+                if result == .orderedSame {
+                    result = lhs.displayName.localizedStandardCompare(rhs.displayName)
+                }
+                if result == .orderedSame {
+                    result = lhs.id.localizedStandardCompare(rhs.id)
+                }
+                return result == .orderedAscending
+            }
+            let sortedIDs = FileBrowserResults.sorted(nodes, sortOrder: [comparator]).map(\.id)
+            #expect(sortedIDs == expected.map(\.id))
+        }
+    }
+
     @MainActor
     @Test
     func testLargeCurrentContentsFilterPublishesLatestQuery() async throws {
