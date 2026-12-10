@@ -105,8 +105,7 @@ struct TreemapChartView: View {
                 retryGeneration: layoutRetryGeneration
             )
             let layoutPresentation = layoutPresentationState
-            let canAdjustViewport = layoutPresentation.canUseRenderedLayout
-                && !chartModel.renderedSegments.isEmpty
+            let canAdjustViewport = self.canAdjustViewport
             let tooltipContent = self.tooltipContent
             ZStack {
                 TreemapRenderedChartLayer(
@@ -133,7 +132,7 @@ struct TreemapChartView: View {
             }
             .contentShape(Rectangle())
             .overlay {
-                TreemapInteractionOverlay(
+                ChartInteractionOverlay(
                     attachViewport: viewport.attach,
                     onHover: { location in
                         guard layoutPresentation.canUseRenderedLayout else { return }
@@ -200,21 +199,16 @@ struct TreemapChartView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .clipped()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Treemap disk usage chart")
-            .accessibilityValue(accessibilityValue(tooltipContent: tooltipContent))
-            .accessibilityHint("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Use the breadcrumb or press Command-Up Arrow to go up.")
-            .accessibilityAction(named: String(localized: "Zoom In", comment: "Accessibility action for zooming into the disk map.")) {
-                handleViewportAction(.zoomIn, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Zoom Out", comment: "Accessibility action for zooming out of the disk map.")) {
-                handleViewportAction(.zoomOut, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Reset Zoom", comment: "Accessibility action for resetting the disk map zoom.")) {
-                handleViewportAction(.reset, in: baseChartFrame)
-            }
-            .overlay(alignment: .topLeading) {
+            .chartViewportChrome(
+                accessibilityLabel: Text("Treemap disk usage chart"),
+                accessibilityValue: accessibilityValue(tooltipContent: tooltipContent),
+                accessibilityHint: Text("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Use the breadcrumb or press Command-Up Arrow to go up."),
+                transform: viewport.transform,
+                canAdjustViewport: canAdjustViewport,
+                layoutFailure: layoutPresentation.showsFailure ? chartModel.layoutReadiness.failure : nil,
+                retryLayout: { layoutRetryGeneration += 1 },
+                performViewportAction: { handleViewportAction($0, in: baseChartFrame) }
+            ) {
                 if layoutPresentation.canUseRenderedLayout, let tooltipContent {
                     TreemapTooltipLayer(
                         content: tooltipContent,
@@ -222,25 +216,6 @@ struct TreemapChartView: View {
                         bounds: CGRect(origin: .zero, size: geometry.size),
                         controlsFrame: canAdjustViewport ? viewportControlsFrame(in: geometry.size) : nil
                     )
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if canAdjustViewport {
-                    ChartViewportControls(transform: viewport.transform) { action in
-                        handleViewportAction(action, in: baseChartFrame)
-                    }
-                    .padding(.top, 16)
-                    .padding(.trailing, 18)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let layoutError = chartModel.layoutReadiness.failure,
-                   layoutPresentation.showsFailure {
-                    ChartLayoutFailureBanner(failure: layoutError) {
-                        layoutRetryGeneration += 1
-                    }
-                    .padding(18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(chartTransitionAnimation, value: chartModel.layoutReadiness.renderedLayoutID)
@@ -259,9 +234,6 @@ struct TreemapChartView: View {
                     clearHover()
                 }
             }
-            .focusedSceneValue(\.chartViewportAction) { action in
-                handleViewportAction(action, in: baseChartFrame)
-            }
             .task(id: layoutTaskID) {
                 await chartModel.loadLayout(
                     treeStore: treeStore,
@@ -278,8 +250,7 @@ struct TreemapChartView: View {
         _ direction: ChartSpatialSelectionDirection,
         in size: CGSize
     ) -> Bool {
-        guard layoutPresentationState.canUseRenderedLayout,
-              let nodeID = chartModel.spatialSelectionNodeID(
+        guard let nodeID = chartModel.spatialSelectionNodeID(
             from: selectedNodeID,
             moving: direction,
             in: size,
@@ -321,6 +292,11 @@ struct TreemapChartView: View {
 
     private var chartTransitionAnimation: Animation {
         reduceMotion ? .easeOut(duration: 0.16) : .easeInOut(duration: 0.22)
+    }
+
+    private var canAdjustViewport: Bool {
+        layoutPresentationState.canUseRenderedLayout
+            && !chartModel.renderedSegments.isEmpty
     }
 
     private var layoutPresentationState: ChartLayoutPresentationState {
@@ -409,25 +385,20 @@ struct TreemapChartView: View {
         clickCount: Int,
         discardPileOverlay: DiscardPileVisualizationOverlay
     ) {
-        guard let segment = hitTest(at: location, in: frame),
-              let nodeID = segment.nodeID else {
-            if clickCount == 1 { onSelect(nil) }
-            return
-        }
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
-            if clickCount == 1 { onSelect(nil) }
-            return
-        }
-
-        if discardPileOverlay.isMovingToTrash(nodeID) {
-            return
-        }
-
-        if clickCount >= 2,
-           treeStore.node(id: nodeID)?.isDirectory == true {
-            onZoom(nodeID)
-        } else {
+        switch ChartNodeClick.resolve(
+            nodeID: hitTest(at: location, in: frame)?.nodeID,
+            clickCount: clickCount,
+            discardPileOverlay: discardPileOverlay,
+            treeStore: treeStore
+        ) {
+        case .clearSelection:
+            onSelect(nil)
+        case let .select(nodeID):
             onSelect(nodeID)
+        case let .zoom(nodeID):
+            onZoom(nodeID)
+        case nil:
+            break
         }
     }
 
@@ -464,11 +435,15 @@ struct TreemapChartView: View {
         at location: CGPoint,
         in frame: CGRect,
         discardPileOverlay: DiscardPileVisualizationOverlay
-    ) -> TreemapFileDragItem? {
+    ) -> ChartFileDragItem? {
         guard let segment = fileDragSegment(at: location, in: frame, discardPileOverlay: discardPileOverlay),
               let nodeID = segment.nodeID,
               let session = fileDragController.prepare(nodeIDs: [nodeID]) else { return nil }
-        return TreemapFileDragItem(session: session, segment: segment)
+        return ChartFileDragItem(
+            session: session,
+            imageSize: TreemapDragImage.size,
+            image: { TreemapDragImage.image(for: segment, appearance: $0) }
+        )
     }
 
     private func zoomViewport(
@@ -476,10 +451,7 @@ struct TreemapChartView: View {
         anchor: CGPoint,
         in baseFrame: CGRect
     ) {
-        guard layoutPresentationState.canUseRenderedLayout,
-              !chartModel.renderedSegments.isEmpty else {
-            return
-        }
+        guard canAdjustViewport else { return }
 
         let localFrame = localViewportFrame(in: baseFrame.size)
         let localAnchor = localViewportPoint(for: anchor, in: baseFrame)
@@ -502,10 +474,7 @@ struct TreemapChartView: View {
         pointer: CGPoint,
         in baseFrame: CGRect
     ) {
-        guard layoutPresentationState.canUseRenderedLayout,
-              !chartModel.renderedSegments.isEmpty else {
-            return
-        }
+        guard canAdjustViewport else { return }
 
         let nextTransform = viewport.transform.panned(
             by: delta,
@@ -526,7 +495,7 @@ struct TreemapChartView: View {
         if viewport.perform(
             action,
             in: localViewportFrame(in: baseFrame.size),
-            canZoom: layoutPresentationState.canUseRenderedLayout && !chartModel.renderedSegments.isEmpty
+            canZoom: canAdjustViewport
         ) {
             clearHover()
         }

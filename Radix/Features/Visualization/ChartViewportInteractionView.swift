@@ -1,7 +1,13 @@
 import AppKit
 
+struct ChartFileDragItem {
+    let session: FileDragSession
+    let imageSize: NSSize
+    let image: (NSAppearance) -> NSImage
+}
+
 @MainActor
-class ChartViewportInteractionView: ChartKeyboardInteractionView, NSDraggingSource {
+final class ChartViewportInteractionView: ChartKeyboardInteractionView, NSDraggingSource {
     var onHover: (CGPoint?) -> Void = { _ in }
     var onClick: (CGPoint, Int) -> Void = { _, _ in }
     var onPan: (CGSize, CGPoint) -> Void = { _, _ in }
@@ -9,8 +15,9 @@ class ChartViewportInteractionView: ChartKeyboardInteractionView, NSDraggingSour
     var canStartPan: (CGPoint) -> Bool = { _ in false }
     var onDragActiveChange: (Bool) -> Void = { _ in }
     var help: (CGPoint) -> String? = { _ in nil }
+    var fileDragItem: (CGPoint) -> ChartFileDragItem? = { _ in nil }
     var isPanEnabled = false
-    var fileDragSession: FileDragSession?
+    private var fileDragSession: FileDragSession?
 
     private static let dragThreshold: CGFloat = 3
 
@@ -141,8 +148,23 @@ class ChartViewportInteractionView: ChartKeyboardInteractionView, NSDraggingSour
         super.scrollWheel(with: event)
     }
 
-    func draggingItem(at location: CGPoint) -> NSDraggingItem? {
-        nil
+    private func draggingItem(at location: CGPoint) -> NSDraggingItem? {
+        guard let item = fileDragItem(location),
+              let nodeID = item.session.nodes.first?.id,
+              let writer = item.session.pasteboardWriter(for: nodeID) else { return nil }
+        fileDragSession = item.session
+        let draggingItem = NSDraggingItem(pasteboardWriter: writer)
+        let size = item.imageSize
+        draggingItem.setDraggingFrame(
+            NSRect(
+                x: location.x - (size.width / 2),
+                y: location.y - (size.height / 2),
+                width: size.width,
+                height: size.height
+            ),
+            contents: item.image(effectiveAppearance)
+        )
+        return draggingItem
     }
 
     func draggingSession(
