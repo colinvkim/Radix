@@ -220,14 +220,11 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
     }
 
     private func register(descriptor: Int32) -> Lease? {
-        let lease = Lease(pool: self, descriptor: descriptor)
         lock.lock()
-        guard !isInvalidated else {
-            lock.unlock()
-            return nil
-        }
+        defer { lock.unlock() }
+        guard !isInvalidated else { return nil }
+        let lease = Lease(pool: self, descriptor: descriptor)
         activeLeases[ObjectIdentifier(lease)] = WeakLease(lease)
-        lock.unlock()
         return lease
     }
 
