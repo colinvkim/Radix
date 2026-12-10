@@ -2303,7 +2303,7 @@ struct AppModelDependencyTests {
             Issue.record("Permanent deletion used the Trash operation.")
             return TrashMoveOutcome(.matches)
         }
-        actions.deletePermanently = { node, _, _ in
+        actions.deletePermanently = { node, _, _, _, _ in
             if node.id == failed.id { return .incomplete(error: FileActionError.unsupported) }
             deleted.append(node.id)
             return .removed(coveredMarks: [])
@@ -2348,7 +2348,7 @@ struct AppModelDependencyTests {
         var deleted: [FileNodeRecord.ID] = []
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.deletePermanently = { item, _, _ in
+        actions.deletePermanently = { item, _, _, _, _ in
             deleted.append(item.id)
             return .removed(coveredMarks: [])
         }
@@ -2393,9 +2393,13 @@ struct AppModelDependencyTests {
         let gate = AsyncStream<Void>.makeStream()
         var actions = AppSystemActions.inert
         actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
-        actions.deletePermanently = { node, url, verifyCoveredMarks in
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = { node, url, newestChange, changeCheck, verifyCoveredMarks in
             for await _ in gate.stream {}
-            return try await PermanentDeletion.remove(node, at: url, verifiedCoveredMarks: verifyCoveredMarks)
+            return try await PermanentDeletion.remove(
+                node, at: url, unchangedAfter: newestChange, changeCheck: &changeCheck,
+                verifiedCoveredMarks: verifyCoveredMarks
+            )
         }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -2411,6 +2415,124 @@ struct AppModelDependencyTests {
         await deletion.value
 
         #expect(!manager.fileExists(atPath: folderURL.path))
+        #expect(model.discardPile.isEmpty)
+    }
+
+    @Test
+    func testPermanentDeletionKeepsFolderThatChangedAfterConfirmationWasPrepared() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let folderURL = fixture.appending(path: "folder", directoryHint: .isDirectory)
+        let scannedURL = folderURL.appending(path: "nested/scanned.txt")
+        let addedURL = folderURL.appending(path: "nested/added.txt")
+        try manager.createDirectory(at: scannedURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1]).write(to: scannedURL)
+        let folder = makeTestDirectoryNode(
+            id: folderURL.path, name: folderURL.lastPathComponent, children: [],
+            fileIdentity: try ScanMetadataLoader().fileSystemIdentity(at: folderURL)
+        )
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: [folder])
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder]])
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = PermanentDeletion.remove
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile([folder]))
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        try #require(model.pendingTrashSelection?.nodes == [folder])
+
+        try Data([2]).write(to: addedURL)
+        model.confirmPendingCleanup(.deletePermanently)
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(manager.fileExists(atPath: scannedURL.path))
+        #expect(manager.fileExists(atPath: addedURL.path))
+        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.lastErrorMessage == FileActionError.changedAfterConfirmation(path: folder.url.path).localizedDescription)
+    }
+
+    @Test
+    func testPermanentDeletionFlagsFolderChangedSinceScanAndDeletesItOnceConfirmed() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let folderURL = fixture.appending(path: "folder", directoryHint: .isDirectory)
+        let unchangedURL = fixture.appending(path: "unchanged", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folderURL.appending(path: "nested"), withIntermediateDirectories: true)
+        try manager.createDirectory(at: unchangedURL, withIntermediateDirectories: false)
+        try Data([1]).write(to: folderURL.appending(path: "nested/scanned.txt"))
+        let loader = ScanMetadataLoader()
+        let folder = makeTestDirectoryNode(
+            id: folderURL.path, name: folderURL.lastPathComponent, children: [],
+            fileIdentity: try loader.fileSystemIdentity(at: folderURL)
+        )
+        let unchanged = makeTestDirectoryNode(
+            id: unchangedURL.path, name: unchangedURL.lastPathComponent, children: [],
+            fileIdentity: try loader.fileSystemIdentity(at: unchangedURL)
+        )
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: [folder, unchanged])
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder, unchanged]])
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = PermanentDeletion.remove
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile([folder, unchanged]))
+        try Data([2]).write(to: folderURL.appending(path: "nested/added.txt"))
+
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        let batch = try #require(model.pendingTrashSelection?.discardPileBatch)
+        #expect(batch.scanDifferences == [folder.id: .changed])
+        model.confirmPendingCleanup(.deletePermanently)
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(!manager.fileExists(atPath: folderURL.path))
+        #expect(!manager.fileExists(atPath: unchangedURL.path))
+        #expect(model.discardPile.isEmpty)
+        #expect(model.lastErrorMessage == nil)
+    }
+
+    @Test
+    func testPermanentDeletionRemovesTwoMarkedHardLinksToOneFile() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let firstURL = fixture.appending(path: "first")
+        let secondURL = fixture.appending(path: "second")
+        try Data([1]).write(to: firstURL)
+        try manager.linkItem(at: firstURL, to: secondURL)
+        let loader = ScanMetadataLoader()
+        let links = try [firstURL, secondURL].map { url in
+            makeTestFileNode(id: url.path, name: url.lastPathComponent, fileIdentity: try loader.fileSystemIdentity(at: url))
+        }
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: links)
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: links])
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = PermanentDeletion.remove
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile(links))
+
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        try #require(model.pendingTrashSelection?.nodes == links)
+        model.confirmPendingCleanup(.deletePermanently)
+        try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(model.lastErrorMessage == nil)
+        #expect(!manager.fileExists(atPath: firstURL.path))
+        #expect(!manager.fileExists(atPath: secondURL.path))
         #expect(model.discardPile.isEmpty)
     }
 
@@ -2442,7 +2564,7 @@ struct AppModelDependencyTests {
         var actions = AppSystemActions.inert
         var deletionStarted = false
         let deletion = AsyncStream<Void>.makeStream()
-        actions.deletePermanently = { _, _, _ in
+        actions.deletePermanently = { _, _, _, _, _ in
             deletionStarted = true
             if window != .active {
                 for await _ in deletion.stream {}
@@ -3442,7 +3564,7 @@ struct AppModelDependencyTests {
         let deletion = AsyncStream<Void>.makeStream()
         var deletionStarted = false
         var actions = AppSystemActions.inert
-        actions.deletePermanently = { _, _, _ in
+        actions.deletePermanently = { _, _, _, _, _ in
             deletionStarted = true
             for await _ in deletion.stream { break }
             return .removed(coveredMarks: [])
@@ -3889,7 +4011,7 @@ struct AppModelDependencyTests {
             model.clearSelection()
         case .marked:
             model.trashFlow.replaceDiscardPile(
-                DiscardPileState(marks: [.init(node: node, treeID: current.treeStore.contentID)])
+                DiscardPileState(marks: [.init(node: node, treeID: current.treeStore.contentID, scannedAt: current.startedAt)])
             )
         case .movingToTrash:
             model.trashFlow.replaceOptimisticTrashVisibility(nodes: [node.id: node], snapshotID: current.id)

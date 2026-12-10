@@ -5,6 +5,7 @@ nonisolated enum PermanentDeletion {
     nonisolated enum Outcome: Sendable {
         case removed(coveredMarks: [FileNodeRecord])
         case unchanged(TrashIdentityVerificationResult)
+        case changedAfterConfirmation
         case incomplete(error: any Error)
     }
 
@@ -14,6 +15,10 @@ nonisolated enum PermanentDeletion {
         var errorDescription: String? {
             String(localized: "An item moved or changed during deletion.")
         }
+    }
+
+    private struct ContentsChanged: LocalizedError {
+        var errorDescription: String? { EntryChanged().errorDescription }
     }
 
     private struct PartialDeletion: LocalizedError {
@@ -26,12 +31,96 @@ nonisolated enum PermanentDeletion {
         }
     }
 
+    /// A status-change time as a volume recorded it. A network server stamps
+    /// these with its own clock, so they are compared only with each other.
+    nonisolated struct StatusTime: Comparable, Sendable {
+        private let seconds: Int
+        private let nanoseconds: Int
+
+        init(_ time: timespec) {
+            seconds = time.tv_sec
+            nanoseconds = time.tv_nsec
+        }
+
+        /// A time on this Mac's clock, which stamps only local volumes.
+        fileprivate init(localClock date: Date) {
+            let interval = date.timeIntervalSince1970
+            let whole = interval.rounded(.down)
+            if let exact = Int(exactly: whole) {
+                seconds = exact
+                nanoseconds = Int((interval - whole) * 1_000_000_000)
+            } else {
+                seconds = whole < 0 ? .min : .max
+                nanoseconds = 0
+            }
+        }
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            (lhs.seconds, lhs.nanoseconds) < (rhs.seconds, rhs.nanoseconds)
+        }
+    }
+
+    /// What the confirmation read of an item before the user confirmed it.
+    nonisolated struct Inspection: Sendable {
+        /// The item's newest status change. Anything newer changed after the confirmation.
+        let newestChange: StatusTime
+        /// Whether this Mac's clock stamps the volume's status times.
+        let usesLocalClock: Bool
+        /// Whether an entry moved or disappeared while the item was read.
+        let movedWhileRead: Bool
+
+        /// Whether the item changed after `date` on this Mac's clock, or nil
+        /// when the volume's clock cannot be compared with it.
+        func changed(since date: Date) -> Bool? {
+            guard usesLocalClock else { return nil }
+            return movedWhileRead || newestChange > StatusTime(localClock: date)
+        }
+    }
+
+    /// Recognizes the changes a batch makes itself. Removing a link changes the
+    /// status time of the file's other links, but not their modification time.
+    /// Right after each removal the check reads that status time through the
+    /// file's identity, so a later visit can tell the removal from a write
+    /// after it, even one that restored the modification time.
+    nonisolated struct ChangeCheck: Sendable {
+        private struct File: Hashable {
+            let device: dev_t
+            let inode: ino_t
+
+            init(_ status: stat) {
+                device = status.st_dev
+                inode = status.st_ino
+            }
+        }
+
+        private var removalTimes: [File: StatusTime] = [:]
+
+        fileprivate func changed(_ status: stat, after limit: StatusTime) -> Bool {
+            let time = StatusTime(status.st_ctimespec)
+            guard time > limit else { return false }
+            guard let removalTime = removalTimes[File(status)] else { return true }
+            return time > removalTime || StatusTime(status.st_mtimespec) > limit
+        }
+
+        /// `/.vol/<device>/<inode>` finds the file without a name or read
+        /// permission. A file the volume cannot find that way keeps no time,
+        /// so the batch stops at its next link.
+        fileprivate mutating func recordRemoval(of status: stat) {
+            guard status.st_mode & S_IFMT != S_IFDIR, status.st_nlink > 1 else { return }
+            var current = stat()
+            guard lstat("/.vol/\(status.st_dev)/\(status.st_ino)", &current) == 0, sameEntry(current, status) else { return }
+            removalTimes[File(current)] = StatusTime(current.st_ctimespec)
+        }
+    }
+
     private static let directoryFlags = O_RDONLY | O_DIRECTORY | O_CLOEXEC
 
     @concurrent
     static func remove(
         _ node: FileNodeRecord,
         at confirmedURL: URL,
+        unchangedAfter limit: StatusTime,
+        changeCheck: inout ChangeCheck,
         verifiedCoveredMarks: VerifyCoveredMarks
     ) async throws -> Outcome {
         try Task.checkCancellation()
@@ -77,6 +166,9 @@ nonisolated enum PermanentDeletion {
 
             let parentStatus = try descriptorStatus(parent)
             guard original.st_dev == parentStatus.st_dev else { throw FileActionError.unsupported }
+            if try treeChanged(in: parent, name: Array(leaf.utf8CString), root: original, after: limit, check: changeCheck) {
+                return .changedAfterConfirmation
+            }
 
             let coveredMarks = verifiedCoveredMarks { mark, relativePath in
                 matches(mark, relativePath: relativePath, in: parent, leaf: leaf, original: original)
@@ -84,9 +176,13 @@ nonisolated enum PermanentDeletion {
             let location = ConfirmedParent(descriptor: parent, path: parentPath, status: parentStatus)
             var removedContents = false
             do {
-                try removeEntry(in: location, name: leaf, expected: original, removedContents: &removedContents)
+                try removeEntry(
+                    in: location, name: leaf, expected: original, unchangedAfter: limit,
+                    changeCheck: &changeCheck, removedContents: &removedContents
+                )
             } catch {
                 guard removedContents else {
+                    if error is ContentsChanged { return .changedAfterConfirmation }
                     if error is EntryChanged { return .unchanged(.mismatch) }
                     throw error
                 }
@@ -97,6 +193,108 @@ nonisolated enum PermanentDeletion {
                 let current = SystemIntegration.verifyTrashIdentity($0)
                 return current == .missingCurrentItem || current == .mismatch
             })
+        }
+    }
+
+    /// Reads the newest status change at or below `url`. A permanent deletion
+    /// later stops at anything newer.
+    static func inspect(at url: URL) throws -> Inspection {
+        let leaf = Array(url.lastPathComponent.utf8CString)
+        guard let parentPath = url.deletingLastPathComponent().withUnsafeFileSystemRepresentation({ path in
+            path.map { Array(UnsafeBufferPointer(start: $0, count: strlen($0) + 1)) }
+        }) else { throw FileActionError.unsupported }
+        let parent = open(parentPath, directoryFlags | O_NOFOLLOW_ANY)
+        guard parent != -1 else { throw posixError(errno, path: url.path) }
+        defer { close(parent) }
+        let root: stat
+        do {
+            root = try entryStatus(in: parent, name: leaf)
+        } catch is EntryChanged {
+            throw FileActionError.unavailable(path: url.path)
+        }
+        guard root.st_dev == (try descriptorStatus(parent)).st_dev else { throw FileActionError.unsupported }
+        var volume = statfs()
+        guard fstatfs(parent, &volume) == 0 else { throw posixError(errno, path: url.path) }
+
+        var newest = StatusTime(root.st_ctimespec)
+        var moved = false
+        do {
+            _ = try walkTree(in: parent, name: leaf, root: root) { status in
+                newest = max(newest, StatusTime(status.st_ctimespec))
+                return true
+            }
+        } catch is EntryChanged {
+            moved = true
+        }
+        return Inspection(
+            newestChange: newest,
+            usesLocalClock: volume.f_flags & UInt32(MNT_LOCAL) != 0,
+            movedWhileRead: moved
+        )
+    }
+
+    private static func treeChanged(
+        in parent: Int32, name: [CChar], root: stat, after limit: StatusTime, check: ChangeCheck
+    ) throws -> Bool {
+        do {
+            return try !walkTree(in: parent, name: name, root: root) { !check.changed($0, after: limit) }
+        } catch is EntryChanged {
+            return true
+        }
+    }
+
+    // Visits each entry at or below `name` on the root's volume, root first,
+    // until `visit` returns false. Returns whether it visited them all, and
+    // throws EntryChanged when an entry moves during the walk. Status-change
+    // times cover added, removed, renamed, and rewritten entries. The walk
+    // follows no links and keeps a fixed number of descriptors open however
+    // deep the tree is.
+    private static func walkTree(in parent: Int32, name: [CChar], root: stat, visit: (stat) -> Bool) throws -> Bool {
+        // Returns the subdirectories to visit, or nil when the visit stopped.
+        func subdirectories(of descriptor: Int32) throws -> [DirectoryEntry]? {
+            let stream = try directoryStream(owning: dup(descriptor))
+            defer { closedir(stream) }
+            var result: [DirectoryEntry] = []
+            while let name = try nextName(in: stream) {
+                try Task.checkCancellation()
+                let status = try entryStatus(in: descriptor, name: name)
+                guard status.st_dev == root.st_dev else { continue }
+                if !visit(status) { return nil }
+                if status.st_mode & S_IFMT == S_IFDIR {
+                    result.append(DirectoryEntry(name: name, status: status))
+                }
+            }
+            return result
+        }
+
+        guard visit(root) else { return false }
+        guard root.st_mode & S_IFMT == S_IFDIR else { return true }
+        var current = try openDirectory(in: parent, name: name, expected: root)
+        defer { close(current) }
+        var currentStatus = root
+        guard var pending = try subdirectories(of: current) else { return false }
+        var ancestors: [(status: stat, pending: [DirectoryEntry])] = []
+        while true {
+            if let next = pending.popLast() {
+                let child = try openDirectory(in: current, name: next.name, expected: next.status)
+                let childPending: [DirectoryEntry]?
+                do { childPending = try subdirectories(of: child) } catch { close(child); throw error }
+                guard let childPending else { close(child); return false }
+                if childPending.isEmpty { close(child); continue }
+                ancestors.append((currentStatus, pending))
+                close(current)
+                current = child
+                currentStatus = next.status
+                pending = childPending
+            } else if let ancestor = ancestors.popLast() {
+                let enclosing = try openDirectory(in: current, name: Array("..".utf8CString), expected: ancestor.status)
+                close(current)
+                current = enclosing
+                currentStatus = ancestor.status
+                pending = ancestor.pending
+            } else {
+                return true
+            }
         }
     }
 
@@ -141,7 +339,8 @@ nonisolated enum PermanentDeletion {
     }
 
     private static func removeEntry(
-        in location: ConfirmedParent, name: String, expected: stat, removedContents: inout Bool
+        in location: ConfirmedParent, name: String, expected: stat, unchangedAfter limit: StatusTime,
+        changeCheck: inout ChangeCheck, removedContents: inout Bool
     ) throws {
         try Task.checkCancellation()
         let root = DirectoryEntry(name: Array(name.utf8CString), status: expected)
@@ -149,6 +348,7 @@ nonisolated enum PermanentDeletion {
         path.append(root)
         guard expected.st_mode & S_IFMT == S_IFDIR else {
             try path.unlinkLast(relativeTo: location)
+            changeCheck.recordRemoval(of: expected)
             return
         }
 
@@ -161,6 +361,8 @@ nonisolated enum PermanentDeletion {
             if let childName = try nextName(in: directory) {
                 let status = try entryStatus(in: descriptor, name: childName)
                 guard status.st_dev == expected.st_dev else { throw posixError(EXDEV) }
+                // A folder that passed the change check can gain entries before its removal.
+                guard !changeCheck.changed(status, after: limit) else { throw ContentsChanged() }
                 path.append(DirectoryEntry(name: childName, status: status))
                 if status.st_mode & S_IFMT == S_IFDIR {
                     let child = try directoryStream(owning: openDirectory(in: descriptor, name: childName, expected: status))
@@ -168,6 +370,7 @@ nonisolated enum PermanentDeletion {
                     directory = child
                 } else {
                     try path.unlinkLast(relativeTo: location)
+                    changeCheck.recordRemoval(of: status)
                     removedContents = true
                 }
             } else {

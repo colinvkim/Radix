@@ -192,6 +192,10 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
     let target: ScanTarget
     let treeStore: FileTreeStore
     let startedAt: Date
+    /// When reading began for the oldest part of `treeStore`. An incremental
+    /// refresh keeps the previous tree where it saw no events, so this can
+    /// precede `startedAt`. A change missing from the tree happened after it.
+    let treeReadStartedAt: Date
     let finishedAt: Date?
     let scanWarnings: [ScanWarning]
     let isComplete: Bool
@@ -206,6 +210,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
         target: ScanTarget,
         treeStore: FileTreeStore,
         startedAt: Date,
+        treeReadStartedAt: Date? = nil,
         finishedAt: Date?,
         scanWarnings: [ScanWarning],
         isComplete: Bool,
@@ -219,6 +224,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
         self.target = target
         self.treeStore = treeStore
         self.startedAt = startedAt
+        self.treeReadStartedAt = treeReadStartedAt ?? startedAt
         self.finishedAt = finishedAt
         self.scanWarnings = scanWarnings
         self.isComplete = isComplete
@@ -326,6 +332,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             target: target,
             treeStore: updatedStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: retainedWarnings,
             isComplete: isComplete,
@@ -370,6 +377,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             target: target,
             treeStore: updatedStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: Self.mergedWarnings(existing: retainedWarnings, additional: additionalWarnings),
             isComplete: isComplete,
@@ -423,6 +431,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             target: target,
             treeStore: updatedStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: scanWarnings,
             isComplete: isComplete,
@@ -457,6 +466,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             target: target,
             treeStore: scopedStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: scopedWarnings,
             isComplete: isComplete,
@@ -511,6 +521,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             target: target,
             treeStore: reconciledStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: scanWarnings,
             isComplete: isComplete,

@@ -5796,6 +5796,53 @@
         }
       }
     },
+    "Changed after the scan. Its current contents will be deleted." : {
+      "comment" : "Note under an item in the Delete Permanently confirmation when its contents changed after the scan.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nach dem Scan geändert. Der aktuelle Inhalt wird gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cambió después del análisis. Se eliminará su contenido actual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modifié après l’analyse. Son contenu actuel sera supprimé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Modificato dopo la scansione. Il contenuto attuale verrà eliminato."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "スキャン後に変更されました。現在の内容が削除されます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменено после сканирования. Будет удалено текущее содержимое."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扫描后已更改。将删除其当前内容。"
+          }
+        }
+      }
+    },
     "Check for Updates…" : {
       "localizations" : {
         "de" : {
@@ -22602,6 +22649,53 @@
         }
       }
     },
+    "Radix can’t check this volume for changes after the scan. Its current contents will be deleted." : {
+      "comment" : "Note under an item in the Delete Permanently confirmation when its volume, such as a network share, keeps time with another clock, so Radix cannot tell whether it changed after the scan.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix kann auf diesem Volume nicht prüfen, ob sich nach dem Scan etwas geändert hat. Der aktuelle Inhalt wird gelöscht."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix no puede comprobar si hubo cambios en este volumen después del análisis. Se eliminará su contenido actual."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix ne peut pas vérifier les modifications de ce volume depuis l’analyse. Son contenu actuel sera supprimé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix non può verificare le modifiche su questo volume dopo la scansione. Il contenuto attuale verrà eliminato."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このボリュームでは、スキャン後の変更をRadixで確認できません。現在の内容が削除されます。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix не может проверить изменения на этом томе после сканирования. Будет удалено текущее содержимое."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Radix 无法检查此宗卷在扫描后的更改。将删除其当前内容。"
+          }
+        }
+      }
+    },
     "Radix can’t verify this mark. Scan the item and mark it again." : {
       "comment" : "Reason a Discard Pile item stays marked when its original identity cannot be verified.",
       "localizations" : {
@@ -32615,6 +32709,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "检查器显示所选项目的详细信息。此按钮用于显示或隐藏检查器。"
+          }
+        }
+      }
+    },
+    "The item at %@ changed after you confirmed. Choose Delete Permanently again to review it." : {
+      "comment" : "Safety error shown when a permanent deletion stops because the item changed after its confirmation was shown.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Element unter %@ wurde nach Ihrer Bestätigung geändert. Wählen Sie erneut „Endgültig löschen“, um es zu prüfen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El elemento de %@ cambió después de que lo confirmaras. Vuelve a elegir Eliminar permanentemente para revisarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’élément situé à %@ a changé après votre confirmation. Choisissez à nouveau Supprimer définitivement pour le vérifier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L'elemento in %@ è cambiato dopo la conferma. Scegli di nuovo Elimina definitivamente per controllarlo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@にある項目は確認後に変更されました。もう一度“完全に削除”を選択して確認してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Объект по адресу %@ изменился после подтверждения. Снова выберите «Удалить навсегда», чтобы проверить его."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 处的项目在你确认后已更改。请再次选择“永久删除”以查看该项目。"
           }
         }
       }

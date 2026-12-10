@@ -3500,6 +3500,49 @@ struct ScanEngineTests {
         #expect(updatedRemainder.logicalSize == 0)
     }
 
+    enum SnapshotTransform: CaseIterable {
+        case removingNodes, replacingSubtrees, updatedAfterSubtreeRescan, scoped
+    }
+
+    @Test(arguments: SnapshotTransform.allCases)
+    func testSnapshotTransformsKeepWhenTheTreeWasRead(transform: SnapshotTransform) async throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)
+        let fileURL = folderURL.appending(path: "payload.bin")
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: false)
+        try Data(repeating: 0x5A, count: 1_024).write(to: fileURL)
+        let scanned = try await finishedSnapshot(
+            target: ScanTarget(url: rootURL, kind: .volume),
+            options: ScanOptions(),
+            engine: ScanEngine(volumeFileSystemTypeProvider: { _ in "hfs" })
+        )
+        let treeReadStartedAt = Date(timeIntervalSince1970: 1)
+        let snapshot = ScanSnapshot(
+            id: scanned.id, target: scanned.target, treeStore: scanned.treeStore,
+            startedAt: scanned.startedAt, treeReadStartedAt: treeReadStartedAt, finishedAt: scanned.finishedAt,
+            scanWarnings: scanned.scanWarnings, isComplete: true, scanOptions: scanned.scanOptions,
+            volumeCapacity: scanned.volumeCapacity
+        )
+
+        let updated: ScanSnapshot?
+        switch transform {
+        case .removingNodes:
+            updated = try snapshot.removingNodes(ids: [fileURL.path], cancellationCheck: {})
+        case .replacingSubtrees:
+            let folder = try #require(try snapshot.treeStore.logicalScope(rootedAt: folderURL.path, cancellationCheck: {}))
+            updated = try snapshot.replacingSubtrees([folderURL.path: folder], cancellationCheck: {})
+        case .updatedAfterSubtreeRescan:
+            updated = snapshot.updatedAfterSubtreeRescan(
+                finishedAt: .now, volumeCapacity: nil, reconcilesVolumeCapacity: true
+            )
+        case .scoped:
+            updated = try snapshot.scoped(to: ScanTarget(url: folderURL), cancellationCheck: {})
+        }
+
+        #expect(try #require(updated).treeReadStartedAt == treeReadStartedAt)
+    }
+
     @Test
     func testCapacityReconciliationPolicyExcludesAllAPFSVolumes() {
         #expect(

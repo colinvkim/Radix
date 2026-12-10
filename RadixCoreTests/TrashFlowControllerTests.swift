@@ -40,8 +40,8 @@ struct TrashFlowControllerTests {
         #expect(controller.discardPile.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
         #expect(controller.discardPile.nodes == [nativeNode])
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: controller.discardPile.nodes, trashSafetyPolicy: .live(),
-            verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: controller.discardPile.marks, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == (replaced ? [] : [nativeNode]))
         #expect(preview.discardPileBatch?.unavailable.map(\.node) == (replaced ? [nativeNode] : []))
@@ -82,7 +82,8 @@ struct TrashFlowControllerTests {
         try #require(original.fileIdentity == distinctEntries[0].fileIdentity)
         let marks = [original, alias] + distinctEntries
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: marks, trashSafetyPolicy: .live(), verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: marks.map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == [original] + distinctEntries)
         let batch = try #require(preview.discardPileBatch)
@@ -112,7 +113,8 @@ struct TrashFlowControllerTests {
         let originalStillResolves = manager.fileExists(atPath: originalURL.path)
 
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: [original, renamed], trashSafetyPolicy: .live(), verifyIdentity: SystemIntegration.verifyTrashIdentity
+            marks: [original, renamed].map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+            verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
 
         #expect(preview.nodes == [originalStillResolves ? original : renamed])
@@ -133,10 +135,11 @@ struct TrashFlowControllerTests {
             id: "/scope/folder-other/file", name: "file", fileIdentity: FileIdentity(device: 1, inode: 4)
         )
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            nodes: [child, folder, unavailable, sibling], trashSafetyPolicy: .live()
-        ) {
-            $0 == unavailable ? .missingCurrentItem : .matches
-        }
+            marks: [child, folder, unavailable, sibling].map { DiscardPileState.Mark(node: $0, scannedAt: .now) },
+            trashSafetyPolicy: .live(),
+            verifyIdentity: { $0 == unavailable ? .missingCurrentItem : .matches },
+            inspectContents: PermanentDeletion.inspect
+        )
         #expect(preview.nodes == [folder, sibling])
         let batch = try #require(preview.discardPileBatch)
         #expect(batch.unavailable.map(\.node) == [unavailable])
@@ -224,9 +227,62 @@ struct TrashFlowControllerTests {
         #expect(!(controller.discardPileUndoManager.canRedo))
     }
 
+    @Test
+    func testPermanentDeletionPreviewComparesWithTheScanAndHoldsBackUncheckedItems() throws {
+        func identity(_ inode: UInt64) -> FileIdentity {
+            FileIdentity(device: 1, inode: inode, birthTime: Date(timeIntervalSince1970: 1))
+        }
+        func statusTime(_ seconds: Int) -> PermanentDeletion.StatusTime {
+            PermanentDeletion.StatusTime(timespec(tv_sec: seconds, tv_nsec: 0))
+        }
+        let changed = makeTestDirectoryNode(
+            id: "/scope/changed", name: "changed", children: [], fileIdentity: identity(1)
+        )
+        let unchanged = makeTestDirectoryNode(
+            id: "/scope/unchanged", name: "unchanged", children: [], fileIdentity: identity(2)
+        )
+        let network = makeTestDirectoryNode(
+            id: "/scope/network", name: "network", children: [], fileIdentity: identity(5)
+        )
+        let unreadable = makeTestDirectoryNode(
+            id: "/scope/unreadable", name: "unreadable", children: [], fileIdentity: identity(3)
+        )
+        let covered = makeTestFileNode(
+            id: "/scope/unreadable/file", name: "file", fileIdentity: identity(4)
+        )
+        let scannedAt = Date(timeIntervalSince1970: 1_000)
+        let marks = [changed, unchanged, network, unreadable, covered].map {
+            DiscardPileState.Mark(node: $0, scannedAt: scannedAt)
+        }
+        let newestChanges = [changed.id: statusTime(2_000), unchanged.id: statusTime(500), network.id: statusTime(500)]
+
+        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
+            marks: marks, action: .deletePermanently, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        ) { url in
+            guard let newestChange = newestChanges[url.path] else { throw CocoaError(.fileReadNoPermission) }
+            return PermanentDeletion.Inspection(
+                newestChange: newestChange, usesLocalClock: url.path != network.id, movedWhileRead: false
+            )
+        }
+
+        #expect(preview.nodes == [changed, unchanged, network])
+        let batch = try #require(preview.discardPileBatch)
+        #expect(batch.scanDifferences == [changed.id: .changed, network.id: .unverifiable])
+        #expect(batch.newestChanges == newestChanges)
+        #expect(batch.unavailable.map(\.node) == [unreadable, covered])
+
+        let trashPreview = try TrashFlowController.prepareDiscardPileTrashRequest(
+            marks: marks, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        ) { _ in
+            Issue.record("Moving to the Trash can be undone, so it does not check for changes.")
+            throw CancellationError()
+        }
+        #expect(trashPreview.discardPileBatch?.scanDifferences.isEmpty == true)
+    }
+
     private func makePile(_ names: [String]) -> DiscardPileState {
         DiscardPileState(marks: names.map {
-            .init(node: makeTestFileNode(id: "/" + $0, name: $0))
+            .init(node: makeTestFileNode(id: "/" + $0, name: $0), scannedAt: .distantPast)
         })
     }
 
@@ -327,7 +383,9 @@ struct TrashFlowControllerTests {
             resolvedURLsByOperationID: [
                 first.id: URL(filePath: first.id), second.id: URL(filePath: second.id),
             ],
-            coveredMarks: [:]
+            coveredMarks: [:],
+            newestChanges: [first.id: .init(timespec()), second.id: .init(timespec())],
+            scanDifferences: [:]
         )
         let gate = AsyncStream<Void>.makeStream()
         var attemptedIDs: [String] = []
@@ -335,7 +393,7 @@ struct TrashFlowControllerTests {
         controller?.startPermanentDeletion(
             [first, second],
             batch: batch,
-            delete: { node, _, _ in
+            delete: { node, _, _, _, _ in
                 attemptedIDs.append(node.id)
                 for await _ in gate.stream {}
                 if Task.isCancelled, !firstItemFinishes { return .incomplete(error: CancellationError()) }

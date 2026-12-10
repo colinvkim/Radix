@@ -24,6 +24,7 @@ extension ScanSnapshot {
             target: target,
             treeStore: treeStore,
             startedAt: startedAt,
+            treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
             scanWarnings: scanWarnings,
             isComplete: isComplete,

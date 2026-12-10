@@ -285,9 +285,24 @@ struct DiscardPileTrashConfirmationSheet: View {
                 if hasItems {
                     Section(itemsTitle) {
                         ForEach(selection.nodes) { node in
-                            let resolvedURL = selection.discardPileBatch?.resolvedURLsByOperationID[node.id]
-                            Text(verbatim: (deletesPermanently ? resolvedURL ?? node.url : node.url).path)
-                                .fixedSize(horizontal: false, vertical: true)
+                            let batch = selection.discardPileBatch
+                            let resolvedURL = batch?.resolvedURLsByOperationID[node.id]
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: (deletesPermanently ? resolvedURL ?? node.url : node.url).path)
+                                Group {
+                                    switch batch?.scanDifferences[node.id] {
+                                    case .changed?:
+                                        Text("Changed after the scan. Its current contents will be deleted.")
+                                    case .unverifiable?:
+                                        Text("Radix can’t check this volume for changes after the scan. Its current contents will be deleted.")
+                                    case nil:
+                                        EmptyView()
+                                    }
+                                }
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
