@@ -4,6 +4,7 @@ import SwiftUI
 
 @main
 struct RadixApp: App {
+    @NSApplicationDelegateAdaptor(RadixAppDelegate.self) private var appDelegate
     @StateObject private var appModel = AppModel()
     @StateObject private var softwareUpdates: SoftwareUpdateModel
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
@@ -25,6 +26,7 @@ struct RadixApp: App {
             ContentView()
                 .environmentObject(appModel)
                 .frame(minWidth: 1180, maxWidth: .infinity, minHeight: 620, maxHeight: .infinity)
+                .onAppear { appDelegate.appModel = appModel }
         }
         .onChange(of: appearance, initial: true) { appearance.apply() }
         .defaultSize(width: 1480, height: 820)

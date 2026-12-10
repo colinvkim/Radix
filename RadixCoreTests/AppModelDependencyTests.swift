@@ -2376,6 +2376,44 @@ struct AppModelDependencyTests {
         try await waitUntil("queued archive opens after cloud cleanup") { model.pendingImportPreview?.archiveURL == archiveURL }
     }
 
+    @Test
+    func testClosingWindowFinishesConfirmedPermanentDeletion() async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let folderURL = fixture.appending(path: "folder", directoryHint: .isDirectory)
+        try manager.createDirectory(at: folderURL.appending(path: "nested"), withIntermediateDirectories: true)
+        try Data([1]).write(to: folderURL.appending(path: "nested/file.txt"))
+        let folder = makeTestDirectoryNode(
+            id: folderURL.path, name: folderURL.lastPathComponent, children: [],
+            fileIdentity: try ScanMetadataLoader().fileSystemIdentity(at: folderURL)
+        )
+        let root = makeTestDirectoryNode(id: fixture.path, name: fixture.lastPathComponent, children: [folder])
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: [folder]])
+        let gate = AsyncStream<Void>.makeStream()
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { SystemIntegration.verifyTrashIdentity($0) }
+        actions.deletePermanently = { node, url, verifyCoveredMarks in
+            for await _ in gate.stream {}
+            return try await PermanentDeletion.remove(node, at: url, verifiedCoveredMarks: verifyCoveredMarks)
+        }
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
+        try #require(model.addNodesToDiscardPile([folder]))
+        await model.requestDiscardPileCleanup(.deletePermanently)
+        model.confirmPendingCleanup(.deletePermanently)
+        let deletion = try #require(model.trashFlow.confirmedPermanentDeletion)
+
+        model.suspendMainWindowActivity()
+        gate.continuation.finish()
+        await deletion.value
+
+        #expect(!manager.fileExists(atPath: folderURL.path))
+        #expect(model.discardPile.isEmpty)
+    }
+
     enum CleanupWindowState: CaseIterable {
         case active, closed, backgroundWithScan
     }
@@ -2408,7 +2446,6 @@ struct AppModelDependencyTests {
             deletionStarted = true
             if window != .active {
                 for await _ in deletion.stream {}
-                if Task.isCancelled { return .incomplete(error: CancellationError()) }
             }
             return .incomplete(error: FileActionError.unsupported)
         }
@@ -2444,7 +2481,6 @@ struct AppModelDependencyTests {
             try await waitUntil { !model.trashFlow.isMovingFiles }
             if window == .closed {
                 #expect(scanService.requests.count == 1)
-                #expect(model.lastErrorMessage == nil)
             } else {
                 // A late result from the overlapping scan still contains the deleted file.
                 scanService.yield(.finished(initialSnapshot), scanIndex: 1)
@@ -2459,10 +2495,8 @@ struct AppModelDependencyTests {
 
         let refreshIndex = window == .backgroundWithScan ? 2 : 1
         try await waitUntil("refresh can publish after partial deletion") { scanService.requests.count == refreshIndex + 1 }
-        if window != .closed {
-            try #require(model.presentationCoordinator.activeDialog == .error)
-            model.dismissErrorPresentation()
-        }
+        try #require(model.presentationCoordinator.activeDialog == .error)
+        model.dismissErrorPresentation()
         scanService.yield(.finished(snapshot(children: [remaining])), scanIndex: refreshIndex)
         scanService.finish(scanIndex: refreshIndex)
         try await waitUntil("folder is visible with only its surviving child") {
