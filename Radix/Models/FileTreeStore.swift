@@ -346,15 +346,15 @@ nonisolated struct FileTreeStore: Sendable {
         }
     }
 
-    private struct NodeMembership: Sendable {
+    struct NodeMembership: Sendable {
         private var words: [UInt64]
 
-        init(nodeCapacity: Int) {
+        fileprivate init(nodeCapacity: Int) {
             words = Array(repeating: 0, count: (nodeCapacity + 63) / 64)
         }
 
         @discardableResult
-        mutating func insert(_ index: FileTreeNodeIndex) -> Bool {
+        fileprivate mutating func insert(_ index: FileTreeNodeIndex) -> Bool {
             let offset = Int(index.rawValue)
             let wordIndex = offset >> 6
             let mask = UInt64(1) << UInt64(offset & 63)
@@ -1605,6 +1605,25 @@ nonisolated struct FileTreeStore: Sendable {
             guard let parentIndex = parentIndex(of: cursor) else { return false }
             cursor = parentIndex
         }
+    }
+
+    nonisolated func subtreeMembership(
+        rootedAt nodeIDs: Set<String>,
+        cancellationCheck: () throws -> Void
+    ) rethrows -> NodeMembership {
+        var stack = nodeIDs.compactMap { nodeIndex(id: $0) }
+        var membership = NodeMembership(nodeCapacity: stack.isEmpty ? 0 : nodeRecords.count)
+        var visitedCount = 0
+        while let index = stack.popLast() {
+            if visitedCount.isMultiple(of: 256) {
+                try cancellationCheck()
+            }
+            visitedCount += 1
+            if membership.insert(index) {
+                stack.append(contentsOf: activeChildren(of: index))
+            }
+        }
+        return membership
     }
 
     nonisolated func preparedNodeSet(for nodeIDs: Set<String>) -> PreparedFileTreeNodeSet {
