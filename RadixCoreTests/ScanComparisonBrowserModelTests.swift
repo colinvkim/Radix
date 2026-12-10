@@ -49,6 +49,27 @@ struct ScanComparisonBrowserModelTests {
     }
 
     @Test
+    func testSelectedRowFollowsSingleSelectionInDisplayedRows() async throws {
+        let model = ScanComparisonBrowserModel(searchDebounceNanoseconds: 0)
+        let rows = [makeRow("first.txt"), makeRow("second.txt")]
+        let comparisonID = UUID()
+
+        model.refresh(comparisonID: comparisonID, rows: rows, changeTree: .empty, query: query(""))
+        try await waitUntil { model.displayedRows.count == 2 }
+
+        model.selection = [rows[1].id]
+        #expect(model.selectedRow == rows[1])
+        model.selection = Set(rows.map(\.id))
+        #expect(model.selectedRow == nil)
+
+        model.selection = [rows[0].id]
+        #expect(model.selectedRow == rows[0])
+        model.refresh(comparisonID: comparisonID, rows: rows, changeTree: .empty, query: query("second"))
+        try await waitUntil { model.displayedRows.map(\.name) == ["second.txt"] }
+        #expect(model.selectedRow == nil)
+    }
+
+    @Test
     func testOlderCancelledRefreshCannotOverwriteNewerResult() async throws {
         let gate = ComparisonProcessorGate()
         let model = ScanComparisonBrowserModel(

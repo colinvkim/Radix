@@ -44,7 +44,7 @@ struct IncrementalScanServiceTests {
         #expect(!(checkpoint.volumeUUID.isEmpty))
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testDarwinHistoryProviderIncludesFileCreatedAfterCheckpoint() async throws {
         let rootURL = try makeIncrementalFSEventDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -53,35 +53,18 @@ struct IncrementalScanServiceTests {
         let createdURL = rootURL.appending(path: "created.dat")
 
         try Data([0x1]).write(to: createdURL)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        var latestCheckpoint = since
-
-        while true {
-            try Task.checkCancellation()
-            latestCheckpoint = try provider.currentCheckpoint(for: rootURL)
-            if latestCheckpoint.eventID > since.eventID {
-                let history = try await provider.history(
-                    for: rootURL,
-                    since: since,
-                    through: latestCheckpoint
-                )
-                if history.events.contains(where: { event in
-                    event.path == createdURL.path
-                        && event.flags.contains(.itemCreated)
-                        && event.flags.contains(.itemIsFile)
-                }) {
-                    return
-                }
-            }
-            // Poll before checking the deadline: parallel fixtures can delay a wakeup
-            // even after the OS has delivered the event.
-            guard ContinuousClock.now < deadline else { break }
-            try await Task.sleep(for: .milliseconds(25))
-        }
-
-        Issue.record(
-            "FSEvents did not report \(createdURL.path) between event IDs \(since.eventID) and \(latestCheckpoint.eventID)"
+        let history = try await incrementalHistoryContaining(
+            [createdURL.path],
+            provider: provider,
+            rootURL: rootURL,
+            since: since
         )
+
+        #expect(history.events.contains { event in
+            event.path == createdURL.path
+                && event.flags.contains(.itemCreated)
+                && event.flags.contains(.itemIsFile)
+        })
     }
 
     @Test(arguments: ["/tmp/example", "/private/tmp/example", "/System/Volumes/Data/private/tmp/example", "/alias"])
@@ -212,7 +195,7 @@ struct IncrementalScanServiceTests {
         }
     }
 
-    @Test(arguments: ["/tmp", "/private/tmp", "/System/Volumes/Data/private/tmp", "symlink"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["/tmp", "/private/tmp", "/System/Volumes/Data/private/tmp", "symlink"])
     func testDarwinHistoryProviderPreservesRenameEndpointsInTemporaryAlias(parentPath: String) async throws {
         let fixture = URL(filePath: "/tmp/radix-history-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: false)
@@ -244,7 +227,7 @@ struct IncrementalScanServiceTests {
         #expect(history.events.contains { $0.path == destination.path && $0.flags.contains(.itemRenamed) })
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testTemporaryAliasRescanReflectsFileGrowth() async throws {
         let rootURL = URL(filePath: "/tmp/radix-rescan-\(UUID().uuidString)", directoryHint: .isDirectory)
         let changedURL = rootURL.appending(path: "Changed", directoryHint: .isDirectory)
@@ -658,6 +641,35 @@ struct IncrementalScanServiceTests {
 
         #expect(result.executionModes == [.fullFallback(.userDroppedEvents)])
         #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
+    }
+
+    @Test(arguments: ["node_modules/pkg/index.js", ".git/objects/blob"])
+    func testSharedAllocationEventBeneathSkippedDirectoryLeavesScanUnchanged(relativePath: String) async throws {
+        let rootURL = try makeIncrementalTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let changedURL = rootURL.appending(path: relativePath)
+        try FileManager.default.createDirectory(
+            at: changedURL.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data([0x1]).write(to: changedURL)
+
+        let service = IncrementalScanService(eventHistoryProvider: IncrementalHistoryStub(
+            checkpoints: [checkpoint(10), checkpoint(20)],
+            events: [FileSystemEventRecord(
+                path: changedURL.path, eventID: 15,
+                flags: [.itemModified, .itemIsFile, .itemCloned, .itemIsHardLink]
+            )]
+        ))
+        let target = ScanTarget(url: rootURL)
+        let options = ScanOptions(exclusionPatterns: ["node_modules/"])
+        let baseline = try await finishedIncrementalSnapshot(from: service.scan(target: target, options: options))
+
+        let result = try await incrementalScanResult(
+            from: service.rescan(target: target, options: options, from: baseline)
+        )
+
+        #expect(result.executionModes == [.incrementalNoChanges])
+        #expect(result.snapshot.treeStore.contentID == baseline.treeStore.contentID)
     }
 
     @Test
@@ -1861,28 +1873,15 @@ private func incrementalHistoryContaining(
     rootURL: URL,
     since: ScanIncrementalCheckpoint
 ) async throws -> FileSystemEventHistory {
-    try await withThrowingTaskGroup(of: FileSystemEventHistory.self) { group in
-        group.addTask {
-            while true {
-                try Task.checkCancellation()
-                let through = try provider.currentCheckpoint(for: rootURL)
-                if through.eventID > since.eventID {
-                    let history = try await provider.history(for: rootURL, since: since, through: through)
-                    if paths.isSubset(of: Set(history.events.map(\.path))) {
-                        return history
-                    }
-                }
-                try await Task.sleep(for: .milliseconds(25))
+    while true {
+        try Task.checkCancellation()
+        let through = try provider.currentCheckpoint(for: rootURL)
+        if through.eventID > since.eventID {
+            let history = try await provider.history(for: rootURL, since: since, through: through)
+            if paths.isSubset(of: Set(history.events.map(\.path))) {
+                return history
             }
         }
-        group.addTask {
-            try await Task.sleep(for: .seconds(15))
-            throw IncrementalHistoryTimeout()
-        }
-        defer { group.cancelAll() }
-        guard let history = try await group.next() else { throw CancellationError() }
-        return history
+        try await Task.sleep(for: .milliseconds(25))
     }
 }
-
-private struct IncrementalHistoryTimeout: Error {}

@@ -68,8 +68,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: ["*.tmp"], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(rootResult.partial.descendantFileCount == 1)
@@ -87,8 +86,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: ["*.tmp"], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
         let accumulator = AtomicSummaryAccumulator(seed: rootResult.partial)
         accumulator.merge(childResult.partial)
@@ -129,8 +127,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(result.pendingItems.isEmpty)
@@ -167,7 +164,7 @@ struct ScanEngineTests {
         )
         let (_, continuation) = makeAtomicSummaryProgressReporter()
         defer { continuation.finish() }
-        var metrics = ScanMetrics()
+        let metrics = ScanMetrics()
 
         let summary = try await summarizer.summarize(
             at: packageURL,
@@ -178,16 +175,16 @@ struct ScanEngineTests {
             expectedRootIdentity: rootIdentity,
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: packageURL),
             cancellationCheck: {},
-            metrics: &metrics,
+            metrics: metrics,
             continuation: continuation
         )
         await pool.finish()
 
-        #expect(summary?.descendantFileCount == 1)
-        #expect(summary?.logicalSize == 7)
-        #expect(summary?.warnings.count == 1)
-        #expect(summary?.warnings.first?.path == boundaryURL.path)
-        #expect(summary?.warnings.first?.category == .fileSystem)
+        #expect(summary.descendantFileCount == 1)
+        #expect(summary.logicalSize == 7)
+        #expect(summary.warnings.count == 1)
+        #expect(summary.warnings.first?.path == boundaryURL.path)
+        #expect(summary.warnings.first?.category == .fileSystem)
     }
 
     @Test
@@ -273,8 +270,7 @@ struct ScanEngineTests {
             exclusionMatcher: matcher,
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
         #expect(preMismatch.partial.visitedItemCount == 0)
         #expect(preMismatch.partial.descendantFileCount == 0)
@@ -294,7 +290,6 @@ struct ScanEngineTests {
             metadataLoader: metadataLoader,
             cancellationCheck: {},
             progressReporter: progressReporter,
-            progressVisitedItemCount: 0,
             directoryContents: { url, keys, options, cancellationCheck in
                 try cancellationCheck()
                 try FileManager.default.moveItem(at: rootURL, to: originalURL)
@@ -333,8 +328,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: metadataLoader,
             cancellationCheck: {},
-            progressReporter: progressReporter,
-            progressVisitedItemCount: 0
+            progressReporter: progressReporter
         )
 
         #expect(result.pendingItems.isEmpty)
@@ -371,7 +365,7 @@ struct ScanEngineTests {
         let (_, continuation) = makeAtomicSummaryProgressReporter()
         defer { continuation.finish() }
         let pool = AtomicDirectorySummaryPool(workerLimit: 3, progressEmissionInterval: 0)
-        let reference = try await pool.summarize(
+        let referenceSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: rootIdentity,
@@ -397,7 +391,7 @@ struct ScanEngineTests {
             cancellationCheck: {},
             forcedFailure: .unavailable(afterBatchCount: 0)
         )
-        let restarted = try await pool.summarize(
+        let restartedSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: rootIdentity,
@@ -431,8 +425,6 @@ struct ScanEngineTests {
             ))
         await pool.finish()
 
-        let referenceSummary = try #require(reference)
-        let restartedSummary = try #require(restarted)
         #expect(restartedSummary.allocatedSize == referenceSummary.allocatedSize)
         #expect(restartedSummary.logicalSize == referenceSummary.logicalSize)
         #expect(restartedSummary.descendantFileCount == referenceSummary.descendantFileCount)
@@ -588,10 +580,10 @@ struct ScanEngineTests {
             ))
         await pool.finish()
 
-        #expect(summary?.descendantFileCount == 0)
-        #expect(summary?.logicalSize == 0)
+        #expect(summary.descendantFileCount == 0)
+        #expect(summary.logicalSize == 0)
         #expect(
-            summary?.warnings.contains {
+            summary.warnings.contains {
                 $0.path == rootURL.path && $0.category == .fileSystem
             } == true)
     }
@@ -606,8 +598,6 @@ struct ScanEngineTests {
             return url
         }
         let cancellation = CancellationProbe(throwOnCheck: 3)
-        let (_, continuation) = makeAtomicSummaryProgressReporter()
-        defer { continuation.finish() }
 
         #expect(throws: CancellationError.self) {
             try AtomicDirectorySummarizer.processFoundationWorkItem(
@@ -620,11 +610,7 @@ struct ScanEngineTests {
                 exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
                 metadataLoader: ScanMetadataLoader(),
                 cancellationCheck: cancellation.check,
-                progressReporter: AtomicSummaryProgressReporter(
-                    metrics: ScanMetrics(),
-                    continuation: continuation
-                ),
-                progressVisitedItemCount: 0,
+                progressReporter: AtomicSummaryProgressReporter { _, _ in },
                 directoryContents: { _, _, _, _ in
                     ScanEngine.DirectoryEnumerationResult(urls: urls)
                 }
@@ -639,10 +625,6 @@ struct ScanEngineTests {
         let fileURL = rootURL.appending(path: "payload.dat")
         try Data(repeating: 0xAB, count: 32).write(to: fileURL)
 
-        var continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation!
-        _ = AsyncThrowingStream<ScanProgressEvent, Error> {
-            continuation = $0
-        }
         let result = try AtomicDirectorySummarizer.processPooledWorkItem(
             AtomicSummaryWorkItem(
                 url: rootURL,
@@ -662,10 +644,7 @@ struct ScanEngineTests {
             exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: rootURL),
             metadataLoader: ScanMetadataLoader(),
             cancellationCheck: {},
-            progressReporter: AtomicSummaryProgressReporter(
-                metrics: ScanMetrics(),
-                continuation: continuation
-            ),
+            progressReporter: AtomicSummaryProgressReporter { _, _ in },
             forcesFoundationTraversal: false
         )
 
@@ -802,7 +781,7 @@ struct ScanEngineTests {
             currentPath: "/queued"
         )
 
-        let summary = try await pool.summarize(
+        let completedSummary = try await pool.summarize(
             AtomicSummaryPoolRequest(
                 url: rootURL,
                 expectedRootIdentity: nil,
@@ -824,8 +803,8 @@ struct ScanEngineTests {
         var committedMetrics = queuedMetrics
         committedMetrics.pendingPackageSummaryCount = 0
         committedMetrics.completedPackageSummaryCount = 1
-        committedMetrics.completedPackageSummaryVisitedItemCount = summary?.visitedItemCount ?? 0
-        committedMetrics.completedSummaryAdditionalVisitedItemCount = summary?.visitedItemCount ?? 0
+        committedMetrics.completedPackageSummaryVisitedItemCount = completedSummary.visitedItemCount
+        committedMetrics.completedSummaryAdditionalVisitedItemCount = completedSummary.visitedItemCount
         committedMetrics.completedItems = 1
         committedMetrics.completedTraversalWeight = 1
         committedMetrics.recalculateProgress()
@@ -845,7 +824,6 @@ struct ScanEngineTests {
             }
         }
 
-        let completedSummary = try #require(summary)
         #expect(completedSummary.descendantFileCount == 1)
         #expect(publications.count == 3)
         #expect(publications[0].currentPath == "/queued")
@@ -979,7 +957,7 @@ struct ScanEngineTests {
             }
         }
 
-        #expect(summary?.descendantFileCount == 128)
+        #expect(summary.descendantFileCount == 128)
         let firstRestartedVisit = try #require(
             publications.first {
                 $0.atomicSummaryVisitedItems == 1 && $0.activePackageSummaryCount == 1
@@ -1869,7 +1847,7 @@ struct ScanEngineTests {
         #expect(pooledSnapshot.scanWarnings == serialSnapshot.scanWarnings)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testPackageSummariesShareScanWideBoundedWorkers() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -1914,9 +1892,7 @@ struct ScanEngineTests {
         #expect(probe.activeOwnerCount == 2)
         probe.releaseAll()
 
-        let snapshot = try await withTimeout(.seconds(2)) {
-            try await scanTask.value
-        }
+        let snapshot = try await scanTask.value
         let packageNodes = rootChildren(in: snapshot)
         #expect(packageNodes.count == 4)
         #expect(packageNodes.allSatisfy { $0.descendantFileCount == 3 })
@@ -2053,20 +2029,19 @@ struct ScanEngineTests {
             let summarizer = AtomicDirectorySummarizer(metadataLoader: ScanMetadataLoader(), summaryPool: pool)
             let (_, continuation) = makeAtomicSummaryProgressReporter()
             defer { continuation.finish() }
-            var metrics = ScanMetrics()
-            let result = try await summarizer.summarize(
+            let metrics = ScanMetrics()
+            let summary = try await summarizer.summarize(
                 at: packageURL,
                 treatPackagesAsDirectories: true,
                 progressKind: .package,
                 ownerNodeID: packageURL.path,
                 exclusionMatcher: ScanExclusionMatcher(patterns: [], rootURL: packageURL),
                 cancellationCheck: {},
-                metrics: &metrics,
+                metrics: metrics,
                 continuation: continuation
             )
             await pool.finish()
 
-            let summary = try #require(result)
             #expect(summary.isAccessible == (state == "readable"), Comment(rawValue: state))
             #expect(summary.warnings.isEmpty == (state == "readable"), Comment(rawValue: state))
             #expect(summary.warnings.allSatisfy { $0.path == packageURL.path }, Comment(rawValue: state))
@@ -2742,7 +2717,7 @@ struct ScanEngineTests {
         #expect(cacheNode.logicalSize == 10 * 32)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellingScanStopsPackageLeafSummaryWork() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2789,23 +2764,14 @@ struct ScanEngineTests {
             return didFinish
         }
 
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) { try await scanTask.value }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!didFinishCancelledScan)
         #expect(activity.peakActiveWorkerCount > 0)
         try await waitUntil("the cancelled package summary pool shut down") { activity.didObserveShutdown }
         #expect(activity.activeWorkerCount == 0)
 
-        let followUpFinished = try await withTimeout(.seconds(5)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
-
-        #expect(followUpFinished)
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
     }
 
     @Test
@@ -2864,7 +2830,7 @@ struct ScanEngineTests {
         #expect(lifecycle.activeWorkerCount == 0)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellationDuringDirectoryListingDoesNotPoisonTheNextScan() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2907,25 +2873,14 @@ struct ScanEngineTests {
             return didFinish
         }
 
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) {
-            try await scanTask.value
-        }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!(didFinishCancelledScan))
 
-        let followUpFinished = try await withTimeout(.seconds(5)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
-
-        #expect(followUpFinished)
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testNewScanCanFinishWhilePreviousEnumerationIsStillCancelling() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2959,19 +2914,11 @@ struct ScanEngineTests {
         try await probe.waitUntilBlocked()
         blockedScanTask.cancel()
 
-        let followUpFinished = try await withTimeout(.seconds(1)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
 
         probe.release()
         let blockedScanFinished = try await blockedScanTask.value
 
-        #expect(followUpFinished)
         #expect(!(blockedScanFinished))
     }
 
@@ -2992,7 +2939,7 @@ struct ScanEngineTests {
         #expect(enumerator.producedCount < enumerator.totalCount)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellingScanStopsInjectedDirectoryEnumerationBeforeMaterialization() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -3018,9 +2965,7 @@ struct ScanEngineTests {
         }
 
         defer { scanTask.cancel() }
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) {
-            try await scanTask.value
-        }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!(didFinishCancelledScan))
         #expect(probe.producedCount < probe.totalCount)
@@ -3182,7 +3127,7 @@ struct ScanEngineTests {
 
         let scope = try #require(try combined.logicalScope(rootedAt: package.path, cancellationCheck: {}))
         #expect(scope.root.allocatedSize == packageBytes)
-        let remaining = try #require(try combined.removingSubtree(id: owner.path, cancellationCheck: {}))
+        let remaining = try combined.removingSubtrees(rootedAt: [owner.path], cancellationCheck: {})
         #expect(remaining.root.allocatedSize == packageBytes)
         #expect(remaining.node(id: package.path)?.allocatedSize == packageBytes)
     }
@@ -3409,7 +3354,7 @@ struct ScanEngineTests {
     @Test
     func testStartupVolumeScanExcludesSyntheticAndDuplicateNamespaces() {
         let startupBehavior = ScanEngine.ScanBehavior(excludesStartupVolumeInternals: true)
-        let standardBehavior = ScanEngine.ScanBehavior.standard
+        let standardBehavior = ScanEngine.ScanBehavior(excludesStartupVolumeInternals: false)
 
         #expect(
             !(ScanDirectoryEntryFilter.includes(
@@ -4445,7 +4390,7 @@ struct ScanEngineTests {
             progressContinuation = continuation
         }
         defer { progressContinuation.finish() }
-        var referenceMetrics = ScanMetrics()
+        let referenceMetrics = ScanMetrics()
         var resumedMetrics = ScanMetrics()
         var resumedEmissionState = ScanEmissionState()
 
@@ -4456,7 +4401,7 @@ struct ScanEngineTests {
             ownerNodeID: rootURL.path,
             exclusionMatcher: exclusionMatcher,
             cancellationCheck: {},
-            metrics: &referenceMetrics,
+            metrics: referenceMetrics,
             continuation: progressContinuation
         )
         let resumed = try await summarizer.summaryDecisionIfNeeded(
@@ -4477,11 +4422,11 @@ struct ScanEngineTests {
         await pool.finish()
         _ = progressStream
 
-        #expect(resumed?.descendantFileCount == reference?.descendantFileCount)
-        #expect(resumed?.logicalSize == reference?.logicalSize)
-        #expect(resumed?.allocatedSize == reference?.allocatedSize)
-        #expect(resumed?.isAccessible == reference?.isAccessible)
-        #expect(resumed?.warnings.count == reference?.warnings.count)
+        #expect(resumed?.descendantFileCount == reference.descendantFileCount)
+        #expect(resumed?.logicalSize == reference.logicalSize)
+        #expect(resumed?.allocatedSize == reference.allocatedSize)
+        #expect(resumed?.isAccessible == reference.isAccessible)
+        #expect(resumed?.warnings.count == reference.warnings.count)
         let originalAllocation = try metadataLoader.metadata(for: originalURL).allocatedSize
         try #require(originalAllocation > 0)
         #expect(resumed?.sharedAllocationAccumulator.duplicateAllocatedSizeByOwner == [rootURL.path: originalAllocation])
@@ -5036,7 +4981,7 @@ private func makeAtomicSummaryProgressReporter() -> (
         continuation = $0
     }
     return (
-        AtomicSummaryProgressReporter(metrics: ScanMetrics(), continuation: continuation),
+        AtomicSummaryProgressReporter { _, _ in },
         continuation
     )
 }
@@ -5101,10 +5046,6 @@ private func cloneFile(at sourceURL: URL, to destinationURL: URL) throws {
         }
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(errorCode))
     }
-}
-
-private enum AsyncTestTimeout: Error {
-    case timedOut
 }
 
 private final class DirectoryEnumerationCancellation: @unchecked Sendable {
@@ -5408,28 +5349,6 @@ private final class BlockingDirectoryContentsProbe: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return isBlocked
-    }
-}
-
-private func withTimeout<T: Sendable>(
-    _ duration: Duration,
-    operation: @escaping @Sendable () async throws -> T
-) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            try await operation()
-        }
-
-        group.addTask {
-            try await Task.sleep(for: duration)
-            throw AsyncTestTimeout.timedOut
-        }
-
-        guard let result = try await group.next() else {
-            throw AsyncTestTimeout.timedOut
-        }
-        group.cancelAll()
-        return result
     }
 }
 

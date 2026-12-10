@@ -54,28 +54,12 @@ nonisolated struct FileSystemEventRecord: Codable, Hashable, Sendable {
     let path: String
     let eventID: UInt64
     let flags: FileSystemEventFlags
-
-    init(path: String, eventID: UInt64, flags: FileSystemEventFlags) {
-        self.path = path
-        self.eventID = eventID
-        self.flags = flags
-    }
 }
 
 nonisolated struct FileSystemEventHistory: Sendable {
     let since: ScanIncrementalCheckpoint
     let through: ScanIncrementalCheckpoint
     let events: [FileSystemEventRecord]
-
-    init(
-        since: ScanIncrementalCheckpoint,
-        through: ScanIncrementalCheckpoint,
-        events: [FileSystemEventRecord]
-    ) {
-        self.since = since
-        self.through = through
-        self.events = events
-    }
 }
 
 nonisolated enum IncrementalRescanFallbackReason: String, Codable, Hashable, Sendable {

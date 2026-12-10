@@ -24,7 +24,7 @@ struct WorkspaceHeaderView: View {
                         }
                     }
 
-                    Text(statusSubtitle)
+                    Text(snapshot.target.url.path)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
@@ -68,10 +68,6 @@ struct WorkspaceHeaderView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
-    }
-
-    private var statusSubtitle: String {
-        snapshot.target.url.path
     }
 
     private var metrics: some View {
@@ -134,52 +130,36 @@ private struct MetricStrip: View {
     let openFullDiskAccessSettings: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                metricRow
-            }
-
-            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                GridRow {
-                    WorkspaceMetricView(title: String(localized: "Scanned", comment: "Workspace metric label for allocated storage scanned."), value: RadixFormatters.size(displayedAllocatedSize))
-                    WorkspaceMetricView(title: String(localized: "Files", comment: "Workspace metric label for file count."), value: "\(displayedFileCount)")
-                }
-
-                GridRow {
-                    WorkspaceMetricView(title: String(localized: "Folders", comment: "Workspace metric label for folder count."), value: "\(displayedDirectoryCount)")
-                    warningsMetric
-                }
-            }
-        }
-    }
-
-    private var metricRow: some View {
-        Group {
-            WorkspaceMetricView(title: String(localized: "Scanned", comment: "Workspace metric label for allocated storage scanned."), value: RadixFormatters.size(displayedAllocatedSize))
-            WorkspaceMetricView(title: String(localized: "Files", comment: "Workspace metric label for file count."), value: "\(displayedFileCount)")
-            WorkspaceMetricView(title: String(localized: "Folders", comment: "Workspace metric label for folder count."), value: "\(displayedDirectoryCount)")
-            warningsMetric
-        }
-    }
-
-    private var warningsMetric: some View {
-        WorkspaceWarningsMetric(
+        let stats = snapshot.aggregateStats
+        let scanned = WorkspaceMetricView(title: String(localized: "Scanned", comment: "Workspace metric label for allocated storage scanned."), value: RadixFormatters.size(stats.totalAllocatedSize))
+        let files = WorkspaceMetricView(title: String(localized: "Files", comment: "Workspace metric label for file count."), value: "\(stats.fileCount)")
+        let folders = WorkspaceMetricView(title: String(localized: "Folders", comment: "Workspace metric label for folder count."), value: "\(stats.directoryCount)")
+        let warnings = WorkspaceWarningsMetric(
             snapshot: snapshot,
             fullDiskAccessStatus: fullDiskAccessStatus,
             openFullDiskAccessSettings: openFullDiskAccessSettings
         )
-    }
 
-    private var displayedFileCount: Int {
-        snapshot.aggregateStats.fileCount
-    }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                scanned
+                files
+                folders
+                warnings
+            }
 
-    private var displayedDirectoryCount: Int {
-        snapshot.aggregateStats.directoryCount
-    }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
+                GridRow {
+                    scanned
+                    files
+                }
 
-    private var displayedAllocatedSize: Int64 {
-        snapshot.aggregateStats.totalAllocatedSize
+                GridRow {
+                    folders
+                    warnings
+                }
+            }
+        }
     }
 }
 

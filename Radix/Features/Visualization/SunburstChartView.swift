@@ -71,7 +71,7 @@ struct SunburstChartView: View {
         _chartModel = StateObject(wrappedValue: chartModel())
     }
 
-    private var displayedNode: FileNodeRecord? {
+    private var displayedNode: FileNodeRecord {
         if isHoveringCenter, let parentNode {
             return parentNode
         }
@@ -199,7 +199,7 @@ struct SunburstChartView: View {
             }
             .contentShape(Rectangle())
             .overlay {
-                SunburstInteractionOverlay(
+                ChartInteractionOverlay(
                     attachViewport: viewport.attach,
                     onHover: { location in
                         guard layoutPresentation.canUseRenderedLayout else { return }
@@ -275,21 +275,16 @@ struct SunburstChartView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
-            .clipped()
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Disk usage chart")
-            .accessibilityValue(accessibilityValue)
-            .accessibilityHint(accessibilityHint)
-            .accessibilityAction(named: String(localized: "Zoom In", comment: "Accessibility action for zooming into the disk map.")) {
-                handleViewportAction(.zoomIn, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Zoom Out", comment: "Accessibility action for zooming out of the disk map.")) {
-                handleViewportAction(.zoomOut, in: baseChartFrame)
-            }
-            .accessibilityAction(named: String(localized: "Reset Zoom", comment: "Accessibility action for resetting the disk map zoom.")) {
-                handleViewportAction(.reset, in: baseChartFrame)
-            }
-            .overlay(alignment: .topLeading) {
+            .chartViewportChrome(
+                accessibilityLabel: Text("Disk usage chart"),
+                accessibilityValue: accessibilityValue,
+                accessibilityHint: Text(accessibilityHint),
+                transform: viewport.transform,
+                canAdjustViewport: canAdjustViewport,
+                layoutFailure: layoutPresentation.showsFailure ? chartModel.layoutReadiness.failure : nil,
+                retryLayout: { layoutRetryGeneration += 1 },
+                performViewportAction: { handleViewportAction($0, in: baseChartFrame) }
+            ) {
                 if let hoverSummary {
                     FloatingSummaryCard(summary: hoverSummary)
                         .padding(.top, 16)
@@ -297,25 +292,6 @@ struct SunburstChartView: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         .transition(.opacity)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
-                if canAdjustViewport {
-                    ChartViewportControls(transform: viewport.transform) { action in
-                        handleViewportAction(action, in: baseChartFrame)
-                    }
-                    .padding(.top, 16)
-                    .padding(.trailing, 18)
-                }
-            }
-            .overlay(alignment: .bottom) {
-                if let layoutError = chartModel.layoutReadiness.failure,
-                   layoutPresentation.showsFailure {
-                    ChartLayoutFailureBanner(failure: layoutError) {
-                        layoutRetryGeneration += 1
-                    }
-                    .padding(18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .animation(chartTransitionAnimation, value: chartModel.renderedLayoutVersion)
@@ -326,9 +302,6 @@ struct SunburstChartView: View {
             }
             .onChange(of: layoutID, initial: true) { _, _ in
                 if viewport.reset(for: layoutID) { clearHover() }
-            }
-            .focusedSceneValue(\.chartViewportAction) { action in
-                handleViewportAction(action, in: baseChartFrame)
             }
             .task(id: layoutTaskID) {
                 await chartModel.loadLayout(
@@ -345,8 +318,7 @@ struct SunburstChartView: View {
         _ direction: ChartSpatialSelectionDirection,
         in baseChartFrame: CGRect
     ) -> Bool {
-        guard layoutPresentationState.canUseRenderedLayout,
-              let segment = chartModel.keyboardSelection(
+        guard let segment = chartModel.keyboardSelection(
             from: selectedNodeID,
             moving: direction,
             excludingMovingToTrashNodeIDs: discardPileOverlay.movingToTrashNodeIDs
@@ -416,32 +388,22 @@ struct SunburstChartView: View {
             return
         }
 
-        guard let segment = hitTest(at: location, in: frame),
-              let nodeID = segment.nodeID else {
-            if clickCount == 1 {
-                onSelect(nil)
-            }
-            return
-        }
-
-        if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
-            if clickCount == 1 {
-                onSelect(nil)
-            }
-            return
-        }
-
-        if discardPileOverlay.isMovingToTrash(nodeID) {
-            return
-        }
-
-        if clickCount >= 2,
-           treeStore.node(id: nodeID)?.isDirectory == true {
-            onSegmentClick()
-            onZoom(nodeID)
-        } else {
+        switch ChartNodeClick.resolve(
+            nodeID: hitTest(at: location, in: frame)?.nodeID,
+            clickCount: clickCount,
+            discardPileOverlay: discardPileOverlay,
+            treeStore: treeStore
+        ) {
+        case .clearSelection:
+            onSelect(nil)
+        case let .select(nodeID):
             onSegmentClick()
             onSelect(nodeID)
+        case let .zoom(nodeID):
+            onSegmentClick()
+            onZoom(nodeID)
+        case nil:
+            break
         }
     }
 
@@ -450,7 +412,7 @@ struct SunburstChartView: View {
             return hoverSummary.accessibilityDescription
         }
 
-        let node = displayedNode ?? rootNode
+        let node = displayedNode
         let status = discardPileOverlay.role(for: node.id)?.statusText
             ?? node.itemKind(activeTarget: activeTarget)
         return String(localized: "\(node.displayName), \(RadixFormatters.size(node.allocatedSize)), \(status)", comment: "Accessibility value describing the selected sunburst segment.")
@@ -503,7 +465,7 @@ struct SunburstChartView: View {
         at location: CGPoint,
         in frame: CGRect,
         discardPileOverlay: DiscardPileVisualizationOverlay
-    ) -> SunburstFileDragItem? {
+    ) -> ChartFileDragItem? {
         guard let segment = hitTest(at: location, in: frame),
               let nodeID = segment.nodeID,
               discardPileOverlay.allowsChartNodeAction(for: nodeID),
@@ -513,9 +475,10 @@ struct SunburstChartView: View {
             return nil
         }
 
-        return SunburstFileDragItem(
+        return ChartFileDragItem(
             session: session,
-            segment: segment
+            imageSize: SunburstDragImage.size,
+            image: { _ in SunburstDragImage.image(for: segment) }
         )
     }
 

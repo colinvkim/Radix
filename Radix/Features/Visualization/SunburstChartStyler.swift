@@ -80,10 +80,6 @@ enum SunburstChartStyler {
         if segment.colorToken.role == .freeSpace {
             return Color(nsColor: .systemGray)
         }
-        if segment.colorToken.role == .aggregate {
-            return Color(nsColor: .tertiaryLabelColor)
-        }
-
         return SunburstColorResolver.color(for: segment.colorToken)
     }
 
@@ -91,7 +87,7 @@ enum SunburstChartStyler {
         if segment.colorToken.role == .freeSpace {
             return 0.34
         }
-        return max(0.24, 0.78 - (Double(segment.depth) * 0.09) - (segment.isAggregate ? 0.16 : 0))
+        return max(0.24, 0.78 - (Double(segment.depth) * 0.09))
     }
 
     private static func hoverFillOpacity(for segment: SunburstSegment) -> Double {

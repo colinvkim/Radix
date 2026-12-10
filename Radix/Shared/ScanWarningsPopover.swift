@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ScanWarningPresentation {
-    private enum Kind {
+    enum Kind {
         case incomplete
         case expectedMacOSProtection
         case fullDiskAccessMayHelp
@@ -16,7 +16,7 @@ struct ScanWarningPresentation {
 
     let selectionName: String
     let warnings: [ScanWarning]
-    private let kind: Kind
+    let kind: Kind
 
     init(
         selectionName: String,
@@ -81,22 +81,6 @@ struct ScanWarningPresentation {
             comment: "Inspector warning popover summary for skipped locations."
         )
     }
-
-    var suggestsFullDiskAccess: Bool {
-        kind == .fullDiskAccessMayHelp
-    }
-
-    var confirmsExpectedProtection: Bool {
-        kind == .expectedMacOSProtection
-    }
-
-    var fullDiskAccessIsEnabled: Bool {
-        kind == .fullDiskAccessEnabled
-    }
-
-    var describesHistoricalSavedScan: Bool {
-        kind == .savedScanHistorical
-    }
 }
 
 struct ScanWarningsPopover: View {
@@ -120,7 +104,8 @@ struct ScanWarningsPopover: View {
 
             warningList
 
-            if presentation.suggestsFullDiskAccess {
+            switch presentation.kind {
+            case .fullDiskAccessMayHelp:
                 Divider()
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -134,13 +119,13 @@ struct ScanWarningsPopover: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if presentation.confirmsExpectedProtection {
+            case .expectedMacOSProtection:
                 Divider()
 
                 Label("No Full Disk Access change is required.", systemImage: "checkmark.circle")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-            } else if presentation.fullDiskAccessIsEnabled {
+            case .fullDiskAccessEnabled:
                 Divider()
 
                 Label("Full Disk Access is enabled.", systemImage: "checkmark.circle")
@@ -151,7 +136,7 @@ struct ScanWarningsPopover: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if presentation.describesHistoricalSavedScan {
+            case .savedScanHistorical:
                 Divider()
 
                 Label("Saved scan", systemImage: "archivebox.fill")
@@ -162,6 +147,8 @@ struct ScanWarningsPopover: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            case .incomplete:
+                EmptyView()
             }
         }
         .padding(16)

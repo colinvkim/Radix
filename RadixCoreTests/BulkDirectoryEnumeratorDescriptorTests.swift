@@ -154,11 +154,14 @@ struct BulkDirectoryEnumeratorDescriptorTests {
                 cancellationCheck: {}
             ))
         let pathResult = try #require(pathResultValue)
-        let descriptor = try openDirectoryDescriptor(at: rootURL)
-        let handle = BulkDirectoryEnumerator.NativeDirectoryHandle(owning: descriptor)
+        let pool = ScanDirectoryDescriptorPool()
+        guard case .lease(let lease) = try pool.openRoot(at: rootURL) else {
+            Issue.record("Expected a descriptor lease for \(rootURL.path)")
+            return
+        }
         let cursor = try BulkDirectoryEnumerator.makeCursor(
             at: rootURL,
-            owning: handle,
+            borrowing: lease,
             includeHiddenFiles: true,
             metadataLoader: metadataLoader,
             cancellationCheck: {}
@@ -170,7 +173,6 @@ struct BulkDirectoryEnumeratorDescriptorTests {
             descriptorItemCount += batch.enumeratedItemCount
         }
 
-        #expect(!(handle.isOpen))
         #expect(descriptorItemCount == pathResult.enumeratedItemCount)
         let pathEntries = Dictionary(
             uniqueKeysWithValues: pathResult.entries.map {
@@ -204,41 +206,33 @@ struct BulkDirectoryEnumeratorDescriptorTests {
     }
 
     @Test
-    func testDescriptorCursorOwnsAndClosesHandleWhenDropped() throws {
+    func testCursorClosesOwnedDescriptorWhenDropped() throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         try Data([0x1]).write(to: rootURL.appending(path: "payload.bin"))
 
-        let descriptor = try openDirectoryDescriptor(at: rootURL)
-        let handle = BulkDirectoryEnumerator.NativeDirectoryHandle(owning: descriptor)
         var cursor: BulkDirectoryEnumerator.Cursor? = try BulkDirectoryEnumerator.makeCursor(
             at: rootURL,
-            owning: handle,
             includeHiddenFiles: true,
             metadataLoader: ScanMetadataLoader(),
             cancellationCheck: {}
         )
         _ = try cursor?.nextBatch(cancellationCheck: {})
+        #expect(try fixtureDescriptorCount(at: rootURL) == 1)
 
         cursor = nil
 
-        #expect(!(handle.isOpen))
-        errno = 0
-        #expect(fcntl(descriptor, F_GETFD) == -1)
-        #expect(errno == EBADF)
+        #expect(try fixtureDescriptorCount(at: rootURL) == 0)
     }
 
     @Test
-    func testDescriptorCursorClosesHandleOnUnsupportedFallback() throws {
+    func testCursorClosesOwnedDescriptorOnUnsupportedFallback() throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         try Data([0x1]).write(to: rootURL.appending(path: "payload.bin"))
 
-        let descriptor = try openDirectoryDescriptor(at: rootURL)
-        let handle = BulkDirectoryEnumerator.NativeDirectoryHandle(owning: descriptor)
         let cursor = try BulkDirectoryEnumerator.makeCursor(
             at: rootURL,
-            owning: handle,
             includeHiddenFiles: true,
             metadataLoader: ScanMetadataLoader(),
             cancellationCheck: {},
@@ -252,7 +246,7 @@ struct BulkDirectoryEnumeratorDescriptorTests {
             }
             return true
         }
-        #expect(!(handle.isOpen))
+        #expect(try fixtureDescriptorCount(at: rootURL) == 0)
         #expect(try cursor.nextBatch(cancellationCheck: {}) == nil)
     }
 

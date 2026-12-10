@@ -182,6 +182,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
                         target: target,
                         treeStore: baseline.treeStore,
                         exclusionMatcher: matcher,
+                        includeHiddenFiles: options.includeHiddenFiles,
                         relistingDirectoryPaths: relistingDirectoryPaths
                     ) {
                     case .fullScan(let reason):

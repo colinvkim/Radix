@@ -9,13 +9,13 @@ struct ChartResponsivenessBenchmarks {
     @Test(.tags(.benchmark), .enabled(if: ProcessInfo.processInfo.environment["RADIX_BENCH_TREEMAP"] == "1"))
     @MainActor
     func testLargeScanTreemapResponsivenessBenchmark() async throws {
-        try await TreemapResponsivenessBenchmarkTests().run()
+        try await TreemapResponsivenessBenchmark().run()
     }
 
     @Test(.tags(.benchmark), .enabled(if: ProcessInfo.processInfo.environment["RADIX_BENCH_SUNBURST"] == "1"))
     @MainActor
     func testLargeScanSunburstResponsivenessBenchmark() async throws {
-        try await SunburstResponsivenessBenchmarkTests().run()
+        try await SunburstResponsivenessBenchmark().run()
     }
 }
 

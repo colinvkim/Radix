@@ -31,7 +31,9 @@ final class ScanComparisonBrowserModel: ObservableObject {
     typealias Processor = @Sendable (WorkInput) async throws -> WorkOutput
     typealias Sleeper = @Sendable (UInt64) async throws -> Void
 
-    @Published private(set) var displayedRows: [ScanComparisonRow] = []
+    @Published private(set) var displayedRows: [ScanComparisonRow] = [] {
+        didSet { updateSelectedRow() }
+    }
     @Published private(set) var projection = ScanComparisonChangeTreeProjection(
         roots: [],
         changeKinds: [],
@@ -42,8 +44,11 @@ final class ScanComparisonBrowserModel: ObservableObject {
         groupedAffectedCount: 0
     )
     @Published private(set) var isRefreshing = false
-    @Published var selection = Set<ScanComparisonRow.ID>()
+    @Published var selection = Set<ScanComparisonRow.ID>() {
+        didSet { updateSelectedRow() }
+    }
     @Published var aggregateSelection = Set<ScanComparisonChangeTreeNode.ID>()
+    private(set) var selectedRow: ScanComparisonRow?
 
     private let searchDebounceNanoseconds: UInt64
     private let processor: Processor
@@ -133,6 +138,14 @@ final class ScanComparisonBrowserModel: ObservableObject {
                 refreshTask = nil
             }
         }
+    }
+
+    private func updateSelectedRow() {
+        guard selection.count == 1, let id = selection.first else {
+            selectedRow = nil
+            return
+        }
+        selectedRow = displayedRows.first { $0.id == id }
     }
 
     func cancel() {

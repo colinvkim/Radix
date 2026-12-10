@@ -166,12 +166,7 @@ private struct SpaceExploredHero: View {
     let emptyValueText: String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var displayedBytes: Int64 = 0
-
-    private var valueText: String {
-        guard displayedBytes > 0 else { return emptyValueText }
-        return RadixFormatters.size(displayedBytes)
-    }
+    @State private var displayedBytes = 0.0
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
@@ -185,60 +180,35 @@ private struct SpaceExploredHero: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Text(valueText)
+                CountingSizeText(bytes: displayedBytes, emptyValueText: emptyValueText)
                     .font(.largeTitle.weight(.semibold))
                     .monospacedDigit()
-                    .contentTransition(.numericText(value: Double(displayedBytes)))
-                    .animation(.easeOut(duration: 0.18), value: displayedBytes)
                     .accessibilityLabel("Space explored")
-                    .accessibilityValue(valueText)
+                    .accessibilityValue(bytes > 0 ? RadixFormatters.size(bytes) : emptyValueText)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 8)
         .task(id: bytes) {
-            await animateDisplayedBytes(to: bytes)
+            withAnimation(reduceMotion ? nil : .timingCurve(0.33, 1, 0.68, 1, duration: 0.65)) {
+                displayedBytes = Double(max(0, bytes))
+            }
         }
     }
+}
 
-    @MainActor
-    private func animateDisplayedBytes(to targetBytes: Int64) async {
-        let targetBytes = max(0, targetBytes)
-        guard !reduceMotion else {
-            displayedBytes = targetBytes
-            return
-        }
+private struct CountingSizeText: View, Animatable {
+    var bytes: Double
+    let emptyValueText: String
 
-        let startBytes = displayedBytes
-        guard startBytes != targetBytes else { return }
-        guard targetBytes > 0 else {
-            withAnimation(.easeOut(duration: 0.18)) {
-                displayedBytes = 0
-            }
-            return
-        }
+    var animatableData: Double {
+        get { bytes }
+        set { bytes = newValue }
+    }
 
-        let frameCount = 36
-        let frameDelay = Duration.milliseconds(18)
-        for frame in 1...frameCount {
-            do {
-                try await Task.sleep(for: frameDelay)
-            } catch {
-                return
-            }
-
-            guard !Task.isCancelled else { return }
-            let progress = Double(frame) / Double(frameCount)
-            let easedProgress = 1 - pow(1 - progress, 3)
-            let interpolatedBytes = Double(startBytes) + (Double(targetBytes - startBytes) * easedProgress)
-            withAnimation(.easeOut(duration: 0.18)) {
-                displayedBytes = max(0, Int64(interpolatedBytes.rounded()))
-            }
-        }
-
-        withAnimation(.easeOut(duration: 0.18)) {
-            displayedBytes = targetBytes
-        }
+    var body: some View {
+        let roundedBytes = Int64(bytes.rounded())
+        Text(roundedBytes > 0 ? RadixFormatters.size(roundedBytes) : emptyValueText)
     }
 }
 
