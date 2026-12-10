@@ -254,12 +254,12 @@ struct TreemapGeometryTests {
             id: "tiny",
             rect: CGRect(x: 0, y: 0, width: 0.004, height: 1)
         )
-        let size = CGSize(width: 500, height: 300)
+        let contentFrame = CGRect(x: 0, y: 0, width: 500, height: 300)
 
         #expect(
             TreemapRenderer.strokeRect(
                 for: segment,
-                in: size,
+                in: contentFrame,
                 lineWidth: 2.75
             ) == nil)
     }
@@ -372,7 +372,6 @@ struct TreemapGeometryTests {
         #expect(segments.count == 1)
         let tile = try #require(segments.first)
         #expect(tile.nodeID == folder.id)
-        #expect(tile.isDirectory)
         #expect(!(tile.showsContainerHeader))
         #expect(tile.rect == CGRect(x: 0, y: 0, width: 1, height: 1))
         #expect(tree.childReadCount(for: folder.id) == 0)
@@ -397,7 +396,6 @@ private func makeTreemapSegment(
         totalSize: 1,
         isAggregate: false,
         groupedItemCount: nil,
-        isDirectory: false,
         showsContainerHeader: false
     )
 }

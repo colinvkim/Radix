@@ -5,16 +5,6 @@ nonisolated enum TreemapColorAppearance: Equatable, Sendable {
     case dark
 }
 
-nonisolated struct TreemapColorComponents: Equatable, Hashable, Sendable {
-    let hue: Double
-    let saturation: Double
-    let brightness: Double
-
-    nonisolated var color: Color {
-        Color(hue: hue, saturation: saturation, brightness: brightness)
-    }
-}
-
 /// Treemaps devote much more area to color than the sunburst, so they use a
 /// calmer, appearance-aware palette with stronger variation between siblings.
 nonisolated enum TreemapColorResolver {
@@ -38,7 +28,7 @@ nonisolated enum TreemapColorResolver {
     nonisolated static func components(
         for token: SunburstColorToken,
         appearance: TreemapColorAppearance
-    ) -> TreemapColorComponents {
+    ) -> DiskMapColorComponents {
         switch token.role {
         case .aggregate:
             return neutralComponents(brightness: appearance == .dark ? 0.36 : 0.82)
@@ -66,7 +56,7 @@ nonisolated enum TreemapColorResolver {
 
         switch appearance {
         case .dark:
-            return TreemapColorComponents(
+            return DiskMapColorComponents(
                 hue: hue,
                 saturation: DiskMapColorMath.clamped(
                     0.58 + (localVariant * 0.08) - (depth * 0.012),
@@ -80,7 +70,7 @@ nonisolated enum TreemapColorResolver {
                 )
             )
         case .light:
-            return TreemapColorComponents(
+            return DiskMapColorComponents(
                 hue: hue,
                 saturation: DiskMapColorMath.clamped(
                     0.48 + (localVariant * 0.07) - (depth * 0.01),
@@ -96,8 +86,8 @@ nonisolated enum TreemapColorResolver {
         }
     }
 
-    private nonisolated static func neutralComponents(brightness: Double) -> TreemapColorComponents {
-        TreemapColorComponents(hue: 0, saturation: 0, brightness: brightness)
+    private nonisolated static func neutralComponents(brightness: Double) -> DiskMapColorComponents {
+        DiskMapColorComponents(hue: 0, saturation: 0, brightness: brightness)
     }
 
     private nonisolated static func variantBrightnessOffset(for key: String) -> Double {

@@ -731,7 +731,6 @@ private func makeTreemapSegment(
         totalSize: totalSize,
         isAggregate: false,
         groupedItemCount: nil,
-        isDirectory: depth == 0,
         showsContainerHeader: showsContainerHeader ?? (depth == 0)
     )
 }
