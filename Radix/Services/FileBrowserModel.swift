@@ -89,6 +89,10 @@ final class FileBrowserModel: ObservableObject {
         displayState.nodes(ids: ids)
     }
 
+    func firstDisplayedNodeID(in ids: Set<FileNodeRecord.ID>) -> FileNodeRecord.ID? {
+        displayState.firstNodeID(in: ids)
+    }
+
     func displayValues(
         for node: FileNodeRecord,
         hidesPackageContents: Bool = false

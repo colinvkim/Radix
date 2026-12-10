@@ -94,6 +94,10 @@ struct FileBrowserDisplayState {
         return nodes[index]
     }
 
+    func firstNodeID(in ids: Set<FileNodeRecord.ID>) -> FileNodeRecord.ID? {
+        ids.lazy.compactMap { indexesByNodeID[$0] }.min().map { nodes[$0].id }
+    }
+
     func nodes(ids: Set<FileNodeRecord.ID>) -> [FileNodeRecord] {
         var indexes = ids.compactMap { indexesByNodeID[$0] }
         indexes.sort()
