@@ -13,9 +13,9 @@ private nonisolated final class DirectoryNamespaceResolver: @unchecked Sendable 
 
     func preservingParentNamespace(_ contents: [URL], under parentURL: URL) -> [URL] {
         let parentPath = parentURL.path
-        guard let enumeratedParentPath = contents.lazy
-            .map({ $0.deletingLastPathComponent().path })
-            .first(where: { $0 != parentPath }) else {
+        // Every URL in one listing shares the parent of the first.
+        guard let enumeratedParentPath = contents.first?.deletingLastPathComponent().path,
+              enumeratedParentPath != parentPath else {
             return contents
         }
 
@@ -138,7 +138,12 @@ nonisolated final class ScanEngine: Sendable {
     struct ScanBehavior: Sendable {
         let excludesStartupVolumeInternals: Bool
 
-        static let standard = ScanBehavior(excludesStartupVolumeInternals: false)
+        static func scanning(_ scanTarget: ScanTarget) -> ScanBehavior {
+            ScanBehavior(
+                excludesStartupVolumeInternals: scanTarget.kind == .volume
+                    && scanTarget.url.path == "/"
+            )
+        }
     }
 
     nonisolated struct ScanMountedFileSystem: Sendable {
@@ -161,10 +166,11 @@ nonisolated final class ScanEngine: Sendable {
     }
 
     /// Decides whether directory traversal may cross a device boundary. Nested
-    /// mounts from foreign containers (DMGs, network shares, autofs, other disks)
-    /// become leaf nodes so their bytes are not folded into the scanned tree,
-    /// while firmlinked volumes of the scan root's own APFS container remain
-    /// traversable (a startup-scan must reach the Data volume's user data).
+    /// mounts become leaf nodes so their bytes are not folded into the scanned
+    /// tree, while firmlinked volumes of the scan root's own APFS container remain
+    /// traversable (a startup-scan must reach the Data volume's user data). A
+    /// mount point the kernel reports is a boundary even within the container:
+    /// the Data volume shares the startup volume's device ID.
     nonisolated struct ScanVolumeBoundaryPolicy: Sendable {
         private let rootDeviceID: UInt64?
         private let containerDeviceIDs: Set<UInt64>
@@ -209,9 +215,9 @@ nonisolated final class ScanEngine: Sendable {
             )
         }
 
-        func shouldStopDescent(childDeviceID: UInt64?) -> Bool {
+        func shouldStopDescent(childDeviceID: UInt64?, isMountPoint: Bool) -> Bool {
             guard let rootDeviceID else { return false }
-            guard let childDeviceID else { return true }
+            guard !isMountPoint, let childDeviceID else { return true }
             guard childDeviceID != rootDeviceID else { return false }
             return !containerDeviceIDs.contains(childDeviceID)
         }
@@ -220,8 +226,8 @@ nonisolated final class ScanEngine: Sendable {
             rootDeviceID != nil
         }
 
-        func descentBoundaryError(for url: URL, childDeviceID: UInt64?) -> Error? {
-            guard shouldStopDescent(childDeviceID: childDeviceID) else { return nil }
+        func descentBoundaryError(for url: URL, childDeviceID: UInt64?, isMountPoint: Bool) -> Error? {
+            guard shouldStopDescent(childDeviceID: childDeviceID, isMountPoint: isMountPoint) else { return nil }
             return NSError(
                 domain: NSPOSIXErrorDomain,
                 code: Int(EXDEV),
@@ -332,11 +338,9 @@ nonisolated final class ScanEngine: Sendable {
         let entries: [DirectoryEntry]
         let enumeratedItemCount: Int
         let directoryLease: ScanDirectoryDescriptorPool.Lease?
-        #if DEBUG
         let enumerationNanoseconds: UInt64
         let classificationNanoseconds: UInt64
         let reusedProbeListing: Bool
-        #endif
         /// Set when enumeration failed after some entries were read; `entries`
         /// holds only those entries.
         var incompleteListingError: NSError? = nil
@@ -363,40 +367,8 @@ nonisolated final class ScanEngine: Sendable {
         let itemKey: Int
         let metadata: NodeMetadata
         let warning: ScanWarning
-        #if DEBUG
         let elapsedNanoseconds: UInt64
         let diagnosticDetail: String
-        #endif
-
-        #if DEBUG
-        init(
-            item: ScanWorkItem,
-            itemKey: Int,
-            metadata: NodeMetadata,
-            warning: ScanWarning,
-            elapsedNanoseconds: UInt64,
-            diagnosticDetail: String
-        ) {
-            self.item = item
-            self.itemKey = itemKey
-            self.metadata = metadata
-            self.warning = warning
-            self.elapsedNanoseconds = elapsedNanoseconds
-            self.diagnosticDetail = diagnosticDetail
-        }
-        #else
-        init(
-            item: ScanWorkItem,
-            itemKey: Int,
-            metadata: NodeMetadata,
-            warning: ScanWarning
-        ) {
-            self.item = item
-            self.itemKey = itemKey
-            self.metadata = metadata
-            self.warning = warning
-        }
-        #endif
     }
 
     private enum DirectoryTraversalResult: Sendable {
@@ -786,42 +758,29 @@ nonisolated final class ScanEngine: Sendable {
         static let directoryMetadataWorkerBudgetMaximum = 16
 
         static func atomicSummaryWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.atomicSummaryWorkerLimit {
-                return max(1, optionLimit)
-            }
-
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_ATOMIC_SUMMARY_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 4, processorDivisor: 1, maximum: 8)
+            configuredWorkerLimit(
+                options.atomicSummaryWorkerLimit,
+                environmentKey: "RADIX_SCAN_ATOMIC_SUMMARY_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 4, processorDivisor: 1, maximum: 8)
         }
 
         static func directoryTraversalWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.directoryTraversalWorkerLimit {
-                return max(1, optionLimit)
-            }
-
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_DIRECTORY_TRAVERSAL_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+            configuredWorkerLimit(
+                options.directoryTraversalWorkerLimit,
+                environmentKey: "RADIX_SCAN_DIRECTORY_TRAVERSAL_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
         }
 
         static func directoryClassificationWorkerLimit(for options: ScanOptions) -> Int {
-            if let optionLimit = options.directoryClassificationWorkerLimit {
-                return max(1, optionLimit)
-            }
+            configuredWorkerLimit(
+                options.directoryClassificationWorkerLimit,
+                environmentKey: "RADIX_SCAN_DIRECTORY_CLASSIFICATION_WORKERS"
+            ) ?? hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+        }
 
-            if let environmentLimit = ProcessInfo.processInfo.environment["RADIX_SCAN_DIRECTORY_CLASSIFICATION_WORKERS"]
-                .flatMap(Int.init) {
-                return max(1, environmentLimit)
-            }
-
-            return hardwareAwareWorkerLimit(minimum: 2, processorDivisor: 2, maximum: 8)
+        private static func configuredWorkerLimit(_ optionLimit: Int?, environmentKey: String) -> Int? {
+            let limit = optionLimit ?? ProcessInfo.processInfo.environment[environmentKey].flatMap(Int.init)
+            return limit.map { max(1, $0) }
         }
 
         static func effectiveDirectoryClassificationWorkerLimit(
@@ -838,29 +797,11 @@ nonisolated final class ScanEngine: Sendable {
         }
 
         private static func sharedMetadataWorkerBudget() -> Int {
-            let processInfo = ProcessInfo.processInfo
-            let activeProcessorCount = max(1, processInfo.activeProcessorCount)
-            var limit = min(
-                max(4, activeProcessorCount * 2),
-                directoryMetadataWorkerBudgetMaximum
+            let activeProcessorCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            return throttledForPowerAndHeat(
+                min(max(4, activeProcessorCount * 2), directoryMetadataWorkerBudgetMaximum),
+                fairThermalReduction: 2
             )
-
-            if processInfo.isLowPowerModeEnabled {
-                limit = max(1, limit / 2)
-            }
-
-            switch processInfo.thermalState {
-            case .serious, .critical:
-                limit = max(1, limit / 2)
-            case .fair:
-                limit = max(1, limit - 2)
-            case .nominal:
-                break
-            @unknown default:
-                break
-            }
-
-            return limit
         }
 
         private static func hardwareAwareWorkerLimit(
@@ -868,25 +809,29 @@ nonisolated final class ScanEngine: Sendable {
             processorDivisor: Int,
             maximum: Int
         ) -> Int {
-            let processInfo = ProcessInfo.processInfo
-            let activeProcessorCount = max(1, processInfo.activeProcessorCount)
-            var limit = min(max(minimum, activeProcessorCount / max(1, processorDivisor)), maximum)
+            let activeProcessorCount = max(1, ProcessInfo.processInfo.activeProcessorCount)
+            return throttledForPowerAndHeat(
+                min(max(minimum, activeProcessorCount / max(1, processorDivisor)), maximum),
+                fairThermalReduction: 1
+            )
+        }
 
+        private static func throttledForPowerAndHeat(_ limit: Int, fairThermalReduction: Int) -> Int {
+            let processInfo = ProcessInfo.processInfo
+            var limit = limit
             if processInfo.isLowPowerModeEnabled {
                 limit = max(1, limit / 2)
             }
-
             switch processInfo.thermalState {
             case .serious, .critical:
                 limit = max(1, limit / 2)
             case .fair:
-                limit = max(1, limit - 1)
+                limit = max(1, limit - fairThermalReduction)
             case .nominal:
                 break
             @unknown default:
                 break
             }
-
             return limit
         }
     }
@@ -940,10 +885,7 @@ nonisolated final class ScanEngine: Sendable {
         guard shouldTraverseDirectory(metadata: directoryMetadata, options: options) else {
             throw ScanEngineError.missingRootNode
         }
-        let behavior = ScanBehavior(
-            excludesStartupVolumeInternals: scanTarget.kind == .volume
-                && scanTarget.url.path == "/"
-        )
+        let behavior = ScanBehavior.scanning(scanTarget)
         let exclusionMatcher = ScanExclusionMatcher(
             patterns: options.exclusionPatterns,
             rootPath: options.exclusionRootPath ?? scanTarget.url.path
@@ -1074,10 +1016,7 @@ nonisolated final class ScanEngine: Sendable {
         var metrics = ScanMetrics()
         var warnings: [ScanWarning] = []
         var emissionState = ScanEmissionState()
-        let behavior = ScanBehavior(
-            excludesStartupVolumeInternals: scanTarget.kind == .volume
-                && scanTarget.url.path == "/"
-        )
+        let behavior = ScanBehavior.scanning(scanTarget)
         let exclusionMatcher = ScanExclusionMatcher(
             patterns: options.exclusionPatterns,
             rootPath: options.exclusionRootPath ?? target.url.path
@@ -1123,10 +1062,9 @@ nonisolated final class ScanEngine: Sendable {
             in: treeStore,
             capacity: metrics.volumeCapacity
         ) {
-            let warning = ScanWarning(
-                path: target.url.path,
-                message: String(localized: "File allocations overlap by \(overlappingBytes) bytes; APFS clones or files changed during the scan may share physical storage.", comment: "Scan warning about overlapping allocated storage."),
-                category: .fileSystem
+            let warning = ScanWarningFactory.makeAllocationOverlapWarning(
+                for: target.url,
+                overlappingBytes: overlappingBytes
             )
             warnings.append(warning)
             continuation.yield(.warning(warning))
@@ -1443,7 +1381,8 @@ nonisolated final class ScanEngine: Sendable {
                     let boundaryError = traversesDirectory || summarizesPackage
                         ? volumeBoundaryPolicy.descentBoundaryError(
                             for: item.url,
-                            childDeviceID: meta.fileIdentity?.fileSystemDeviceID
+                            childDeviceID: meta.fileIdentity?.fileSystemDeviceID,
+                            isMountPoint: meta.isMountPoint
                         )
                         : nil
 
@@ -1456,9 +1395,7 @@ nonisolated final class ScanEngine: Sendable {
                         let taskMetadata = meta
                         activeDirectoryTasks += 1
                         group.addTask {
-                            #if DEBUG
-                            let traversalStart = DispatchTime.now().uptimeNanoseconds
-                            #endif
+                            let traversalStart = ScanEngine.debugUptimeNanoseconds()
                             do {
                                 let contents = try await ScanEngine.directoryEntries(
                                     of: taskItem.url,
@@ -1537,23 +1474,14 @@ nonisolated final class ScanEngine: Sendable {
                             } catch is CancellationError {
                                 throw CancellationError()
                             } catch {
-                                #if DEBUG
                                 return .directory(.failure(DirectoryTraversalFailure(
                                     item: taskItem,
                                     itemKey: taskItemKey,
                                     metadata: taskMetadata,
                                     warning: ScanWarningFactory.makeWarning(for: taskItem.url, error: error),
-                                    elapsedNanoseconds: DispatchTime.now().uptimeNanoseconds - traversalStart,
+                                    elapsedNanoseconds: ScanEngine.debugUptimeNanoseconds() - traversalStart,
                                     diagnosticDetail: "error=\(ScanWarningFactory.diagnosticErrorDescription(error))"
                                 )))
-                                #else
-                                return .directory(.failure(DirectoryTraversalFailure(
-                                    item: taskItem,
-                                    itemKey: taskItemKey,
-                                    metadata: taskMetadata,
-                                    warning: ScanWarningFactory.makeWarning(for: taskItem.url, error: error)
-                                )))
-                                #endif
                             }
                         }
                     } else {
@@ -2276,7 +2204,7 @@ nonisolated final class ScanEngine: Sendable {
         directoryDescriptorPool?.invalidate()
         return store
         } catch {
-            directoryDescriptorPool?.cancel()
+            directoryDescriptorPool?.invalidate()
             await atomicSummaryPool.cancelAndFinish(with: error)
             throw error
         }
@@ -2590,10 +2518,8 @@ nonisolated final class ScanEngine: Sendable {
         try cancellationCheck()
 
         if usesBulkDirectoryEnumeration {
-            #if DEBUG
             var enumerationNanoseconds: UInt64 = 0
             var classificationNanoseconds: UInt64 = 0
-            #endif
             let directoryLease: ScanDirectoryDescriptorPool.Lease?
             if let directoryDescriptorPool,
                let parentDirectoryLease,
@@ -2623,9 +2549,7 @@ nonisolated final class ScanEngine: Sendable {
                 directoryLease = nil
             }
             if let preloadedListing, directoryLease != nil {
-                #if DEBUG
-                let classificationStart = DispatchTime.now().uptimeNanoseconds
-                #endif
+                let classificationStart = debugUptimeNanoseconds()
                 let entries = try ScanDirectoryEntryFilter.filteredEntries(
                     preloadedListing.entries,
                     under: url,
@@ -2633,22 +2557,14 @@ nonisolated final class ScanEngine: Sendable {
                     exclusionMatcher: exclusionMatcher,
                     cancellationCheck: cancellationCheck
                 )
-                #if DEBUG
                 return DirectoryContentsScanResult(
                     entries: entries,
                     enumeratedItemCount: preloadedListing.enumeratedItemCount,
                     directoryLease: directoryLease,
                     enumerationNanoseconds: 0,
-                    classificationNanoseconds: DispatchTime.now().uptimeNanoseconds - classificationStart,
+                    classificationNanoseconds: debugUptimeNanoseconds() - classificationStart,
                     reusedProbeListing: true
                 )
-                #else
-                return DirectoryContentsScanResult(
-                    entries: entries,
-                    enumeratedItemCount: preloadedListing.enumeratedItemCount,
-                    directoryLease: directoryLease
-                )
-                #endif
             }
             let cursor: BulkDirectoryEnumerator.Cursor
             let entryInclusion: BulkDirectoryEnumerator.EntryInclusion?
@@ -2696,9 +2612,7 @@ nonisolated final class ScanEngine: Sendable {
             var incompleteListingError: NSError?
             do {
                 while true {
-                    #if DEBUG
-                    let batchStart = DispatchTime.now().uptimeNanoseconds
-                    #endif
+                    let batchStart = debugUptimeNanoseconds()
                     let nextBatch: BulkDirectoryEnumerator.Batch?
                     do {
                         nextBatch = try cursor.nextBatch(cancellationCheck: cancellationCheck)
@@ -2707,27 +2621,17 @@ nonisolated final class ScanEngine: Sendable {
                         incompleteListingError = error
                         nextBatch = nil
                     }
-                    guard let batch = nextBatch else {
-                        #if DEBUG
-                        enumerationNanoseconds += DispatchTime.now().uptimeNanoseconds - batchStart
-                        #endif
-                        break
-                    }
-                    #if DEBUG
-                    enumerationNanoseconds += DispatchTime.now().uptimeNanoseconds - batchStart
-                    let classificationStart = DispatchTime.now().uptimeNanoseconds
-                    #endif
+                    enumerationNanoseconds += debugUptimeNanoseconds() - batchStart
+                    guard let batch = nextBatch else { break }
+                    let classificationStart = debugUptimeNanoseconds()
                     if entries.isEmpty {
                         entries = batch.entries
                     } else {
                         entries.append(contentsOf: batch.entries)
                     }
                     enumeratedItemCount += batch.enumeratedItemCount
-                    #if DEBUG
-                    classificationNanoseconds += DispatchTime.now().uptimeNanoseconds - classificationStart
-                    #endif
+                    classificationNanoseconds += debugUptimeNanoseconds() - classificationStart
                 }
-                #if DEBUG
                 return DirectoryContentsScanResult(
                     entries: entries,
                     enumeratedItemCount: enumeratedItemCount,
@@ -2737,14 +2641,6 @@ nonisolated final class ScanEngine: Sendable {
                     reusedProbeListing: false,
                     incompleteListingError: incompleteListingError
                 )
-                #else
-                return DirectoryContentsScanResult(
-                    entries: entries,
-                    enumeratedItemCount: enumeratedItemCount,
-                    directoryLease: directoryLease,
-                    incompleteListingError: incompleteListingError
-                )
-                #endif
             } catch BulkDirectoryEnumerator.StreamError.unavailable {
                 directoryLease?.close()
                 // Discard the uncommitted native batches and use the Foundation path.
@@ -2767,9 +2663,7 @@ nonisolated final class ScanEngine: Sendable {
         let prefetchKeys = shouldFilterStartupVolumeInternals(under: url, behavior: behavior)
             ? nil
             : Array(resourceKeys)
-        #if DEBUG
-        let enumerationStart = DispatchTime.now().uptimeNanoseconds
-        #endif
+        let enumerationStart = debugUptimeNanoseconds()
         let enumerationResult = try directoryContents(url, prefetchKeys, options, cancellationCheck)
         // FileManager has no descriptor-relative directory API. Bookend its
         // path-based enumeration so any replacement that persists across the
@@ -2778,14 +2672,10 @@ nonisolated final class ScanEngine: Sendable {
             expectedIdentity,
             at: url
         )
-        #if DEBUG
-        let enumerationNanoseconds = DispatchTime.now().uptimeNanoseconds - enumerationStart
-        #endif
+        let enumerationNanoseconds = debugUptimeNanoseconds() - enumerationStart
         try cancellationCheck()
 
-        #if DEBUG
-        let classificationStart = DispatchTime.now().uptimeNanoseconds
-        #endif
+        let classificationStart = debugUptimeNanoseconds()
         let namespacePreservedURLs = directoryNamespaceResolver.preservingParentNamespace(
             enumerationResult.urls,
             under: url
@@ -2819,12 +2709,9 @@ nonisolated final class ScanEngine: Sendable {
                 exclusionMatcher: exclusionMatcher
             )
         )
-        #if DEBUG
-        let classificationNanoseconds = DispatchTime.now().uptimeNanoseconds - classificationStart
-        #endif
+        let classificationNanoseconds = debugUptimeNanoseconds() - classificationStart
 
         try cancellationCheck()
-        #if DEBUG
         return DirectoryContentsScanResult(
             entries: entries,
             enumeratedItemCount: enumerationResult.urls.count + enumerationResult.localizedFailures.count,
@@ -2833,12 +2720,14 @@ nonisolated final class ScanEngine: Sendable {
             classificationNanoseconds: classificationNanoseconds,
             reusedProbeListing: false
         )
+    }
+
+    /// Scan timings feed DEBUG diagnostics only, so release builds skip the clock.
+    private static func debugUptimeNanoseconds() -> UInt64 {
+        #if DEBUG
+        DispatchTime.now().uptimeNanoseconds
         #else
-        return DirectoryContentsScanResult(
-            entries: entries,
-            enumeratedItemCount: enumerationResult.urls.count + enumerationResult.localizedFailures.count,
-            directoryLease: nil
-        )
+        0
         #endif
     }
 
@@ -3015,23 +2904,23 @@ nonisolated final class ScanEngine: Sendable {
         if summarizesPackageContents,
            metadata.isPackage,
            metadata.isDirectory,
-           !options.treatPackagesAsDirectories,
-           let summary = try await atomicDirectorySummarizer.summarize(
-               at: url,
-               includeHiddenFiles: options.includeHiddenFiles,
-               treatPackagesAsDirectories: true,
-               progressWeight: progressWeight,
-               progressKind: .package,
-               representedItemCount: 0,
-               ownerNodeID: url.path,
-               expectedRootIdentity: Self.verifiesDirectoryIdentity(
-                   at: url
-               ) ? metadata.fileIdentity : nil,
-               exclusionMatcher: exclusionMatcher,
-               cancellationCheck: cancellationCheck,
-               metrics: &metrics,
-               continuation: continuation
-           ) {
+           !options.treatPackagesAsDirectories {
+            let summary = try await atomicDirectorySummarizer.summarize(
+                at: url,
+                includeHiddenFiles: options.includeHiddenFiles,
+                treatPackagesAsDirectories: true,
+                progressWeight: progressWeight,
+                progressKind: .package,
+                representedItemCount: 0,
+                ownerNodeID: url.path,
+                expectedRootIdentity: Self.verifiesDirectoryIdentity(
+                    at: url
+                ) ? metadata.fileIdentity : nil,
+                exclusionMatcher: exclusionMatcher,
+                cancellationCheck: cancellationCheck,
+                metrics: metrics,
+                continuation: continuation
+            )
             return LeafNodeResult(
                 node: FileNodeRecord(
                     id: url.path,
@@ -3183,11 +3072,5 @@ nonisolated final class ScanEngine: Sendable {
 extension FileManager.DirectoryEnumerator: nonisolated ScanEngine.DirectoryObjectEnumerating {}
 
 nonisolated struct ScanEmissionState: Sendable {
-    var lastProgressEmission: Date
-
-    nonisolated init(
-        lastProgressEmission: Date = .distantPast
-    ) {
-        self.lastProgressEmission = lastProgressEmission
-    }
+    var lastProgressEmission: Date = .distantPast
 }

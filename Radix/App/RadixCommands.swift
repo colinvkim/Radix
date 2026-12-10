@@ -8,7 +8,7 @@ struct RadixCommands: Commands {
     @FocusedValue(\.isDiscardPileUndoContext) private var isDiscardPileUndoContext
     @FocusedValue(\.isWorkspaceWindowFocused) private var isWorkspaceWindowFocused
     @FocusedValue(\.fileListFilterAction) private var fileListFilterAction
-    @FocusedValue(\.isFileListSearchActive) private var isFileListSearchActive
+    @FocusedValue(\.isFileListSearchFieldFocused) private var isFileListSearchFieldFocused
     @FocusedValue(\.chartViewportAction) private var chartViewportAction
 
     var body: some Commands {
@@ -273,14 +273,7 @@ struct RadixCommands: Commands {
     }
 
     private var commandSelectedFileActions: SelectedFileActions {
-        SelectedFileActions(
-            quickLook: { appModel.toggleQuickLookForSelected() },
-            revealInFinder: { appModel.revealSelectedInFinder() },
-            open: { appModel.openSelected() },
-            openInTerminal: { Task { await appModel.openSelectedInTerminal() } },
-            copyPath: { appModel.copySelectedPath() },
-            moveToTrash: { appModel.requestMoveSelectedToTrash() }
-        )
+        .selection(of: appModel) { appModel.toggleQuickLookForSelected() }
     }
 
     private func selectedFileActionCommand(
@@ -297,7 +290,7 @@ struct RadixCommands: Commands {
             !canUseWorkspaceCommands ||
                 !action.isEnabled(in: availability) ||
                 (action == .moveToTrash &&
-                    (appModel.directTrashOverlapsProtectedNodes(navigation.selectedNodes) || isFileListSearchActive == true))
+                    (appModel.directTrashOverlapsProtectedNodes(navigation.selectedNodes) || isFileListSearchFieldFocused == true))
         )
     }
 }

@@ -153,17 +153,17 @@ nonisolated struct ScanComparisonChangeTree: Equatable, Sendable {
             } else {
                 hidden.append(entry.node.relativePath)
             }
-            totalImpact = ScanComparisonIntegerMath.addingClamped(totalImpact, entry.impact)
-            totalChangeCount = ScanComparisonIntegerMath.addingClamped(
+            totalImpact = ScanIntegerMath.saturatingAdd(totalImpact, entry.impact)
+            totalChangeCount = ScanIntegerMath.saturatingAdd(
                 totalChangeCount,
                 entry.changeCount
             )
             if isSelected {
-                representedImpact = ScanComparisonIntegerMath.addingClamped(
+                representedImpact = ScanIntegerMath.saturatingAdd(
                     representedImpact,
                     entry.impact
                 )
-                representedChangeCount = ScanComparisonIntegerMath.addingClamped(
+                representedChangeCount = ScanIntegerMath.saturatingAdd(
                     representedChangeCount,
                     entry.changeCount
                 )
@@ -344,11 +344,11 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
             if offset.isMultiple(of: 256) { try cancellationCheck() }
             for kind in changeKinds {
                 affectedCount += node.changeCount(for: kind)
-                increasedAllocatedSize = ScanComparisonIntegerMath.addingClamped(
+                increasedAllocatedSize = ScanIntegerMath.saturatingAdd(
                     increasedAllocatedSize,
                     node.increasedAllocatedSizeByKind[kind, default: 0]
                 )
-                reclaimedAllocatedSize = ScanComparisonIntegerMath.addingClamped(
+                reclaimedAllocatedSize = ScanIntegerMath.saturatingAdd(
                     reclaimedAllocatedSize,
                     node.reclaimedAllocatedSizeByKind[kind, default: 0]
                 )

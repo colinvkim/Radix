@@ -361,30 +361,6 @@ nonisolated struct ScanMetadataLoader: Sendable {
         return metadata(for: url, prefetchedResourceValues: values, includeVolumeDetails: includeVolumeDetails)
     }
 
-    func atomicSummaryMetadata(for url: URL) throws -> NodeMetadata {
-        #if DEBUG
-        let start = diagnostics?.start()
-        #endif
-        let values: URLResourceValues
-        do {
-            values = try url.resourceValues(forKeys: Self.atomicSummaryResourceKeySet)
-            #if DEBUG
-            diagnostics?.record(operation: "metadata.atomic_resource_values", url: url, startedAt: start)
-            #endif
-        } catch {
-            #if DEBUG
-            diagnostics?.record(
-                operation: "metadata.atomic_resource_values.error",
-                url: url,
-                startedAt: start,
-                detail: "error=\(ScanWarningFactory.diagnosticErrorDescription(error))"
-            )
-            #endif
-            throw error
-        }
-        return atomicSummaryMetadata(for: url, prefetchedResourceValues: values)
-    }
-
     func isPackageDirectory(
         at url: URL,
         hasFinderPackageFlag: Bool? = nil
@@ -496,7 +472,6 @@ nonisolated struct ScanMetadataLoader: Sendable {
         let allocatedSize = values.totalFileAllocatedSize.map(Int64.init)
             ?? values.fileAllocatedSize.map(Int64.init)
             ?? status?.allocatedSize
-            ?? defaultFileStatus(for: url)?.allocatedSize
             ?? 0
         let dataAllocatedSize = min(
             max(values.fileAllocatedSize.map(Int64.init) ?? allocatedSize, 0),
@@ -723,6 +698,7 @@ nonisolated struct NodeMetadata: Sendable {
     let isReadable: Bool
     let volumeCapacity: VolumeCapacitySnapshot?
     let fileIdentity: FileIdentity?
+    let isMountPoint: Bool
     let linkCount: UInt64
     let cloneIdentity: CloneIdentity?
     let mayShareDataBlocks: Bool
@@ -739,6 +715,7 @@ nonisolated struct NodeMetadata: Sendable {
         isReadable: Bool,
         volumeCapacity: VolumeCapacitySnapshot?,
         fileIdentity: FileIdentity?,
+        isMountPoint: Bool = false,
         linkCount: UInt64,
         cloneIdentity: CloneIdentity? = nil,
         mayShareDataBlocks: Bool = false
@@ -754,6 +731,7 @@ nonisolated struct NodeMetadata: Sendable {
         self.isReadable = isReadable
         self.volumeCapacity = volumeCapacity
         self.fileIdentity = fileIdentity
+        self.isMountPoint = isMountPoint
         self.linkCount = linkCount
         self.cloneIdentity = cloneIdentity
         self.mayShareDataBlocks = mayShareDataBlocks

@@ -32,9 +32,7 @@ struct AppSystemActions {
 
     var open: (URL) throws -> Void
     var openInTerminal: (URL) async throws -> Void
-    var reveal: (URL) -> Void
-    var revealMany: ([URL]) -> Void
-    var copyPath: (URL) throws -> Void
+    var reveal: ([URL]) -> Void
     var copyPaths: ([URL]) throws -> Void
     var moveToTrash: @MainActor (FileNodeRecord) async throws -> TrashMoveOutcome
     var deletePermanently: DeletePermanently
@@ -57,8 +55,6 @@ struct AppSystemActions {
         open: { try SystemIntegration.open($0) },
         openInTerminal: { try await SystemIntegration.openInTerminal($0) },
         reveal: { SystemIntegration.reveal($0) },
-        revealMany: { SystemIntegration.reveal($0) },
-        copyPath: { try SystemIntegration.copyPath($0) },
         copyPaths: { try SystemIntegration.copyPaths($0) },
         moveToTrash: { node in
             try await Task.detached(priority: .userInitiated) {
@@ -146,19 +142,6 @@ struct AppSystemActions {
 
     nonisolated static func isExistingDirectoryURL(_ url: URL) -> Bool {
         var isDirectory = ObjCBool(false)
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else {
-            return false
-        }
-
-        if isDirectory.boolValue {
-            return true
-        }
-
-        do {
-            let values = try url.resourceValues(forKeys: [.isDirectoryKey])
-            return values.isDirectory == true
-        } catch {
-            return false
-        }
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 }

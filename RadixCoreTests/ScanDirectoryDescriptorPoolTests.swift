@@ -98,6 +98,46 @@ struct ScanDirectoryDescriptorPoolTests {
     }
 
     @Test
+    func testEvictionSurvivesLeasesReleasedOnOtherThreads() async throws {
+        let tracker = DescriptorTracker()
+        let underlying = tracker.systemCalls
+        let exhaustedURL = URL(filePath: "/virtual/exhausted", directoryHint: .isDirectory)
+        let pool = ScanDirectoryDescriptorPool(
+            maxOpenDescriptorCount: 1_024,
+            systemCalls: ScanDirectoryDescriptorPool.SystemCalls(
+                openRoot: { url in url == exhaustedURL ? (-1, EMFILE) : underlying.openRoot(url) },
+                openChild: underlying.openChild,
+                fileIdentity: underlying.fileIdentity,
+                close: underlying.close
+            )
+        )
+        let leaseURL = URL(filePath: "/virtual/lease", directoryHint: .isDirectory)
+        // Dropping leases in batches lets a drop land while eviction holds a snapshot.
+        // Dedicated threads keep a deadlock, or a busy shared pool, from stalling other tests.
+        let leaseHolders = (0..<4).map { _ in
+            Thread {
+                let deadline = Date.now.addingTimeInterval(1)
+                while Date.now < deadline {
+                    _ = (0..<64).map { _ in try? pool.openRoot(at: leaseURL) }
+                }
+            }
+        }
+        // The evictor runs until every holder finishes, so the two overlap even when threads start late.
+        let evictor = Thread {
+            while !leaseHolders.allSatisfy(\.isFinished) {
+                _ = try? pool.openRoot(at: exhaustedURL)
+            }
+        }
+        let workers = [evictor] + leaseHolders
+        workers.forEach { $0.start() }
+
+        try await waitUntil("lease eviction workers to finish") {
+            workers.allSatisfy(\.isFinished)
+        }
+        #expect(tracker.openDescriptorCount == 0)
+    }
+
+    @Test
     func testLowBudgetFallsBackWithoutExceedingPeakAndRecoversAfterClose() throws {
         let tracker = DescriptorTracker()
         let pool = ScanDirectoryDescriptorPool(
@@ -158,7 +198,7 @@ struct ScanDirectoryDescriptorPoolTests {
                 relativeTo: rootLease
             ))
 
-        pool.cancel()
+        pool.invalidate()
 
         #expect(!(rootLease.isOpen))
         #expect(!(childLease.isOpen))
@@ -189,12 +229,13 @@ struct ScanDirectoryDescriptorPoolTests {
                 close: underlying.close
             )
         )
-        cancellation.install { pool.cancel() }
+        cancellation.install { pool.invalidate() }
 
         #expect(throws: CancellationError.self) {
             try pool.openRoot(at: URL(filePath: "/virtual/root", directoryHint: .isDirectory))
         }
         #expect(tracker.openDescriptorCount == 0)
+        #expect(tracker.closeCallCount == 1, "The in-flight descriptor must be closed exactly once")
     }
 
     private func lease(
@@ -214,6 +255,7 @@ private final class DescriptorTracker: @unchecked Sendable {
     private let lock = NSLock()
     private var nextDescriptor: Int32 = 200
     private var openDescriptors: Set<Int32> = []
+    private var closeCalls = 0
     private var shouldFailNextChildOpen = false
 
     var systemCalls: ScanDirectoryDescriptorPool.SystemCalls {
@@ -237,6 +279,12 @@ private final class DescriptorTracker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return openDescriptors.count
+    }
+
+    var closeCallCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return closeCalls
     }
 
     func failNextChildOpenWithEMFILE() {
@@ -270,6 +318,7 @@ private final class DescriptorTracker: @unchecked Sendable {
     private func close(_ descriptor: Int32) {
         lock.lock()
         openDescriptors.remove(descriptor)
+        closeCalls += 1
         lock.unlock()
     }
 }

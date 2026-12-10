@@ -33,7 +33,7 @@ struct WorkspaceTourSessionControllerTests {
 
         #expect(!controller.isActive)
         #expect(controller.savedWorkspace == nil)
-        try await waitUntil("cancelled preparation removes its late directory", timeout: 15) {
+        try await waitUntil("cancelled preparation removes its late directory") {
             guard await observation.observed else { return false }
             return (try? FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty) == true
         }

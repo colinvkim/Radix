@@ -7,14 +7,8 @@ import Testing
 private typealias ChartBenchmarkSupport = ChartResponsivenessBenchmarkSupport
 
 @MainActor
-struct SunburstResponsivenessBenchmarkTests {
+struct SunburstResponsivenessBenchmark {
     func run() async throws {
-        guard ProcessInfo.processInfo.environment["RADIX_BENCH_SUNBURST"] == "1" else {
-            throw TestFixtureError(
-                "Set RADIX_BENCH_SUNBURST=1 to run the large-scan Sunburst benchmark."
-            )
-        }
-
         let denseFileCount = 1_000_000
         let branchCount = 120
         let renderedDepth = 10

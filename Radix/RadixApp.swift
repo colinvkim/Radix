@@ -8,7 +8,7 @@ struct RadixApp: App {
     @StateObject private var softwareUpdates: SoftwareUpdateModel
     @AppStorage(AppAppearance.storageKey) private var appearance = AppAppearance.system
     private let updaterController: SPUStandardUpdaterController
-    private let issueReportURL = URL(string: "https://github.com/colinvkim/Radix/issues/new/choose")
+    private let issueReportURL = URL(string: "https://github.com/colinvkim/Radix/issues/new/choose")!
 
     init() {
         let updaterController = SPUStandardUpdaterController(
@@ -43,9 +43,7 @@ struct RadixApp: App {
 
             CommandGroup(after: .help) {
                 Button("Report Issue…", systemImage: "flag") {
-                    if let issueReportURL {
-                        NSWorkspace.shared.open(issueReportURL)
-                    }
+                    NSWorkspace.shared.open(issueReportURL)
                 }
             }
         }

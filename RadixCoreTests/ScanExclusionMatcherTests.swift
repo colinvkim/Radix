@@ -108,6 +108,7 @@ struct ScanExclusionMatcherTests {
             ("Ä.txt", "ä.txt", false, true),
             ("É.txt", "e\u{301}.txt", false, true),
             ("?.txt", "e\u{301}.txt", true, true),
+            ("a?b.txt", "a\r\nb.txt", true, true),
             ("SS.txt", "ß.txt", false, true),
             ("SS*", "ßeta", false, true),
             ("*SS", "prefixß", false, true),

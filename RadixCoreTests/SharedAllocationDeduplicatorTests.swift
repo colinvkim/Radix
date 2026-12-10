@@ -78,7 +78,7 @@ struct SharedAllocationDeduplicatorTests {
                 secondDirectory.id: [sibling, promoted],
             ])
 
-        let updatedStore = try #require(store.removingSubtree(id: firstDirectory.id))
+        let updatedStore = try store.removingSubtrees(rootedAt: [firstDirectory.id], cancellationCheck: {})
 
         #expect(updatedStore.node(id: winner.id) == nil)
         #expect(updatedStore.node(id: promoted.id)?.allocatedSize == 100)

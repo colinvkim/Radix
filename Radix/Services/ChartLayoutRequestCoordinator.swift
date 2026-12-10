@@ -75,10 +75,6 @@ struct ChartLayoutPresentationState: Equatable, Sendable {
             && hasCurrentFailure
             && readiness.failure != nil
     }
-
-    var shouldObscureRenderedLayout: Bool {
-        !canUseRenderedLayout
-    }
 }
 
 struct ChartLayoutRequest<Output: Sendable> {

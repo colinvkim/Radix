@@ -49,12 +49,8 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
     }
 
     init(snapshot: ScanSnapshot) {
-        self.init(snapshot: snapshot, source: .currentSnapshot(snapshot.id))
-    }
-
-    private init(snapshot: ScanSnapshot, source: ScanComparisonCandidateSource) {
         self.id = snapshot.id
-        self.source = source
+        self.source = .currentSnapshot(snapshot.id)
         self.displayName = snapshot.target.displayName
         self.path = snapshot.target.url.path
         self.targetKind = snapshot.target.kind

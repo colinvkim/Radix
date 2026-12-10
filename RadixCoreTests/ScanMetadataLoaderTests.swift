@@ -327,7 +327,12 @@ struct ScanMetadataLoaderTests {
 
         for fallbackMetadata in [
             try loader.metadata(for: linkedURL),
-            try loader.atomicSummaryMetadata(for: linkedURL),
+            loader.atomicSummaryMetadata(
+                for: linkedURL,
+                prefetchedResourceValues: try linkedURL.resourceValues(
+                    forKeys: ScanMetadataLoader.atomicSummaryResourceKeySet
+                )
+            ),
         ] {
             #expect(fallbackMetadata.linkCount == 2)
             #expect(fallbackMetadata.fileIdentity == nativeMetadata.fileIdentity)

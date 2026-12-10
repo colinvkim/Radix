@@ -7,7 +7,7 @@ import Testing
 private typealias ChartBenchmarkSupport = ChartResponsivenessBenchmarkSupport
 
 @MainActor
-struct TreemapResponsivenessBenchmarkTests {
+struct TreemapResponsivenessBenchmark {
     func run() async throws {
         let directoryCount = 200
         let filesPerDirectory = 5_000

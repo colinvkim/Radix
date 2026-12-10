@@ -205,10 +205,6 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
         leases.forEach { $0.close() }
     }
 
-    func cancel() {
-        invalidate()
-    }
-
     private func reserveDescriptor() -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -220,14 +216,11 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
     }
 
     private func register(descriptor: Int32) -> Lease? {
-        let lease = Lease(pool: self, descriptor: descriptor)
         lock.lock()
-        guard !isInvalidated else {
-            lock.unlock()
-            return nil
-        }
+        defer { lock.unlock() }
+        guard !isInvalidated else { return nil }
+        let lease = Lease(pool: self, descriptor: descriptor)
         activeLeases[ObjectIdentifier(lease)] = WeakLease(lease)
-        lock.unlock()
         return lease
     }
 
@@ -247,12 +240,9 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
 
     private func evictOneLease(excluding excludedLease: Lease?) -> Bool {
         lock.lock()
-        let candidate = activeLeases.values.compactMap(\.value).first { lease in
-            guard let excludedLease else { return true }
-            return lease !== excludedLease
-        }
+        let leases = activeLeases.values.compactMap(\.value)
         lock.unlock()
-        guard let candidate else { return false }
+        guard let candidate = leases.first(where: { $0 !== excludedLease }) else { return false }
         candidate.close()
         return true
     }

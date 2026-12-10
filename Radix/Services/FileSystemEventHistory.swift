@@ -64,20 +64,6 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
             through: through,
             volume: volume
         )
-        var context = FSEventStreamContext(
-            version: 0,
-            info: Unmanaged.passUnretained(collector).toOpaque(),
-            retain: { info in
-                guard let info else { return nil }
-                _ = Unmanaged<FSEventHistoryCollector>.fromOpaque(info).retain()
-                return info
-            },
-            release: { info in
-                guard let info else { return }
-                Unmanaged<FSEventHistoryCollector>.fromOpaque(info).release()
-            },
-            copyDescription: nil
-        )
         let paths = [volume.relativeTargetPath] as CFArray
         let createFlags = UInt32(
             kFSEventStreamCreateFlagFileEvents |
@@ -85,25 +71,20 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
             kFSEventStreamCreateFlagNoDefer |
             kFSEventStreamCreateFlagFullHistory
         )
-        guard let stream = FSEventStreamCreateRelativeToDevice(
-            nil,
-            radixFSEventHistoryCallback,
-            &context,
-            volume.deviceID,
-            paths,
-            since.eventID,
-            latency,
-            createFlags
-        ) else {
-            throw FileSystemEventHistoryError.streamCreationFailed
-        }
-
-        let queue = DispatchQueue(label: "dev.colinkim.radix.fsevents.history")
-        let lifetime = FSEventStreamLifetime(stream: stream, queue: queue)
-        FSEventStreamSetDispatchQueue(stream, queue)
-        guard FSEventStreamStart(stream) else {
-            lifetime.stop()
-            throw FileSystemEventHistoryError.streamStartFailed
+        let lifetime = try FSEventStreamLifetime.start(
+            info: collector,
+            queue: DispatchQueue(label: "dev.colinkim.radix.fsevents.history")
+        ) { context in
+            FSEventStreamCreateRelativeToDevice(
+                nil,
+                radixFSEventHistoryCallback,
+                &context,
+                volume.deviceID,
+                paths,
+                since.eventID,
+                latency,
+                createFlags
+            )
         }
 
         return try await withTaskCancellationHandler {
@@ -374,9 +355,40 @@ nonisolated final class FSEventStreamLifetime: @unchecked Sendable {
     private var stream: FSEventStreamRef?
     private let queue: DispatchQueue
 
-    init(stream: FSEventStreamRef, queue: DispatchQueue) {
+    private init(stream: FSEventStreamRef, queue: DispatchQueue) {
         self.stream = stream
         self.queue = queue
+    }
+
+    static func start(
+        info: AnyObject,
+        queue: DispatchQueue,
+        create: (inout FSEventStreamContext) -> FSEventStreamRef?
+    ) throws -> FSEventStreamLifetime {
+        var context = FSEventStreamContext(
+            version: 0,
+            info: Unmanaged.passUnretained(info).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<AnyObject>.fromOpaque(info).retain()
+                return info
+            },
+            release: { info in
+                guard let info else { return }
+                Unmanaged<AnyObject>.fromOpaque(info).release()
+            },
+            copyDescription: nil
+        )
+        guard let stream = create(&context) else {
+            throw FileSystemEventHistoryError.streamCreationFailed
+        }
+        let lifetime = FSEventStreamLifetime(stream: stream, queue: queue)
+        FSEventStreamSetDispatchQueue(stream, queue)
+        guard FSEventStreamStart(stream) else {
+            lifetime.stop()
+            throw FileSystemEventHistoryError.streamStartFailed
+        }
+        return lifetime
     }
 
     deinit {
@@ -395,6 +407,5 @@ nonisolated final class FSEventStreamLifetime: @unchecked Sendable {
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
-        _ = queue
     }
 }

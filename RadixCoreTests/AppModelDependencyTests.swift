@@ -166,8 +166,8 @@ struct AppModelDependencyTests {
             return TrashMoveOutcome(.matches)
         }
         actions.open = { recorder.openedURLs.append($0) }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
+        actions.copyPaths = { recorder.copiedPathURLs.append(contentsOf: $0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
         let file = makeTestFileNode(id: "/selection/file.txt", name: "file.txt")
@@ -436,8 +436,10 @@ struct AppModelDependencyTests {
             )
         )
 
+        model.sidebar.setActiveTargetID(removed.id)
         model.removeRecentTarget(removed)
 
+        #expect(model.sidebar.activeTargetID == nil)
         #expect(model.recentTargets == [first, last])
         #expect(model.sidebar.recentScanTargetRows.map(\.target) == [first, last])
         #expect(recentPersistence.savedTargets == [[first, last]])
@@ -638,6 +640,29 @@ struct AppModelDependencyTests {
     }
 
     @Test
+    func testActionErrorAfterFailedScanIsNotTitledAsScanFailure() async throws {
+        let scanService = ControlledAppModelScanService()
+        let model = AppModel(dependencies: makeDependencies(scanService: scanService))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        model.startScan(makeTestTarget("/failed-scan"))
+        try await waitUntil("scan started") { scanService.requests.count == 1 }
+        scanService.finish(scanIndex: 0, throwing: CocoaError(.fileReadNoPermission))
+        try await waitUntil("scan failure presented") { model.lastErrorMessage != nil }
+        #expect(model.errorAlertTitle == "Scan Failed")
+        #expect(model.canRescanFromErrorAlert)
+        model.dismissErrorPresentation()
+        #expect(model.errorAlertTitle == "Scan Failed")
+        #expect(model.canRescanFromErrorAlert)
+
+        model.revealSelectedInFinder()
+
+        #expect(model.lastErrorMessage == FileActionError.noSelection.localizedDescription)
+        #expect(model.errorAlertTitle == "Action Failed")
+        #expect(!model.canRescanFromErrorAlert)
+    }
+
+    @Test
     func testCompletedScansRecordUsageStats() async throws {
         let scanService = ControlledAppModelScanService()
         let usageStats = TestAppUsageStatsStore()
@@ -728,8 +753,8 @@ struct AppModelDependencyTests {
         actions.fileExists = { _ in true }
         actions.open = { recorder.openedURLs.append($0) }
         actions.openInTerminal = { recorder.terminalItemURLs.append($0) }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
+        actions.copyPaths = { recorder.copiedPathURLs.append(contentsOf: $0) }
         actions.verifyTrashIdentity = { _ in .mismatch }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         defer { model.cleanup() }
@@ -757,7 +782,7 @@ struct AppModelDependencyTests {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.revealMany = { recorder.revealedManyURLs.append($0) }
+        actions.reveal = { recorder.revealedManyURLs.append($0) }
         actions.copyPaths = { recorder.copiedPathManyURLs.append($0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         let first = makeTestFileNode(id: "/selection/first.txt", name: "first.txt")
@@ -783,9 +808,7 @@ struct AppModelDependencyTests {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
-        actions.reveal = { recorder.revealedURLs.append($0) }
-        actions.revealMany = { recorder.revealedManyURLs.append($0) }
-        actions.copyPath = { recorder.copiedPathURLs.append($0) }
+        actions.reveal = { recorder.revealedManyURLs.append($0) }
         actions.copyPaths = { recorder.copiedPathManyURLs.append($0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         let first = makeTestFileNode(id: "/selection/first.txt", name: "first.txt")
@@ -802,10 +825,8 @@ struct AppModelDependencyTests {
         model.copyPrimarySelectionPath()
         model.requestMovePrimarySelectionToTrash()
 
-        #expect(recorder.revealedURLs == [first.url])
-        #expect(recorder.revealedManyURLs.isEmpty)
-        #expect(recorder.copiedPathURLs == [first.url])
-        #expect(recorder.copiedPathManyURLs.isEmpty)
+        #expect(recorder.revealedManyURLs == [[first.url]])
+        #expect(recorder.copiedPathManyURLs == [[first.url]])
         #expect(model.pendingTrashSelection?.nodes.map(\.id) == [first.id])
         #expect(model.lastErrorMessage == nil)
     }
@@ -2751,13 +2772,13 @@ struct AppModelDependencyTests {
         }
 
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
-        #expect(mountedVolumeNode.supportsMoveToTrash(trashSafetyPolicy: model.scanState.trashSafetyPolicy))
+        #expect(mountedVolumeNode.supportsMoveToTrash(activeTarget: nil, trashSafetyPolicy: model.scanState.trashSafetyPolicy))
 
         protectsMountedVolume = true
         mountedVolumeEvents.send(())
 
         try await waitUntil("trash safety policy refresh") {
-            !mountedVolumeNode.supportsMoveToTrash(trashSafetyPolicy: model.scanState.trashSafetyPolicy)
+            !mountedVolumeNode.supportsMoveToTrash(activeTarget: nil, trashSafetyPolicy: model.scanState.trashSafetyPolicy)
         }
     }
 
@@ -3129,7 +3150,7 @@ struct AppModelDependencyTests {
             requestedDefaultFileNames.append(defaultFileName)
             return archiveURL
         }
-        actions.reveal = { recorder.revealedURLs.append($0) }
+        actions.reveal = { recorder.revealedURLs.append(contentsOf: $0) }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions, scanArchiveService: archiveService))
         let file = makeTestFileNode(id: "/export/file.txt", name: "file.txt")
         let root = makeTestDirectoryNode(id: "/export", name: "Export", children: [file])
