@@ -1,14 +1,7 @@
 import Foundation
 
-nonisolated enum TrashSafetyBlockReason: Equatable, Sendable {
-    case protectedRoot(path: String)
-
-    nonisolated var path: String {
-        switch self {
-        case .protectedRoot(let path):
-            return path
-        }
-    }
+nonisolated struct TrashSafetyBlockReason: Equatable, Sendable {
+    let path: String
 }
 
 nonisolated struct TrashSafetyPolicy: Sendable {
@@ -35,6 +28,9 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         "/dev",
         "/etc",
         "/private",
+        "/private/etc",
+        "/private/tmp",
+        "/private/var",
         "/sbin",
         "/tmp",
         "/usr",
@@ -175,7 +171,7 @@ nonisolated struct TrashSafetyPolicy: Sendable {
     nonisolated func blockReason(for url: URL) -> TrashSafetyBlockReason? {
         let path = Self.standardizedPath(for: url)
         guard protectedRootPaths.contains(path) else { return nil }
-        return .protectedRoot(path: path)
+        return TrashSafetyBlockReason(path: path)
     }
 
     nonisolated func blocksPermanentDeletion(at url: URL, isDirectory: Bool) -> Bool {

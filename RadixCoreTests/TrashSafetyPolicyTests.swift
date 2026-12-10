@@ -17,6 +17,15 @@ struct TrashSafetyPolicyTests {
         #expect(policy.blockReason(for: parent) == nil)
     }
 
+    @Test(arguments: ["/etc", "/tmp", "/var", "/private/etc", "/private/tmp", "/private/var"])
+    func testSystemFoldersAreProtectedUnderBothSpellings(path: String) {
+        let home = URL(filePath: "/Users/alex")
+        let policy = TrashSafetyPolicy(homeDirectory: home, mountedVolumeURLs: [], firmlinkEntries: [])
+
+        #expect(policy.blockReason(for: URL(filePath: path, directoryHint: .isDirectory)) != nil)
+        #expect(policy.blocksPermanentDeletion(at: URL(filePath: path, directoryHint: .isDirectory), isDirectory: true))
+    }
+
     @Test
     func testFirmlinkParserHandlesCommentsWhitespaceAndDefaultDataPaths() {
         let entries = TrashSafetyPolicy.parseFirmlinkEntries("""
@@ -50,7 +59,7 @@ struct TrashSafetyPolicyTests {
         )
 
         for path in ["/Visible", "/System/Volumes/Data/Custom/Data", "/Default", "/System/Volumes/Data/Default"] {
-            #expect(policy.blockReason(for: URL(filePath: path)) == .protectedRoot(path: path))
+            #expect(policy.blockReason(for: URL(filePath: path)) == TrashSafetyBlockReason(path: path))
         }
         #expect(policy.blockReason(for: URL(filePath: "/Visible/child")) == nil)
         #expect(policy.blockReason(for: URL(filePath: "/opt")) == nil)
@@ -80,10 +89,10 @@ struct TrashSafetyPolicyTests {
             firmlinkFileURL: fileURL
         )
 
-        #expect(policy.blockReason(for: URL(filePath: "/opt")) == .protectedRoot(path: "/opt"))
+        #expect(policy.blockReason(for: URL(filePath: "/opt")) == TrashSafetyBlockReason(path: "/opt"))
         #expect(
             policy.blockReason(for: URL(filePath: "/System/Volumes/Data/opt"))
-                == .protectedRoot(path: "/System/Volumes/Data/opt"))
+                == TrashSafetyBlockReason(path: "/System/Volumes/Data/opt"))
     }
 
     @Test
