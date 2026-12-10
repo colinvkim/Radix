@@ -161,10 +161,11 @@ nonisolated final class ScanEngine: Sendable {
     }
 
     /// Decides whether directory traversal may cross a device boundary. Nested
-    /// mounts from foreign containers (DMGs, network shares, autofs, other disks)
-    /// become leaf nodes so their bytes are not folded into the scanned tree,
-    /// while firmlinked volumes of the scan root's own APFS container remain
-    /// traversable (a startup-scan must reach the Data volume's user data).
+    /// mounts become leaf nodes so their bytes are not folded into the scanned
+    /// tree, while firmlinked volumes of the scan root's own APFS container remain
+    /// traversable (a startup-scan must reach the Data volume's user data). A
+    /// mount point the kernel reports is a boundary even within the container:
+    /// the Data volume shares the startup volume's device ID.
     nonisolated struct ScanVolumeBoundaryPolicy: Sendable {
         private let rootDeviceID: UInt64?
         private let containerDeviceIDs: Set<UInt64>
@@ -209,9 +210,9 @@ nonisolated final class ScanEngine: Sendable {
             )
         }
 
-        func shouldStopDescent(childDeviceID: UInt64?) -> Bool {
+        func shouldStopDescent(childDeviceID: UInt64?, isMountPoint: Bool) -> Bool {
             guard let rootDeviceID else { return false }
-            guard let childDeviceID else { return true }
+            guard !isMountPoint, let childDeviceID else { return true }
             guard childDeviceID != rootDeviceID else { return false }
             return !containerDeviceIDs.contains(childDeviceID)
         }
@@ -220,8 +221,8 @@ nonisolated final class ScanEngine: Sendable {
             rootDeviceID != nil
         }
 
-        func descentBoundaryError(for url: URL, childDeviceID: UInt64?) -> Error? {
-            guard shouldStopDescent(childDeviceID: childDeviceID) else { return nil }
+        func descentBoundaryError(for url: URL, childDeviceID: UInt64?, isMountPoint: Bool) -> Error? {
+            guard shouldStopDescent(childDeviceID: childDeviceID, isMountPoint: isMountPoint) else { return nil }
             return NSError(
                 domain: NSPOSIXErrorDomain,
                 code: Int(EXDEV),
@@ -1443,7 +1444,8 @@ nonisolated final class ScanEngine: Sendable {
                     let boundaryError = traversesDirectory || summarizesPackage
                         ? volumeBoundaryPolicy.descentBoundaryError(
                             for: item.url,
-                            childDeviceID: meta.fileIdentity?.fileSystemDeviceID
+                            childDeviceID: meta.fileIdentity?.fileSystemDeviceID,
+                            isMountPoint: meta.isMountPoint
                         )
                         : nil
 

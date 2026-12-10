@@ -698,6 +698,7 @@ nonisolated struct NodeMetadata: Sendable {
     let isReadable: Bool
     let volumeCapacity: VolumeCapacitySnapshot?
     let fileIdentity: FileIdentity?
+    let isMountPoint: Bool
     let linkCount: UInt64
     let cloneIdentity: CloneIdentity?
     let mayShareDataBlocks: Bool
@@ -714,6 +715,7 @@ nonisolated struct NodeMetadata: Sendable {
         isReadable: Bool,
         volumeCapacity: VolumeCapacitySnapshot?,
         fileIdentity: FileIdentity?,
+        isMountPoint: Bool = false,
         linkCount: UInt64,
         cloneIdentity: CloneIdentity? = nil,
         mayShareDataBlocks: Bool = false
@@ -729,6 +731,7 @@ nonisolated struct NodeMetadata: Sendable {
         self.isReadable = isReadable
         self.volumeCapacity = volumeCapacity
         self.fileIdentity = fileIdentity
+        self.isMountPoint = isMountPoint
         self.linkCount = linkCount
         self.cloneIdentity = cloneIdentity
         self.mayShareDataBlocks = mayShareDataBlocks

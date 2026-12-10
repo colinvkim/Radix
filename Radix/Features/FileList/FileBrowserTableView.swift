@@ -309,18 +309,12 @@ struct FileBrowserTableView: View {
     }
 
     private func canRequestZoom(for node: FileNodeRecord) -> Bool {
-        canZoomInto(node: node) || shouldShowPackageContentsHint(for: node)
+        canZoomInto(node: node)
+            || FileBrowserPackageContents.areHidden(for: node, fileTreeStore: scanState.fileTreeStore)
     }
 
     private func isExpanding(_ node: FileNodeRecord) -> Bool {
         scanState.expandingNodeID == node.id
-    }
-
-    private func shouldShowPackageContentsHint(for node: FileNodeRecord) -> Bool {
-        node.isPackage &&
-            node.isDirectory &&
-            !node.isAutoSummarized &&
-            (node.descendantFileCount > 0 || node.allocatedSize > 0 || node.logicalSize > 0)
     }
 
     private func packageContentsAreHidden(for node: FileNodeRecord) -> Bool {
@@ -353,67 +347,66 @@ struct FileBrowserTableView: View {
         for selection: FileBrowserSelectionContext,
         canAddToDiscardPile: Bool
     ) -> some View {
-        if let node = selection.primaryNode,
-           let id = selection.primaryID {
-            fileActionButton(.quickLook, availability: selection.actionAvailability, selectedID: selection.id)
+        let node = selection.primaryNode
+        let id = selection.primaryID
+        fileActionButton(.quickLook, availability: selection.actionAvailability, selectedID: id)
 
-            fileActionButton(.revealInFinder, availability: selection.actionAvailability, selectedID: selection.id)
+        fileActionButton(.revealInFinder, availability: selection.actionAvailability, selectedID: id)
 
-            fileActionButton(.open, availability: selection.actionAvailability, selectedID: selection.id)
-                .labelStyle(.titleOnly)
+        fileActionButton(.open, availability: selection.actionAvailability, selectedID: id)
+            .labelStyle(.titleOnly)
 
-            fileActionButton(
-                .openInTerminal,
-                availability: selection.actionAvailability,
-                selectedID: selection.id
-            )
+        fileActionButton(
+            .openInTerminal,
+            availability: selection.actionAvailability,
+            selectedID: id
+        )
 
-            if node.isAutoSummarized {
-                let expansionIsActive = isExpanding(node)
-                Button(expansionIsActive ? "Expanding…" : "Expand Fully") {
-                    actions.selectNode(id)
-                    expandSummarizedNode(node)
-                }
-                .disabled(expansionIsActive)
-            } else {
-                Button("Zoom In") {
-                    actions.selectNode(id)
-                    actions.zoomIntoSelection()
-                }
-                .disabled(!canRequestZoom(for: node))
-            }
-
-            if node.isDirectory {
-                Button("Rescan Folder") {
-                    actions.rescanFolder(id)
-                }
-                .disabled(!scanState.canRescanFolder(id: id))
-            }
-
-            Divider()
-
-            Button("Add to Discard Pile", systemImage: "checklist") {
+        if node.isAutoSummarized {
+            let expansionIsActive = isExpanding(node)
+            Button(expansionIsActive ? "Expanding…" : "Expand Fully") {
                 actions.selectNode(id)
-                actions.bulkFileActions.addToDiscardPile([node])
+                expandSummarizedNode(node)
             }
-            .disabled(!canAddToDiscardPile)
-
-            Button(
-                FileNodeAction.moveToTrash.title,
-                systemImage: FileNodeAction.moveToTrash.systemImageName,
-                role: .destructive
-            ) {
+            .disabled(expansionIsActive)
+        } else {
+            Button("Zoom In") {
                 actions.selectNode(id)
-                actions.bulkFileActions.moveToTrash([node])
+                actions.zoomIntoSelection()
             }
-            .disabled(
-                !selection.actionAvailability.canMoveToTrash
-                    || actions.bulkFileActions.directTrashOverlapsProtectedNodes(selection.nodes)
-            )
-
-            fileActionButton(.copyPath, availability: selection.actionAvailability, selectedID: selection.id)
-                .labelStyle(.titleOnly)
+            .disabled(!canRequestZoom(for: node))
         }
+
+        if node.isDirectory {
+            Button("Rescan Folder") {
+                actions.rescanFolder(id)
+            }
+            .disabled(!scanState.canRescanFolder(id: id))
+        }
+
+        Divider()
+
+        Button("Add to Discard Pile", systemImage: "checklist") {
+            actions.selectNode(id)
+            actions.bulkFileActions.addToDiscardPile([node])
+        }
+        .disabled(!canAddToDiscardPile)
+
+        Button(
+            FileNodeAction.moveToTrash.title,
+            systemImage: FileNodeAction.moveToTrash.systemImageName,
+            role: .destructive
+        ) {
+            actions.selectNode(id)
+            actions.bulkFileActions.moveToTrash([node])
+        }
+        .disabled(
+            !selection.actionAvailability.canMoveToTrash
+                || actions.bulkFileActions.directTrashOverlapsProtectedNodes(selection.nodes)
+        )
+
+        fileActionButton(.copyPath, availability: selection.actionAvailability, selectedID: id)
+            .labelStyle(.titleOnly)
     }
 
     @ViewBuilder
@@ -459,9 +452,9 @@ struct FileBrowserTableView: View {
 
     private func performPrimaryAction(for selectedIDs: Set<FileNodeRecord.ID>) {
         guard let selection = selectionContext(for: selectedIDs) else { return }
-        guard selection.nodes.count == 1,
-              let node = selection.primaryNode,
-              let id = selection.primaryID else { return }
+        guard selection.nodes.count == 1 else { return }
+        let node = selection.primaryNode
+        let id = selection.primaryID
 
         actions.selectNode(id)
 
@@ -476,19 +469,14 @@ struct FileBrowserTableView: View {
 
     private func selectionContext(for selectedIDs: Set<FileNodeRecord.ID>) -> FileBrowserSelectionContext? {
         let nodes = model.displayedNodes(ids: selectedIDs)
-        guard !nodes.isEmpty else {
+        guard let firstDisplayedNode = nodes.first else {
             return nil
         }
 
-        let ids = Set(nodes.map(\.id))
-        let primaryID = primarySelectionID(in: ids)
-        let primaryNode = primaryID.flatMap { model.displayedNode(id: $0) } ?? nodes.first
-
         return FileBrowserSelectionContext(
-            ids: ids,
+            ids: Set(nodes.map(\.id)),
             nodes: nodes,
-            primaryID: primaryNode?.id,
-            primaryNode: primaryNode,
+            primaryNode: nodes.first { $0.id == navigation.selectedNodeID } ?? firstDisplayedNode,
             actionAvailability: FileNodeActionAvailability(
                 nodes: nodes,
                 activeTarget: scanState.selectedTarget,
@@ -505,7 +493,7 @@ struct FileBrowserTableView: View {
             return currentID
         }
 
-        return model.displayedNodes.first(where: { selectedIDs.contains($0.id) })?.id
+        return model.firstDisplayedNodeID(in: selectedIDs)
     }
 
     private func handleExitCommand() {
@@ -535,11 +523,10 @@ struct FileBrowserTableView: View {
 private struct FileBrowserSelectionContext {
     let ids: Set<FileNodeRecord.ID>
     let nodes: [FileNodeRecord]
-    let primaryID: FileNodeRecord.ID?
-    let primaryNode: FileNodeRecord?
+    let primaryNode: FileNodeRecord
     let actionAvailability: FileNodeActionAvailability
 
-    var id: FileNodeRecord.ID {
-        primaryID ?? ids.sorted().first ?? ""
+    var primaryID: FileNodeRecord.ID {
+        primaryNode.id
     }
 }

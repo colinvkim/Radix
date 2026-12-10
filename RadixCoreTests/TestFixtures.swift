@@ -440,10 +440,6 @@ extension FileTreeStore {
         indexedNodeIndices().compactMap { node(at: $0)?.id }
     }
 
-    nonisolated func removingSubtree(id targetID: String) -> FileTreeStore? {
-        try? removingSubtree(id: targetID, cancellationCheck: {})
-    }
-
     nonisolated func logicalScope(rootedAt targetID: String) -> FileTreeStore? {
         try? logicalScope(rootedAt: targetID, cancellationCheck: {})
     }

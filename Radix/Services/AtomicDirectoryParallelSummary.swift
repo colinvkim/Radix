@@ -484,7 +484,8 @@ extension AtomicDirectorySummarizer {
     ) {
         if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
             for: childURL,
-            childDeviceID: deviceID
+            childDeviceID: deviceID,
+            isMountPoint: metadata.isMountPoint
         ) {
             partial.recordWarning(for: childURL, error: boundaryError)
             return

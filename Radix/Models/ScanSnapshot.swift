@@ -304,19 +304,10 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             return nil
         }
 
-        let updatedStore: FileTreeStore
-        if removalIDs.count == 1 {
-            guard let removedStore = try treeStore.removingSubtree(
-                id: removalIDs[0],
-                cancellationCheck: cancellationCheck
-            ) else { return nil }
-            updatedStore = removedStore
-        } else {
-            updatedStore = try treeStore.removingSubtrees(
-                rootedAt: removalIDs,
-                cancellationCheck: cancellationCheck
-            )
-        }
+        let updatedStore = try treeStore.removingSubtrees(
+            rootedAt: removalIDs,
+            cancellationCheck: cancellationCheck
+        )
 
         var retainedWarnings: [ScanWarning] = []
         retainedWarnings.reserveCapacity(scanWarnings.count)

@@ -237,7 +237,8 @@ extension AtomicDirectorySummarizer {
                 if isDirectory, volumeBoundaryPolicy.requiresChildDeviceIdentity {
                     let childIdentity = try metadataLoader.fileSystemIdentity(at: childURL)
                     if volumeBoundaryPolicy.shouldStopDescent(
-                        childDeviceID: childIdentity.fileSystemDeviceID
+                        childDeviceID: childIdentity.fileSystemDeviceID,
+                        isMountPoint: false
                     ) {
                         enumerator.skipDescendants()
                         continue
@@ -496,7 +497,8 @@ extension AtomicDirectorySummarizer {
                let boundaryError = frames[frameIndex].workItem.volumeBoundaryPolicy
                    .descentBoundaryError(
                        for: entry.url,
-                       childDeviceID: metadata.fileIdentity?.fileSystemDeviceID
+                       childDeviceID: metadata.fileIdentity?.fileSystemDeviceID,
+                       isMountPoint: metadata.isMountPoint
                    ) {
                 partial.recordWarning(for: entry.url, error: boundaryError)
                 continue

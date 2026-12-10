@@ -13,14 +13,6 @@ struct FileNodeTableComparator: Equatable, SortComparator, Sendable {
     var order: SortOrder = .forward
 
     func compare(_ lhs: FileNodeRecord, _ rhs: FileNodeRecord) -> ComparisonResult {
-        compare(lhs, rhs, fileTreeStore: nil)
-    }
-
-    func compare(
-        _ lhs: FileNodeRecord,
-        _ rhs: FileNodeRecord,
-        fileTreeStore: FileTreeStore?
-    ) -> ComparisonResult {
         let result: ComparisonResult = switch field {
         case .name:
             lhs.displayName.localizedStandardCompare(rhs.displayName)
@@ -30,8 +22,8 @@ struct FileNodeTableComparator: Equatable, SortComparator, Sendable {
             lhs.itemKind.localizedStandardCompare(rhs.itemKind)
         case .descendantFileCount:
             FileNodeSortComparison.compare(
-                displayedDescendantFileCount(for: lhs, fileTreeStore: fileTreeStore),
-                displayedDescendantFileCount(for: rhs, fileTreeStore: fileTreeStore)
+                displayedDescendantFileCount(for: lhs),
+                displayedDescendantFileCount(for: rhs)
             )
         case .lastModified:
             FileNodeSortComparison.compareOptional(lhs.lastModified, rhs.lastModified)
@@ -40,11 +32,8 @@ struct FileNodeTableComparator: Equatable, SortComparator, Sendable {
         return FileNodeSortComparison.applying(order, to: result)
     }
 
-    private func displayedDescendantFileCount(
-        for node: FileNodeRecord,
-        fileTreeStore: FileTreeStore?
-    ) -> Int {
-        FileBrowserPackageContents.areHidden(for: node, fileTreeStore: fileTreeStore)
+    private func displayedDescendantFileCount(for node: FileNodeRecord) -> Int {
+        FileBrowserPackageContents.areHidden(for: node, fileTreeStore: nil)
             ? 0
             : node.descendantFileCount
     }

@@ -447,6 +447,26 @@ struct FileBrowserModelTests {
 
     @MainActor
     @Test
+    func testFirstDisplayedNodeIDFollowsDisplayOrder() {
+        let large = makeTestFileNode(id: "/root/large.txt", name: "large.txt", size: 30)
+        let medium = makeTestFileNode(id: "/root/medium.txt", name: "medium.txt", size: 20)
+        let small = makeTestFileNode(id: "/root/small.txt", name: "small.txt", size: 10)
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [small, large, medium])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: [small, large, medium]])
+        let model = FileBrowserModel(searchDebounceDuration: .zero)
+
+        model.updateContent(
+            makeBrowserTestNavigation(snapshot: makeTestSnapshot(root: root, store: store)).browserContent()
+        )
+
+        #expect(model.displayedNodes.map(\.id) == [large.id, medium.id, small.id])
+        #expect(model.firstDisplayedNodeID(in: [small.id, medium.id]) == medium.id)
+        #expect(model.firstDisplayedNodeID(in: [small.id, "/root/missing.txt"]) == small.id)
+        #expect(model.firstDisplayedNodeID(in: ["/root/missing.txt"]) == nil)
+    }
+
+    @MainActor
+    @Test
     func testCurrentContentsHideDiscardPileQueuedNodes() async throws {
         let hiddenFile = makeTestFileNode(id: "/root/hidden.txt", name: "hidden.txt", size: 40)
         let visibleFile = makeTestFileNode(id: "/root/visible.txt", name: "visible.txt", size: 10)

@@ -461,6 +461,7 @@ nonisolated enum BulkDirectoryEnumerator {
         var attributes = attrlist()
         attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
         attributes.commonattr = requestedCommonAttributes
+        attributes.dirattr = attrgroup_t(ATTR_DIR_MOUNTSTATUS)
         attributes.fileattr = requiredFileAttributes
         attributes.forkattr = requestedExtendedCommonAttributes
         return attributes
@@ -522,6 +523,7 @@ nonisolated enum BulkDirectoryEnumerator {
         let modificationTime: timespec
         let isReadable: Bool
         let fileIdentity: FileIdentity
+        let isMountPoint: Bool
         let linkCount: UInt64
         let cloneIdentity: CloneIdentity?
         let mayShareDataBlocks: Bool
@@ -673,6 +675,13 @@ nonisolated enum BulkDirectoryEnumerator {
         }
         let name = parsedName.compatibilityName
 
+        // getattrlistbulk packs ATTR_DIR_* only for directory entries.
+        var mountStatus: UInt32 = 0
+        if objectType == VDIR.rawValue {
+            guard let status: UInt32 = cursor.read() else { return nil }
+            mountStatus = status
+        }
+
         var fileLinkCount: UInt32 = 1
         var fileLogicalSize: off_t = 0
         var fileAllocatedSize: off_t = 0
@@ -761,6 +770,7 @@ nonisolated enum BulkDirectoryEnumerator {
             fileIdentity: FileIdentity(
                 device: UInt64(truncatingIfNeeded: deviceID), inode: fileID, birthTime: birthTime
             ),
+            isMountPoint: mountStatus & UInt32(DIR_MNTSTATUS_MNTPOINT) != 0,
             linkCount: isDirectory ? 1 : max(UInt64(fileLinkCount), 1),
             cloneIdentity: cloneIdentity,
             mayShareDataBlocks: !isDirectory && !isSymbolicLink &&
@@ -810,9 +820,12 @@ nonisolated enum BulkDirectoryEnumerator {
                 Date.timeIntervalBetween1970AndReferenceDate +
                 Double(metadata.modificationTime.tv_nsec) / 1_000_000_000
         )
-        // A firmlink's directory entry describes the sealed volume. File actions
-        // open the visible path, which resolves to the directory on the Data volume.
-        let fileIdentity = parsed.isDirectory && TrashSafetyPolicy.isStartupVolumeFirmlinkRoot(url, named: parsed.decodedName)
+        // A mount point's entry describes the covered directory, and a firmlink's
+        // entry describes the sealed volume. Opening the visible path reaches the
+        // mounted root or the Data volume directory, so identify that object.
+        let opensAnotherObject = metadata.isMountPoint ||
+            parsed.isDirectory && TrashSafetyPolicy.isStartupVolumeFirmlinkRoot(url, named: parsed.decodedName)
+        let fileIdentity = opensAnotherObject
             ? try? metadataLoader.fileSystemIdentity(at: url)
             : metadata.fileIdentity
         let classifiedMetadata = NodeMetadata(
@@ -826,6 +839,7 @@ nonisolated enum BulkDirectoryEnumerator {
             isReadable: metadata.isReadable,
             volumeCapacity: nil,
             fileIdentity: fileIdentity,
+            isMountPoint: metadata.isMountPoint,
             linkCount: metadata.linkCount,
             cloneIdentity: metadata.cloneIdentity,
             mayShareDataBlocks: metadata.mayShareDataBlocks
