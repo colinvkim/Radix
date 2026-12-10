@@ -126,46 +126,45 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         isPackage: Bool,
         isAccessible: Bool
     ) -> FileNodeRecord {
-        var allocatedSize: Int64 = 0
-        var logicalSize: Int64 = 0
-        var descendantFileCount = 0
-        var childrenAreAccessible = true
-        for child in children {
-            allocatedSize = ScanIntegerMath.saturatingAdd(
-                allocatedSize,
-                child.allocatedSize
-            )
-            logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.logicalSize)
-            childrenAreAccessible = childrenAreAccessible && child.isAccessible
-            if child.isDirectory {
-                descendantFileCount = ScanIntegerMath.addingClamped(
-                    descendantFileCount,
-                    child.descendantFileCount
-                )
-            } else if !child.isSymbolicLink && !child.isSynthetic {
-                descendantFileCount = ScanIntegerMath.addingClamped(descendantFileCount, 1)
-            }
-        }
-        let isFullyAccessible = isAccessible && childrenAreAccessible
-
+        let totals = FileNodeChildTotals(children)
         return FileNodeRecord(
             id: id,
             url: url,
             name: name,
             isDirectory: true,
             isSymbolicLink: false,
-            allocatedSize: allocatedSize,
-            logicalSize: logicalSize,
-            descendantFileCount: descendantFileCount,
+            allocatedSize: totals.allocatedSize,
+            logicalSize: totals.logicalSize,
+            descendantFileCount: totals.descendantFileCount,
             lastModified: lastModified,
             fileIdentity: fileIdentity,
             linkCount: linkCount,
             isPackage: isPackage,
-            isAccessible: isFullyAccessible,
+            isAccessible: isAccessible && totals.childrenAreAccessible,
             isSelfAccessible: isAccessible,
             isSynthetic: false,
             isAutoSummarized: false
         )
+    }
+}
+
+nonisolated struct FileNodeChildTotals {
+    private(set) var allocatedSize: Int64 = 0
+    private(set) var logicalSize: Int64 = 0
+    private(set) var descendantFileCount = 0
+    private(set) var childrenAreAccessible = true
+
+    init<Children: Sequence>(_ children: Children) where Children.Element == FileNodeRecord {
+        for child in children {
+            allocatedSize = ScanIntegerMath.saturatingAdd(allocatedSize, child.allocatedSize)
+            logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.logicalSize)
+            childrenAreAccessible = childrenAreAccessible && child.isAccessible
+            if child.isDirectory {
+                descendantFileCount = ScanIntegerMath.saturatingAdd(descendantFileCount, child.descendantFileCount)
+            } else if !child.isSymbolicLink && !child.isSynthetic {
+                descendantFileCount = ScanIntegerMath.saturatingAdd(descendantFileCount, 1)
+            }
+        }
     }
 }
 

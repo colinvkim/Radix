@@ -3,7 +3,7 @@ import Testing
 
 @testable import RadixCore
 
-struct FileSizeFormatterTests {
+struct RadixFormattersTests {
     @Test(arguments: [Int64(0), 1, 512, 1_024, 1_000_000_000, 1_000_000_000_000])
     func testSizesUseLocalizedFileUnits(bytes: Int64) {
         let expected = ByteCountFormatter()

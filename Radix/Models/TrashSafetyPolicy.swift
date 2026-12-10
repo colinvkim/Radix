@@ -1,14 +1,7 @@
 import Foundation
 
-nonisolated enum TrashSafetyBlockReason: Equatable, Sendable {
-    case protectedRoot(path: String)
-
-    nonisolated var path: String {
-        switch self {
-        case .protectedRoot(let path):
-            return path
-        }
-    }
+nonisolated struct TrashSafetyBlockReason: Equatable, Sendable {
+    let path: String
 }
 
 nonisolated struct TrashSafetyPolicy: Sendable {
@@ -35,6 +28,9 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         "/dev",
         "/etc",
         "/private",
+        "/private/etc",
+        "/private/tmp",
+        "/private/var",
         "/sbin",
         "/tmp",
         "/usr",
@@ -76,6 +72,8 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         dataVolumePath(forRelativePath: entry.dataRelativePath).map { (visible: entry.visiblePath, data: $0) }
     }
 
+    private nonisolated static let defaultFixedProtectedPaths = fixedProtectedPaths(firmlinkEntries: defaultFirmlinkEntries)
+
     private let protectedRootPaths: Set<String>
 
     nonisolated init(
@@ -89,9 +87,9 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         self.init(
             homeDirectory: homeDirectory,
             mountedVolumeURLs: mountedVolumeURLs,
-            firmlinkEntries: firmlinkFileURL == Self.defaultFirmlinkFileURL
-                ? Self.defaultFirmlinkEntries
-                : Self.entriesFromFirmlinkFile(at: firmlinkFileURL)
+            fixedPaths: firmlinkFileURL == Self.defaultFirmlinkFileURL
+                ? Self.defaultFixedProtectedPaths
+                : Self.fixedProtectedPaths(firmlinkEntries: Self.entriesFromFirmlinkFile(at: firmlinkFileURL))
         )
     }
 
@@ -103,7 +101,15 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         ),
         firmlinkEntries: [FirmlinkEntry]
     ) {
-        var paths = Set(Self.staticProtectedRootPaths.map(Self.standardizedPath(forPath:)))
+        self.init(
+            homeDirectory: homeDirectory,
+            mountedVolumeURLs: mountedVolumeURLs,
+            fixedPaths: Self.fixedProtectedPaths(firmlinkEntries: firmlinkEntries)
+        )
+    }
+
+    private nonisolated init(homeDirectory: URL, mountedVolumeURLs: [URL]?, fixedPaths: Set<String>) {
+        var paths = fixedPaths
 
         let homePath = Self.standardizedPath(for: homeDirectory)
         paths.insert(homePath)
@@ -115,14 +121,18 @@ nonisolated struct TrashSafetyPolicy: Sendable {
             paths.insert(Self.standardizedPath(for: volumeURL))
         }
 
+        self.protectedRootPaths = paths
+    }
+
+    private nonisolated static func fixedProtectedPaths(firmlinkEntries: [FirmlinkEntry]) -> Set<String> {
+        var paths = Set(staticProtectedRootPaths.map(standardizedPath(forPath:)))
         for entry in firmlinkEntries {
-            paths.insert(Self.standardizedPath(forPath: entry.visiblePath))
-            if let dataPath = Self.dataVolumePath(forRelativePath: entry.dataRelativePath) {
+            paths.insert(standardizedPath(forPath: entry.visiblePath))
+            if let dataPath = dataVolumePath(forRelativePath: entry.dataRelativePath) {
                 paths.insert(dataPath)
             }
         }
-
-        self.protectedRootPaths = paths
+        return paths
     }
 
     nonisolated static func live() -> TrashSafetyPolicy {
@@ -161,7 +171,7 @@ nonisolated struct TrashSafetyPolicy: Sendable {
     nonisolated func blockReason(for url: URL) -> TrashSafetyBlockReason? {
         let path = Self.standardizedPath(for: url)
         guard protectedRootPaths.contains(path) else { return nil }
-        return .protectedRoot(path: path)
+        return TrashSafetyBlockReason(path: path)
     }
 
     nonisolated func blocksPermanentDeletion(at url: URL, isDirectory: Bool) -> Bool {

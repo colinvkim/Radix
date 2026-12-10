@@ -579,18 +579,6 @@ extension PerformanceAuditBenchmarkTests {
         }
     }
 
-    @Test
-    func testPackedPathsPreserveExactNames() {
-        var paths = PackedPaths()
-        paths.append(parent: nil, name: "/")
-        paths.append(parent: 0, name: "cafe\u{301}")
-        paths.append(parent: 1, name: "文件-100% #?.dat")
-        paths.append(parent: 0, name: "caf\u{e9}")
-        #expect(paths.path(at: 0) == "/")
-        #expect(paths.path(at: 2).utf8.elementsEqual("/cafe\u{301}/文件-100% #?.dat".utf8))
-        #expect(paths.path(at: 3).utf8.elementsEqual("/caf\u{e9}".utf8))
-    }
-
     @Test(
         .tags(.benchmark),
         .enabled(

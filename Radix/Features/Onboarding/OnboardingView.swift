@@ -16,19 +16,16 @@ struct OnboardingView: View {
 }
 
 private struct ModalTerminationBehavior: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        updateWindow(for: view)
-        return view
+    func makeNSView(context: Context) -> WindowView {
+        WindowView()
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        updateWindow(for: nsView)
-    }
+    func updateNSView(_ nsView: WindowView, context: Context) {}
 
-    private func updateWindow(for view: NSView) {
-        DispatchQueue.main.async {
-            view.window?.preventsApplicationTerminationWhenModal = false
+    final class WindowView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.preventsApplicationTerminationWhenModal = false
         }
     }
 }

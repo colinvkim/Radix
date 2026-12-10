@@ -62,7 +62,7 @@ struct DiscardPileReviewSheet: View {
             Text("Discard Pile")
                 .font(.title3.weight(.semibold))
 
-            if let step = tour.step, step == .removeMark || step == .finished {
+            if showsTourGuidance, let step = tour.step {
                 WorkspaceTourPromptView(
                     step: step, showsCompletionButton: false, stop: tour.stop, advance: tour.advance
                 )

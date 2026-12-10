@@ -45,7 +45,7 @@ struct InspectorMultiSelectionView: View {
                     InspectorAvailabilityNotice(kind: availabilityNotice)
                 }
 
-                InspectorSelectedItemsSection(summary: summary)
+                InspectorSelectedItemsSection(summary: summary, selectionTitle: selectionTitle)
             }
             .formStyle(.grouped)
             .contentMargins(.horizontal, 0, for: .scrollContent)
@@ -126,16 +126,28 @@ struct InspectorMultiSelectionView: View {
     private var selectionBreakdown: String {
         var components: [String] = []
         if summary.selectedFolderCount > 0 {
-            components.append(folderCountDescription)
+            components.append(String(
+                localized: "\(summary.selectedFolderCount) folders",
+                comment: "Inspector multiple-selection folder count."
+            ))
         }
         if summary.selectedFileCount > 0 {
-            components.append(fileCountDescription)
+            components.append(String(
+                localized: "\(summary.selectedFileCount) files",
+                comment: "Inspector multiple-selection file count."
+            ))
         }
         if summary.selectedPackageCount > 0 {
-            components.append(packageCountDescription)
+            components.append(String(
+                localized: "\(summary.selectedPackageCount) packages",
+                comment: "Inspector multiple-selection package count."
+            ))
         }
         if summary.selectedStorageCategoryCount > 0 {
-            components.append(storageCategoryCountDescription)
+            components.append(String(
+                localized: "\(summary.selectedStorageCategoryCount) storage categories",
+                comment: "Inspector multiple-selection synthetic storage category count."
+            ))
         }
         return components.joined(separator: " · ")
     }
@@ -151,34 +163,6 @@ struct InspectorMultiSelectionView: View {
         return notes
     }
 
-    private var folderCountDescription: String {
-        return String(
-            localized: "\(summary.selectedFolderCount) folders",
-            comment: "Inspector multiple-selection folder count."
-        )
-    }
-
-    private var fileCountDescription: String {
-        return String(
-            localized: "\(summary.selectedFileCount) files",
-            comment: "Inspector multiple-selection file count."
-        )
-    }
-
-    private var packageCountDescription: String {
-        return String(
-            localized: "\(summary.selectedPackageCount) packages",
-            comment: "Inspector multiple-selection package count."
-        )
-    }
-
-    private var storageCategoryCountDescription: String {
-        return String(
-            localized: "\(summary.selectedStorageCategoryCount) storage categories",
-            comment: "Inspector multiple-selection synthetic storage category count."
-        )
-    }
-
     private var moveToTrashTitle: String {
         String(
             localized: "Move \(summary.topLevelSelectedCount) Items to Trash",
@@ -189,18 +173,15 @@ struct InspectorMultiSelectionView: View {
 
 private struct InspectorSelectedItemsSection: View {
     let summary: InspectorSelectionSummary
+    let selectionTitle: String
 
     @State private var showsAllItems = false
     @State private var isPresentingAllItems = false
-    @State private var selectedItemOrder: [String] = []
 
     private let defaultVisibleCount = 3
     private let maximumInlineCount = 12
 
     var body: some View {
-        // Read the state here so SwiftUI refreshes the popover closure when the order changes.
-        let popoverItemOrder = selectedItemOrder
-
         Section("Selected Items") {
             ForEach(visibleNodes) { node in
                 InspectorSelectedItemRow(node: node)
@@ -209,7 +190,6 @@ private struct InspectorSelectedItemsSection: View {
             if summary.selectedCount > defaultVisibleCount {
                 Button {
                     if usesPopover {
-                        selectedItemOrder = summary.selectedNodesByAllocatedSize.map(\.id)
                         isPresentingAllItems = true
                     } else {
                         showsAllItems.toggle()
@@ -230,7 +210,7 @@ private struct InspectorSelectedItemsSection: View {
                 .popover(isPresented: $isPresentingAllItems, arrowEdge: .trailing) {
                     InspectorSelectedItemsPopover(
                         selectionTitle: selectionTitle,
-                        nodes: selectedNodesForPopover(orderedBy: popoverItemOrder)
+                        nodes: summary.selectedNodesByAllocatedSize
                     )
                 }
             }
@@ -238,7 +218,6 @@ private struct InspectorSelectedItemsSection: View {
         .onChange(of: summary.selectedNodes.map(\.id)) { _, _ in
             showsAllItems = false
             isPresentingAllItems = false
-            selectedItemOrder = []
         }
     }
 
@@ -273,20 +252,6 @@ private struct InspectorSelectedItemsSection: View {
             return nil
         }
         return showsAllItems ? "chevron.up" : "chevron.down"
-    }
-
-    private var selectionTitle: String {
-        String(
-            localized: "\(summary.selectedCount) Items Selected",
-            comment: "Inspector heading for a selection containing multiple items."
-        )
-    }
-
-    private func selectedNodesForPopover(orderedBy itemOrder: [String]) -> [FileNodeRecord] {
-        let nodesByID = Dictionary(
-            uniqueKeysWithValues: summary.selectedNodes.map { ($0.id, $0) }
-        )
-        return itemOrder.compactMap { nodesByID[$0] }
     }
 }
 

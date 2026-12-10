@@ -327,7 +327,7 @@ struct ScanBenchmarkTests {
             : store
 
         let startedAt = ContinuousClock.now
-        let updatedStore = try #require(benchmarkStore.removingSubtree(id: removalID))
+        let updatedStore = try benchmarkStore.removingSubtrees(rootedAt: [removalID], cancellationCheck: {})
         let filterFinishedAt = ContinuousClock.now
         let sunburstSegments = SunburstLayout.segments(
             in: updatedStore,
@@ -1568,7 +1568,7 @@ struct ScanBenchmarkTests {
                 ownerNodeID: rootURL.path,
                 exclusionMatcher: exclusionMatcher,
                 cancellationCheck: {},
-                metrics: &metrics,
+                metrics: metrics,
                 continuation: progressContinuation
             )
         }

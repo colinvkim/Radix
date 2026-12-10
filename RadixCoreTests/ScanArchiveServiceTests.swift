@@ -699,6 +699,7 @@ struct ScanArchiveServiceTests {
             to: archiveURL,
             options: versionFourOptions(appVersion: "Tests")
         )
+        let inOrder = try await service.importSnapshot(from: archiveURL).snapshot
 
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
         let nodeLines = try Data(contentsOf: nodesURL).split(separator: 0x0A)
@@ -738,6 +739,9 @@ struct ScanArchiveServiceTests {
         #expect(imported.treeStore.childIDsByID == snapshot.treeStore.childIDsByID)
         #expect(imported.aggregateStats.totalAllocatedSize == snapshot.aggregateStats.totalAllocatedSize)
         #expect(imported.aggregateStats.fileCount == snapshot.aggregateStats.fileCount)
+        for nodeID in snapshot.treeStore.indexedNodeIDs() {
+            #expect(imported.treeStore.node(id: nodeID) == inOrder.treeStore.node(id: nodeID))
+        }
     }
 
     @Test
@@ -1636,6 +1640,37 @@ struct ScanArchiveServiceTests {
         }
     }
 
+    @Test(arguments: [
+        "/scan/../Applications/Calculator.app",
+        "/scan/folder/../../etc",
+        "/scan/./file",
+        "/scan//file",
+    ])
+    func testImportRejectsExplicitNodeIDWithUnsafeComponents(nodeID: String) async throws {
+        let unsafe = makeTestFileNode(id: nodeID, name: "unsafe", size: 1)
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [unsafe])
+        let snapshot = makeTestSnapshot(
+            root: root,
+            store: FileTreeStore(root: root, childrenByID: [root.id: [unsafe]])
+        )
+        let service = ScanArchiveService()
+
+        for legacy in [false, true] {
+            let archiveURL = try makeTemporaryArchiveURL()
+            _ = try await service.export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
+            if legacy {
+                try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
+            }
+
+            do {
+                _ = try await service.importSnapshot(from: archiveURL)
+                Issue.record("Import should reject \(nodeID) (legacy: \(legacy)).")
+            } catch ScanArchiveError.topology(let detail) {
+                #expect(detail.contains("outside target"))
+            }
+        }
+    }
+
     @Test(arguments: [2, 99])
     func testPreviewAndImportRejectUnsupportedVersions(version: Int) async throws {
         let service = ScanArchiveService()
@@ -1707,6 +1742,58 @@ struct ScanArchiveServiceTests {
             importedSnapshot.scanWarnings.contains { warning in
                 warning.message.contains("repaired totals")
             })
+    }
+
+    @Test
+    func testRepairedStatsWarningKeepsComparisonRows() async throws {
+        let file = makeTestFileNode(id: "/scan/file", name: "file", size: 10)
+        let addedFile = makeTestFileNode(id: "/scan/added", name: "added", size: 50)
+        func snapshot(_ files: [FileNodeRecord]) -> ScanSnapshot {
+            let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: files)
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: files]))
+        }
+        let service = ScanArchiveService()
+        let archiveURL = try makeTemporaryArchiveURL()
+        _ = try await service.export(snapshot: snapshot([file, addedFile]), to: archiveURL, options: versionFourOptions())
+        try rewriteJSONObject(at: archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)) { object in
+            object["totalAllocatedSize"] = 1
+        }
+        let imported = try await service.importSnapshot(from: archiveURL).snapshot
+        #expect(imported.scanWarnings.map(\.path) == ["/scan"])
+
+        let comparison = try await ScanComparisonService().compare(before: snapshot([file]), after: imported)
+
+        #expect(comparison.rows.map(\.relativePath) == ["added"])
+        #expect(comparison.summary.grossIncreasedAllocatedSize == 50)
+    }
+
+    @Test(arguments: [4, 5])
+    func testWarningCoverageRoundTripsThroughArchive(formatVersion: Int) async throws {
+        let file = makeTestFileNode(id: "/scan/file", name: "file", size: 10)
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [file])
+        let snapshot = makeTestSnapshot(
+            root: root,
+            store: FileTreeStore(root: root, childrenByID: [root.id: [file]]),
+            warnings: [
+                ScanWarningFactory.makeAllocationOverlapWarning(for: root.url, overlappingBytes: 4_096),
+                ScanWarning(path: "/scan/blocked", message: "Permission denied", category: .permissionDenied),
+            ]
+        )
+
+        let imported = try await exportAndImport(snapshot, formatVersion: formatVersion, service: ScanArchiveService())
+
+        #expect(imported.scanWarnings.map(\.path) == ["/scan", "/scan/blocked"])
+        #expect(imported.scanWarnings.map(\.affectsCoverage) == [false, true])
+    }
+
+    @Test
+    func testWarningFromOlderArchiveAffectsCoverage() throws {
+        let record = try ScanArchiveService.makeJSONDecoder().decode(
+            ScanArchiveWarningV1.self,
+            from: Data(#"{"path":"/scan","message":"Overlap","category":"fileSystem"}"#.utf8)
+        )
+
+        #expect(try record.modelWarning().affectsCoverage)
     }
 
     @Test

@@ -240,11 +240,11 @@ nonisolated private final class AtomicSummaryProgressCoordinator: @unchecked Sen
         lock.unlock()
     }
 
-    func finish(jobID: Int, currentPath: String) -> Int? {
+    func finish(jobID: Int, currentPath: String) {
         lock.lock()
         guard var job = jobs[jobID] else {
             lock.unlock()
-            return nil
+            return
         }
         job.pendingWorkItems = 0
         job.visitedByActiveLease.removeAll()
@@ -253,7 +253,6 @@ nonisolated private final class AtomicSummaryProgressCoordinator: @unchecked Sen
         _ = emitIfDueLocked(currentPath: currentPath, force: true)
         jobs.removeValue(forKey: jobID)
         lock.unlock()
-        return job.visitedItems
     }
 
     func cancel(jobID: Int, currentPath: String?) {
@@ -428,19 +427,19 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private final class Job {
         let id: Int
         let request: AtomicSummaryPoolRequest
-        let continuation: CheckedContinuation<AtomicDirectorySummary?, Error>
+        let continuation: CheckedContinuation<AtomicDirectorySummary, Error>
         var generation = 0
         var token = AtomicSummaryGenerationToken()
         var accumulator: AtomicSummaryAccumulator
         var pendingItems: [AtomicSummaryWorkItem]
-        var activeCountByGeneration: [Int: Int] = [:]
+        var activeLeaseCount = 0
         var forcesFoundationTraversal = false
         var isRunnable = false
 
         init(
             id: Int,
             request: AtomicSummaryPoolRequest,
-            continuation: CheckedContinuation<AtomicDirectorySummary?, Error>,
+            continuation: CheckedContinuation<AtomicDirectorySummary, Error>,
             accumulator: AtomicSummaryAccumulator,
             pendingItems: [AtomicSummaryWorkItem]
         ) {
@@ -454,20 +453,18 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
 
     private enum CompletionAction {
         case success(
-            CheckedContinuation<AtomicDirectorySummary?, Error>,
+            CheckedContinuation<AtomicDirectorySummary, Error>,
             AtomicSummaryAccumulator
         )
         case failure(
-            CheckedContinuation<AtomicDirectorySummary?, Error>,
+            CheckedContinuation<AtomicDirectorySummary, Error>,
             Error
         )
 
-        func resume(visitedItemCount: Int? = nil) {
+        func resume() {
             switch self {
             case .success(let continuation, let accumulator):
-                continuation.resume(returning: accumulator.makeSummary(
-                    visitedItemCount: visitedItemCount
-                ))
+                continuation.resume(returning: accumulator.makeSummary())
             case .failure(let continuation, let error):
                 continuation.resume(throwing: error)
             }
@@ -565,7 +562,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
         notifyShutdownOnce()
     }
 
-    func summarize(_ request: AtomicSummaryPoolRequest) async throws -> AtomicDirectorySummary? {
+    func summarize(_ request: AtomicSummaryPoolRequest) async throws -> AtomicDirectorySummary {
         start()
         try request.cancellationCheck()
         let jobID = reserveJobID()
@@ -590,7 +587,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func registerJob(
         id: Int,
         request: AtomicSummaryPoolRequest,
-        continuation: CheckedContinuation<AtomicDirectorySummary?, Error>
+        continuation: CheckedContinuation<AtomicDirectorySummary, Error>
     ) {
         let accumulator = makeInitialAccumulator(for: request, usesResumeState: true)
         let initialItems = request.resumeState?.workItems ?? [
@@ -643,10 +640,10 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
         if let rejection {
             continuation.resume(throwing: rejection)
         } else {
-            let visitedItemCount = completion == nil
-                ? nil
-                : progressCoordinator.finish(jobID: id, currentPath: request.url.path)
-            completion?.resume(visitedItemCount: visitedItemCount)
+            if completion != nil {
+                progressCoordinator.finish(jobID: id, currentPath: request.url.path)
+            }
+            completion?.resume()
         }
     }
 
@@ -672,19 +669,15 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func workerLoop() async {
         while let lease = await takeWork() {
             await workerObserver?.didStart(lease.item.ownerNodeID, lease.item.url)
-            let progressReporter = AtomicSummaryProgressReporter(
-                metrics: lease.request.metrics,
-                continuation: lease.request.continuation,
-                visitHandler: { delta, currentURL in
-                    self.progressCoordinator.recordVisited(
-                        jobID: lease.jobID,
-                        generation: lease.generation,
-                        leaseID: lease.leaseID,
-                        delta: delta,
-                        currentPath: currentURL.path
-                    )
-                }
-            )
+            let progressReporter = AtomicSummaryProgressReporter { delta, currentURL in
+                self.progressCoordinator.recordVisited(
+                    jobID: lease.jobID,
+                    generation: lease.generation,
+                    leaseID: lease.leaseID,
+                    delta: delta,
+                    currentPath: currentURL.path
+                )
+            }
             do {
                 let result = try AtomicDirectorySummarizer.processPooledWorkItem(
                     lease.item,
@@ -752,10 +745,10 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
             currentPath: lease.item.url.path
         )
         resumeWorkerWakeups(wakeups)
-        let visitedItemCount = action == nil
-            ? nil
-            : progressCoordinator.finish(jobID: lease.jobID, currentPath: lease.item.url.path)
-        action?.resume(visitedItemCount: visitedItemCount)
+        if action != nil {
+            progressCoordinator.finish(jobID: lease.jobID, currentPath: lease.item.url.path)
+        }
+        action?.resume()
     }
 
     private func restartUsingFoundation(_ lease: Lease) {
@@ -768,6 +761,7 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
             if job.generation == lease.generation {
                 job.token.invalidate()
                 job.generation += 1
+                job.activeLeaseCount = 0
                 job.token = AtomicSummaryGenerationToken()
                 job.pendingItems.removeAll(keepingCapacity: true)
                 cursorsToInvalidate = job.request.resumeState
@@ -914,17 +908,13 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     }
 
     private func decrementActiveLocked(_ job: Job, generation: Int) {
-        let count = max(job.activeCountByGeneration[generation, default: 0] - 1, 0)
-        if count == 0 {
-            job.activeCountByGeneration.removeValue(forKey: generation)
-        } else {
-            job.activeCountByGeneration[generation] = count
-        }
+        guard generation == job.generation else { return }
+        job.activeLeaseCount -= 1
     }
 
     private func completeJobIfNeededLocked(_ job: Job) -> CompletionAction? {
         guard job.pendingItems.isEmpty,
-              job.activeCountByGeneration[job.generation, default: 0] == 0 else {
+              job.activeLeaseCount == 0 else {
             return nil
         }
         jobs.removeValue(forKey: job.id)
@@ -935,14 +925,13 @@ nonisolated final class AtomicDirectorySummaryPool: @unchecked Sendable {
     private func nextLeaseLocked() -> Lease? {
         while let jobID = runnableJobIDs.first {
             runnableJobIDs.removeFirst()
-            guard let job = jobs[jobID], !job.pendingItems.isEmpty else {
-                continue
-            }
+            guard let job = jobs[jobID] else { continue }
             job.isRunnable = false
+            guard !job.pendingItems.isEmpty else { continue }
             let item = job.pendingItems.removeLast()
             let leaseID = nextLeaseID
             nextLeaseID += 1
-            job.activeCountByGeneration[job.generation, default: 0] += 1
+            job.activeLeaseCount += 1
             makeRunnableLocked(job)
             let lease = Lease(
                 jobID: job.id,

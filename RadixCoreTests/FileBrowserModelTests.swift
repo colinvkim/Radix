@@ -229,6 +229,61 @@ struct FileBrowserModelTests {
     }
 
     @Test
+    func testSearchExcludesHiddenNodesAndDescendantsWithAndWithoutTextIndex() async throws {
+        let nested = makeTestFileNode(id: "/root/folder/inner/report-nested.txt", name: "report-nested.txt", size: 30)
+        let inner = makeTestDirectoryNode(id: "/root/folder/inner", name: "inner", children: [nested])
+        let sibling = makeTestFileNode(id: "/root/folder/report-sibling.txt", name: "report-sibling.txt", size: 20)
+        let folder = makeTestDirectoryNode(id: "/root/folder", name: "folder", children: [inner, sibling])
+        let hiddenFile = makeTestFileNode(id: "/root/report-hidden.txt", name: "report-hidden.txt", size: 50)
+        let visible = makeTestFileNode(id: "/root/report-visible.txt", name: "report-visible.txt", size: 10)
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder, hiddenFile, visible])
+        let store = FileTreeStore(
+            root: root,
+            childrenByID: [
+                root.id: [folder, hiddenFile, visible],
+                folder.id: [inner, sibling],
+                inner.id: [nested],
+            ])
+        let service = FileSearchService()
+        let snapshotID = UUID()
+        let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
+        let metadataQuery = FileBrowserQuery(itemKind: .file)
+
+        let metadataBeforeIndex = try await service.search(
+            snapshotID: snapshotID,
+            treeStore: store,
+            query: metadataQuery,
+            sortOrder: sortOrder,
+            excludingSubtreesRootedAt: [inner.id, hiddenFile.id]
+        )
+        let textResults = try await service.search(
+            snapshotID: snapshotID,
+            treeStore: store,
+            query: FileBrowserQuery(text: "report"),
+            sortOrder: sortOrder,
+            excludingSubtreesRootedAt: [folder.id]
+        )
+        let metadataFromIndex = try await service.search(
+            snapshotID: snapshotID,
+            treeStore: store,
+            query: metadataQuery,
+            sortOrder: sortOrder,
+            excludingSubtreesRootedAt: [inner.id, hiddenFile.id]
+        )
+        let unhidden = try await service.search(
+            snapshotID: snapshotID,
+            treeStore: store,
+            query: metadataQuery,
+            sortOrder: sortOrder
+        )
+
+        #expect(metadataBeforeIndex.map(\.id) == [sibling.id, visible.id])
+        #expect(textResults.map(\.id) == [hiddenFile.id, visible.id])
+        #expect(metadataFromIndex.map(\.id) == [sibling.id, visible.id])
+        #expect(unhidden.map(\.id) == [hiddenFile.id, nested.id, sibling.id, visible.id])
+    }
+
+    @Test
     func testStructuredQueryCombinesTextKindAndAllocatedSizeAcrossScopes() async throws {
         let smallTarget = makeTestFileNode(
             id: "/root/small-target.bin",
@@ -443,6 +498,26 @@ struct FileBrowserModelTests {
 
         model.setSearchScope(.entireScan)
         #expect(model.activeQuery == entireScanQuery)
+    }
+
+    @MainActor
+    @Test
+    func testFirstDisplayedNodeIDFollowsDisplayOrder() {
+        let large = makeTestFileNode(id: "/root/large.txt", name: "large.txt", size: 30)
+        let medium = makeTestFileNode(id: "/root/medium.txt", name: "medium.txt", size: 20)
+        let small = makeTestFileNode(id: "/root/small.txt", name: "small.txt", size: 10)
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [small, large, medium])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: [small, large, medium]])
+        let model = FileBrowserModel(searchDebounceDuration: .zero)
+
+        model.updateContent(
+            makeBrowserTestNavigation(snapshot: makeTestSnapshot(root: root, store: store)).browserContent()
+        )
+
+        #expect(model.displayedNodes.map(\.id) == [large.id, medium.id, small.id])
+        #expect(model.firstDisplayedNodeID(in: [small.id, medium.id]) == medium.id)
+        #expect(model.firstDisplayedNodeID(in: [small.id, "/root/missing.txt"]) == small.id)
+        #expect(model.firstDisplayedNodeID(in: ["/root/missing.txt"]) == nil)
     }
 
     @MainActor
@@ -765,6 +840,41 @@ struct FileBrowserModelTests {
 
         #expect(secondaryResult.map(\.id) == [zeta.id, alpha.id])
         #expect(fallbackResult.map(\.id) == [alpha.id, zeta.id])
+    }
+
+    @Test
+    func testNameOrderMatchesLocalizedStandardCompare() {
+        let names = [
+            "file2", "file10", "file02", "File2", "FILE10", "1.10", "1.9", "v1.2.10", "v1.2.9",
+            "readme", "README", "ReadMe", "e", "é", "e\u{301}", "É", "è", "Ä", "A\u{308}", "a", "ä",
+            "résumé", "re\u{301}sume\u{301}", "resume", "ß", "ss", "ﬁle", "ＡＢＣ", "ABC", "abc",
+            "ｱ", "ア", "ガ", "カ\u{3099}", "日本語", "中文", "한국어", "Ελληνικά", "Кириллица", "العربية",
+            "١٢٣", "123", "🙂", "👍🏽", ".hidden", "_x", "-x", " space", "item-0001.dat", "item-1.dat",
+        ]
+        let nodes = ["/b", "/a"].flatMap { folder in
+            names.enumerated().map { offset, name in
+                makeTestFileNode(id: "\(folder)/\(name)", name: name, size: Int64(offset % 3))
+            }
+        }
+
+        for comparator in [
+            FileNodeTableComparator(field: .name),
+            FileNodeTableComparator(field: .name, order: .reverse),
+            FileNodeTableComparator(field: .allocatedSize, order: .reverse),
+        ] {
+            let expected = nodes.sorted { lhs, rhs in
+                var result = comparator.compare(lhs, rhs)
+                if result == .orderedSame {
+                    result = lhs.displayName.localizedStandardCompare(rhs.displayName)
+                }
+                if result == .orderedSame {
+                    result = lhs.id.localizedStandardCompare(rhs.id)
+                }
+                return result == .orderedAscending
+            }
+            let sortedIDs = FileBrowserResults.sorted(nodes, sortOrder: [comparator]).map(\.id)
+            #expect(sortedIDs == expected.map(\.id))
+        }
     }
 
     @MainActor
@@ -1670,7 +1780,8 @@ private actor DelayedFileSearchService: FileSearching {
         snapshotID: UUID,
         treeStore: FileTreeStore,
         query: FileBrowserQuery,
-        sortOrder: [FileNodeTableComparator]
+        sortOrder: [FileNodeTableComparator],
+        excludingSubtreesRootedAt hiddenNodeIDs: Set<FileNodeRecord.ID>
     ) async throws -> [FileNodeRecord] {
         let normalizedQuery = query.prepared().normalizedText
         markStarted(normalizedQuery)

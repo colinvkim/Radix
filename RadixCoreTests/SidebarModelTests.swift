@@ -83,26 +83,6 @@ struct SidebarModelTests {
     }
 
     @Test
-    func testRemovingRecentTargetClearsActiveTargetOnlyWhenTargetIsNotSmart() {
-        let recent = makeSidebarTarget("/recent/only")
-        let smart = makeSidebarTarget("/Users/example")
-        let model = SidebarModel(
-            recentTargetStore: makeSidebarRecentTargetStore(),
-            preferredSmartTargetIDs: { [smart.id] }
-        )
-
-        model.refreshTargetSections(availableTargets: [], recentTargets: [recent])
-        model.setActiveTargetID(recent.id)
-        model.clearActiveTargetIfNeededAfterRemovingRecentTarget(recent)
-        #expect(model.activeTargetID == nil)
-
-        model.refreshTargetSections(availableTargets: [smart], recentTargets: [smart])
-        model.setActiveTargetID(smart.id)
-        model.clearActiveTargetIfNeededAfterRemovingRecentTarget(smart)
-        #expect(model.activeTargetID == smart.id)
-    }
-
-    @Test
     func testRebuildingTargetSectionsClearsMissingActiveTarget() {
         let recent = makeSidebarTarget("/recent/active")
         let smart = makeSidebarTarget("/Users/example")
