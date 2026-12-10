@@ -11,7 +11,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(state.isAwaitingLayout)
         #expect(!(state.canUseRenderedLayout))
-        #expect(state.shouldObscureRenderedLayout)
         #expect(!(state.showsFailure))
     }
 
@@ -25,7 +24,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(!(state.isAwaitingLayout))
         #expect(state.canUseRenderedLayout)
-        #expect(!(state.shouldObscureRenderedLayout))
     }
 
     @Test
@@ -38,7 +36,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(state.isAwaitingLayout)
         #expect(!(state.canUseRenderedLayout))
-        #expect(state.shouldObscureRenderedLayout)
     }
 
     @Test
@@ -52,7 +49,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(!(state.isAwaitingLayout))
         #expect(state.canUseRenderedLayout)
-        #expect(!(state.shouldObscureRenderedLayout))
     }
 
     @Test
@@ -69,7 +65,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(!(state.isAwaitingLayout))
         #expect(!(state.canUseRenderedLayout))
-        #expect(state.shouldObscureRenderedLayout)
         #expect(state.showsFailure)
     }
 
@@ -87,7 +82,6 @@ struct ChartLayoutPresentationStateTests {
 
         #expect(!(state.isAwaitingLayout))
         #expect(state.canUseRenderedLayout)
-        #expect(!(state.shouldObscureRenderedLayout))
         #expect(state.showsFailure)
     }
 

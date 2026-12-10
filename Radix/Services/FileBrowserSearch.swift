@@ -6,7 +6,8 @@ nonisolated protocol FileSearching: Sendable {
         snapshotID: UUID,
         treeStore: FileTreeStore,
         query: FileBrowserQuery,
-        sortOrder: [FileNodeTableComparator]
+        sortOrder: [FileNodeTableComparator],
+        excludingSubtreesRootedAt hiddenNodeIDs: Set<FileNodeRecord.ID>
     ) async throws -> [FileNodeRecord]
 
     func pruneIndexes(keeping snapshotID: UUID?) async
@@ -47,26 +48,6 @@ actor FileBrowserDisplayService {
             cancellationCheck: cancellationCheck
         )
     }
-
-    func projection(
-        _ nodes: [FileNodeRecord],
-        hiddenNodeIDs: Set<FileNodeRecord.ID>,
-        fileTreeStore: FileTreeStore?
-    ) throws -> FileBrowserDisplayProjection {
-        let cancellationCheck: @Sendable () throws -> Void = {
-            try Task.checkCancellation()
-        }
-        let visibleNodes = try FileBrowserResults.visibleNodes(
-            nodes,
-            hiddenNodeIDs: hiddenNodeIDs,
-            fileTreeStore: fileTreeStore,
-            cancellationCheck: cancellationCheck
-        )
-        return try FileBrowserDisplayProjection(
-            nodes: visibleNodes,
-            cancellationCheck: cancellationCheck
-        )
-    }
 }
 
 actor FileSearchService: FileSearching {
@@ -76,32 +57,46 @@ actor FileSearchService: FileSearching {
         snapshotID: UUID,
         treeStore: FileTreeStore,
         query: FileBrowserQuery,
-        sortOrder: [FileNodeTableComparator]
+        sortOrder: [FileNodeTableComparator],
+        excludingSubtreesRootedAt hiddenNodeIDs: Set<FileNodeRecord.ID> = []
     ) async throws -> [FileNodeRecord] {
         guard query.isActive else { return [] }
-        try Task.checkCancellation()
-        let matchedNodes = try matchingNodes(
+        let cancellationCheck: @Sendable () throws -> Void = {
+            try Task.checkCancellation()
+        }
+        try cancellationCheck()
+        let matchedNodeIndices = try matchingNodeIndices(
             snapshotID: snapshotID,
             treeStore: treeStore,
             preparedQuery: query.prepared()
         )
-        let sortedNodes = try FileBrowserResults.sorted(
-            matchedNodes,
+        let hiddenNodes = try treeStore.subtreeMembership(
+            rootedAt: hiddenNodeIDs,
+            cancellationCheck: cancellationCheck
+        )
+        var matchedNodes: [FileNodeRecord] = []
+        matchedNodes.reserveCapacity(matchedNodeIndices.count)
+        for (offset, nodeIndex) in matchedNodeIndices.enumerated() {
+            if offset.isMultiple(of: 256) {
+                try cancellationCheck()
+            }
+            if !hiddenNodes.contains(nodeIndex), let node = treeStore.node(at: nodeIndex) {
+                matchedNodes.append(node)
+            }
+        }
+        return try FileBrowserResults.sorted(
+            consume matchedNodes,
             sortOrder: sortOrder,
             fileTreeStore: treeStore,
-            cancellationCheck: {
-                try Task.checkCancellation()
-            }
+            cancellationCheck: cancellationCheck
         )
-        try Task.checkCancellation()
-        return sortedNodes
     }
 
-    private func matchingNodes(
+    private func matchingNodeIndices(
         snapshotID: UUID,
         treeStore: FileTreeStore,
         preparedQuery: PreparedFileBrowserQuery
-    ) throws -> [FileNodeRecord] {
+    ) throws -> [FileTreeNodeIndex] {
         let indexKey = FileSearchIndexKey(
             snapshotID: snapshotID,
             treeContentID: treeStore.contentID
@@ -109,8 +104,8 @@ actor FileSearchService: FileSearching {
         if cachedIndex?.key != indexKey {
             cachedIndex = nil
         }
-        var matchedNodes: [FileNodeRecord] = []
-        matchedNodes.reserveCapacity(min(treeStore.nodeCount, 256))
+        var matchedNodeIndices: [FileTreeNodeIndex] = []
+        matchedNodeIndices.reserveCapacity(min(treeStore.nodeCount, 256))
 
         // Reuse a valid text index, but do not build one just to filter metadata.
         if !preparedQuery.hasText, cachedIndex == nil {
@@ -125,11 +120,11 @@ actor FileSearchService: FileSearching {
                     allocatedSize: node.allocatedSize,
                     itemKind: FileBrowserItemKindFilter.classification(for: node)
                 ) {
-                    matchedNodes.append(node)
+                    matchedNodeIndices.append(nodeIndex)
                 }
             }
             try Task.checkCancellation()
-            return matchedNodes
+            return matchedNodeIndices
         }
 
         if cachedIndex == nil {
@@ -170,9 +165,7 @@ actor FileSearchService: FileSearching {
             if !preparedQuery.hasText ||
                 (entry.nameKindCharacterCount >= queryCharacterCount &&
                     entry.normalizedNameKindHaystack.contains(preparedQuery.normalizedText)) {
-                if let node = treeStore.node(at: entry.nodeIndex) {
-                    matchedNodes.append(node)
-                }
+                matchedNodeIndices.append(entry.nodeIndex)
                 continue
             }
 
@@ -184,7 +177,7 @@ actor FileSearchService: FileSearching {
             guard let normalizedPathComponent = entry.normalizedPathComponent else {
                 if let node = treeStore.node(at: entry.nodeIndex),
                    SearchNormalizer.normalize(node.url.path).contains(preparedQuery.normalizedPathText) {
-                    matchedNodes.append(node)
+                    matchedNodeIndices.append(entry.nodeIndex)
                 }
                 continue
             }
@@ -207,12 +200,12 @@ actor FileSearchService: FileSearching {
                     state: parentQueryState.parentSuffixMatchLength
                 ) &&
                     normalizedPathComponent.hasPrefix(pathQuery.componentPrefix))
-            if matchesPath, let node = treeStore.node(at: entry.nodeIndex) {
-                matchedNodes.append(node)
+            if matchesPath {
+                matchedNodeIndices.append(entry.nodeIndex)
             }
         }
         try Task.checkCancellation()
-        return matchedNodes
+        return matchedNodeIndices
     }
 
     func pruneIndexes(keeping snapshotID: UUID?) {

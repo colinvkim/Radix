@@ -92,7 +92,7 @@ extension ScanArchiveService {
             if let parentNode = nodesByID[frame.nodeID],
                let childNode = nodesByID[childID],
                !childNode.isSynthetic,
-               !Self.path(childNode.url.path, isContainedIn: expectedTargetPath) {
+               !FilePathContainment.isSafeSubpath(childNode.url.path, of: expectedTargetPath) {
                 throw ScanArchiveError.topology(localized: "child \(childID) path is outside target \(parentNode.id)")
             }
             guard parentedNodeIDs.insert(childID).inserted else {
@@ -106,15 +106,5 @@ extension ScanArchiveService {
             throw ScanArchiveError.topology(localized: "\(missingCount) node(s) are not reachable from root")
         }
 
-    }
-
-    static func path(_ childPath: String, isContainedIn parentPath: String) -> Bool {
-        guard childPath != parentPath else { return true }
-        if parentPath == "/" {
-            return childPath.hasPrefix("/")
-        }
-
-        let parentPrefix = parentPath.hasSuffix("/") ? parentPath : "\(parentPath)/"
-        return childPath.hasPrefix(parentPrefix)
     }
 }

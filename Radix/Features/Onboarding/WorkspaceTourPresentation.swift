@@ -63,13 +63,28 @@ final class WorkspaceTourPresentation: NSObject, ObservableObject, NSPopoverDele
         popover.delegate = self
         popover.behavior = .applicationDefined
         popover.animates = false
-        for notification in [
+    }
+
+    isolated deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        popover.delegate = nil
+        popover.close()
+    }
+
+    private func observeWindowChanges(_ observes: Bool) {
+        guard observes else {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            return
+        }
+        guard observers.isEmpty else { return }
+        observers = [
             NSWindow.didResizeNotification, NSWindow.didEndSheetNotification,
             NSWindow.willBeginSheetNotification, NSWindow.didDeminiaturizeNotification,
             NSWindow.didMiniaturizeNotification,
             NSView.boundsDidChangeNotification
-        ] {
-            observers.append(NotificationCenter.default.addObserver(
+        ].map { notification in
+            NotificationCenter.default.addObserver(
                 forName: notification, object: nil, queue: .main
             ) { [weak self] notification in
                 let changedWindow = notification.object as? NSWindow
@@ -80,14 +95,8 @@ final class WorkspaceTourPresentation: NSObject, ObservableObject, NSPopoverDele
                        window !== self.visibleView(for: .workspace)?.window { return }
                     self.scheduleRefresh()
                 }
-            })
+            }
         }
-    }
-
-    isolated deinit {
-        observers.forEach(NotificationCenter.default.removeObserver)
-        popover.delegate = nil
-        popover.close()
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -118,6 +127,7 @@ final class WorkspaceTourPresentation: NSObject, ObservableObject, NSPopoverDele
         self.tour = tour
         self.navigation = navigation
         self.canPresent = canPresent
+        observeWindowChanges(tour.isActive)
         scheduleRefresh()
     }
 
@@ -128,6 +138,7 @@ final class WorkspaceTourPresentation: NSObject, ObservableObject, NSPopoverDele
 
     func close() {
         canPresent = false
+        observeWindowChanges(false)
         scheduleRefresh()
     }
 

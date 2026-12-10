@@ -594,18 +594,20 @@ nonisolated struct ScanArchiveWarningV1: Codable, Sendable {
     let path: String
     let message: String
     let category: String
+    let affectsCoverage: Bool?
 
     init(_ warning: ScanWarning) {
         self.path = warning.path
         self.message = warning.message
         self.category = warning.category.rawValue
+        self.affectsCoverage = warning.affectsCoverage
     }
 
     func modelWarning() throws -> ScanWarning {
         guard let category = ScanWarningCategory(rawValue: category) else {
             throw ScanArchiveError.manifest(localized: "unknown warning category \(category)")
         }
-        return ScanWarning(path: path, message: message, category: category)
+        return ScanWarning(path: path, message: message, category: category, affectsCoverage: affectsCoverage ?? true)
     }
 }
 

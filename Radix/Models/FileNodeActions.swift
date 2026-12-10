@@ -77,21 +77,9 @@ nonisolated struct FileNodeActionAvailability: Equatable, Sendable {
     let canRevealInFinder: Bool
     let canCopyPath: Bool
     let canMoveToTrash: Bool
+}
 
-    init(
-        canOpen: Bool,
-        canPreviewWithQuickLook: Bool,
-        canRevealInFinder: Bool,
-        canCopyPath: Bool,
-        canMoveToTrash: Bool
-    ) {
-        self.canOpen = canOpen
-        self.canPreviewWithQuickLook = canPreviewWithQuickLook
-        self.canRevealInFinder = canRevealInFinder
-        self.canCopyPath = canCopyPath
-        self.canMoveToTrash = canMoveToTrash
-    }
-
+nonisolated extension FileNodeActionAvailability {
     init(
         node: FileNodeRecord?,
         activeTarget: ScanTarget?,
@@ -157,15 +145,11 @@ nonisolated struct FileNodeActionAvailability: Equatable, Sendable {
 }
 
 extension FileNodeRecord {
-    nonisolated func supportsMoveToTrash(trashSafetyPolicy: TrashSafetyPolicy) -> Bool {
-        supportsFileActions && trashSafetyPolicy.blockReason(for: url) == nil
-    }
-
     nonisolated func supportsMoveToTrash(
         activeTarget: ScanTarget?,
         trashSafetyPolicy: TrashSafetyPolicy = .live()
     ) -> Bool {
-        guard supportsMoveToTrash(trashSafetyPolicy: trashSafetyPolicy) else { return false }
+        guard supportsFileActions, trashSafetyPolicy.blockReason(for: url) == nil else { return false }
         guard let activeTarget else { return true }
         return !(activeTarget.kind == .volume && activeTarget.id == id)
     }

@@ -1431,6 +1431,33 @@ struct ScanComparisonServiceTests {
     }
 
     @Test
+    func testAllocationOverlapWarningKeepsComparisonRows() async throws {
+        func snapshot(_ files: [FileNodeRecord], warnings: [ScanWarning] = []) -> ScanSnapshot {
+            let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: files)
+            return makeTestSnapshot(
+                root: root, store: FileTreeStore(root: root, childrenByID: [root.id: files]), warnings: warnings
+            )
+        }
+        let overlap = ScanWarningFactory.makeAllocationOverlapWarning(
+            for: URL(filePath: "/scan", directoryHint: .isDirectory), overlappingBytes: 4_096
+        )
+
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot([makeTestFileNode(id: "/scan/file", name: "file", size: 10)]),
+            after: snapshot(
+                [
+                    makeTestFileNode(id: "/scan/file", name: "file", size: 1_000),
+                    makeTestFileNode(id: "/scan/added", name: "added", size: 50),
+                ],
+                warnings: [overlap]
+            )
+        )
+
+        #expect(Set(comparison.rows.map(\.id)) == ["grew:file", "added:added"])
+        #expect(comparison.summary.grossIncreasedAllocatedSize == 1_040)
+    }
+
+    @Test
     func testWarningBoundaryIndexHandlesAncestorsDescendantsAndSiblingPrefixes() async throws {
         let emptyRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: [])
         let emptyStore = FileTreeStore(root: emptyRoot, childrenByID: [emptyRoot.id: []])

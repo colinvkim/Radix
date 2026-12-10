@@ -44,11 +44,12 @@ struct DiscardPileUndoFocusObserver: NSViewRepresentable {
         var onChange: (Bool) -> Void = { _ in }
         private var lastValue: Bool?
         private var notifications = Set<AnyCancellable>()
+        private weak var observedKeyWindow: NSWindow?
+        private var firstResponderObservation: NSKeyValueObservation?
         private var updateTask: Task<Void, Never>?
 
         init() {
-            NotificationCenter.default.publisher(for: NSWindow.didUpdateNotification)
-                .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification))
+            NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
                 .merge(with: NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification))
                 .sink { [weak self] _ in self?.scheduleUpdate() }
                 .store(in: &notifications)
@@ -60,6 +61,7 @@ struct DiscardPileUndoFocusObserver: NSViewRepresentable {
                 guard let self, !Task.isCancelled else { return }
                 updateTask = nil
                 let keyWindow = NSApp.keyWindow
+                observeFirstResponder(of: keyWindow)
                 let belongsToWorkspace = keyWindow === window ||
                     (includesAttachedSheet && keyWindow?.sheetParent === window)
                 let active = window != nil && belongsToWorkspace && !(keyWindow?.firstResponder is NSTextView)
@@ -73,7 +75,16 @@ struct DiscardPileUndoFocusObserver: NSViewRepresentable {
             updateTask?.cancel()
             updateTask = nil
             notifications.removeAll()
+            firstResponderObservation = nil
             window = nil
+        }
+
+        private func observeFirstResponder(of keyWindow: NSWindow?) {
+            guard keyWindow !== observedKeyWindow else { return }
+            observedKeyWindow = keyWindow
+            firstResponderObservation = keyWindow?.observe(\.firstResponder) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.scheduleUpdate() }
+            }
         }
     }
 }

@@ -79,6 +79,7 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
     let movingToTrashNodeIDs: Set<FileNodeRecord.ID>
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
     let containingMovingToTrashNodeIDs: Set<FileNodeRecord.ID>
+    private let aggregateRoleByContainerNodeID: [FileNodeRecord.ID: DiscardPileVisualizationOverlayRole]
 
     init(
         renderedNodeIDs: Set<FileNodeRecord.ID> = [],
@@ -96,6 +97,7 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
             movingToTrashNodeIDs = []
             self.movingToTrashRootNodeIDs = []
             containingMovingToTrashNodeIDs = []
+            aggregateRoleByContainerNodeID = [:]
             return
         }
 
@@ -132,6 +134,30 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
             renderedAggregateContainerNodeIDs: renderedAggregateContainerNodeIDs,
             treeStore: treeStore
         )
+
+        var aggregateRoles: [FileNodeRecord.ID: DiscardPileVisualizationOverlayRole] = [:]
+        for containerNodeID in renderedAggregateContainerNodeIDs {
+            aggregateRoles[containerNodeID] = Self.aggregateMemberRole(
+                containerNodeID: containerNodeID,
+                sourceRootNodeIDs: movingToTrashRootNodeIDs,
+                renderedMemberNodeIDs: memberships.movingToTrash,
+                renderedNodeIDs: renderedNodeIDs,
+                treeStore: treeStore,
+                roles: (root: .movingToTrashRoot, descendant: .movingToTrashDescendant)
+            ) ?? Self.aggregateMemberRole(
+                containerNodeID: containerNodeID,
+                sourceRootNodeIDs: queuedRootNodeIDs,
+                renderedMemberNodeIDs: memberships.queued,
+                renderedNodeIDs: renderedNodeIDs,
+                treeStore: treeStore,
+                roles: (root: .queuedRoot, descendant: .queuedDescendant)
+            ) ?? Self.containedItemRole(
+                for: containerNodeID,
+                containingMovingToTrashNodeIDs: containingMovingToTrashNodeIDs,
+                containingQueuedNodeIDs: containingQueuedNodeIDs
+            )
+        }
+        aggregateRoleByContainerNodeID = aggregateRoles
     }
 
     func role(for nodeID: FileNodeRecord.ID?) -> DiscardPileVisualizationOverlayRole? {
@@ -148,20 +174,20 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
         if queuedNodeIDs.contains(nodeID) {
             return .queuedDescendant
         }
-        if containingMovingToTrashNodeIDs.contains(nodeID) {
-            return .containsMovingToTrashItem
-        }
-        if containingQueuedNodeIDs.contains(nodeID) {
-            return .containsQueuedItem
-        }
-        return nil
+        return Self.containedItemRole(
+            for: nodeID,
+            containingMovingToTrashNodeIDs: containingMovingToTrashNodeIDs,
+            containingQueuedNodeIDs: containingQueuedNodeIDs
+        )
     }
 
     func role(
         for nodeID: FileNodeRecord.ID?,
         aggregateContainerNodeID: FileNodeRecord.ID?
     ) -> DiscardPileVisualizationOverlayRole? {
-        role(for: nodeID) ?? role(for: aggregateContainerNodeID)
+        if let role = role(for: nodeID) { return role }
+        guard let aggregateContainerNodeID else { return nil }
+        return aggregateRoleByContainerNodeID[aggregateContainerNodeID]
     }
 
     func isMovingToTrash(_ nodeID: FileNodeRecord.ID?) -> Bool {
@@ -171,6 +197,41 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
 
     func allowsChartNodeAction(for nodeID: FileNodeRecord.ID?) -> Bool {
         !isMovingToTrash(nodeID)
+    }
+
+    private static func aggregateMemberRole(
+        containerNodeID: FileNodeRecord.ID,
+        sourceRootNodeIDs: Set<FileNodeRecord.ID>,
+        renderedMemberNodeIDs: Set<FileNodeRecord.ID>,
+        renderedNodeIDs: Set<FileNodeRecord.ID>,
+        treeStore: any DiskMapTreeReading,
+        roles: (root: DiscardPileVisualizationOverlayRole, descendant: DiscardPileVisualizationOverlayRole)
+    ) -> DiscardPileVisualizationOverlayRole? {
+        var isMember = false
+        var candidateID: FileNodeRecord.ID? = containerNodeID
+        while let currentID = candidateID {
+            if renderedNodeIDs.contains(currentID) {
+                if renderedMemberNodeIDs.contains(currentID) { return roles.descendant }
+                break
+            }
+            if sourceRootNodeIDs.contains(currentID) { isMember = true }
+            candidateID = treeStore.parentID(of: currentID)
+        }
+        return isMember ? roles.root : nil
+    }
+
+    private static func containedItemRole(
+        for nodeID: FileNodeRecord.ID,
+        containingMovingToTrashNodeIDs: Set<FileNodeRecord.ID>,
+        containingQueuedNodeIDs: Set<FileNodeRecord.ID>
+    ) -> DiscardPileVisualizationOverlayRole? {
+        if containingMovingToTrashNodeIDs.contains(nodeID) {
+            return .containsMovingToTrashItem
+        }
+        if containingQueuedNodeIDs.contains(nodeID) {
+            return .containsQueuedItem
+        }
+        return nil
     }
 
     private static func renderedMemberships(

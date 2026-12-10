@@ -153,9 +153,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var isExportPanelPresented = false
     @Published var lastErrorMessage: String? {
         didSet {
-            if lastErrorMessage == nil {
-                lastActionErrorTitle = nil
-            }
             synchronizeErrorPresentation()
         }
     }
@@ -275,7 +272,12 @@ final class AppModel: ObservableObject {
         }
     )
 
-    private var lastActionErrorTitle: String?
+    private enum ErrorSource: Equatable {
+        case scan
+        case action(title: String?)
+    }
+
+    private var errorSource = ErrorSource.action(title: nil)
     private let sidebarScanCacheController: SidebarScanCacheController
     private var folderRefreshController: FolderRefreshController?
     private var deferredCleanupRescan: (targetID: String, snapshotID: UUID?, onCompletion: ScanCoordinator.ScanCompletion?)?
@@ -287,7 +289,7 @@ final class AppModel: ObservableObject {
     private static let viewUpdateDeferralDelay: Duration = .milliseconds(1)
     private static let scanPreferencePersistenceDebounce: RunLoop.SchedulerTimeType.Stride = .milliseconds(50)
     private var cancellables = Set<AnyCancellable>()
-    private enum DeferredWorkKind {
+    private enum DeferredWorkKind: CaseIterable {
         case scanStart
         case sidebarSelection
         case navigationAction
@@ -296,13 +298,8 @@ final class AppModel: ObservableObject {
     }
 
     private struct DeferredWorkBox {
-        var id: UUID?
+        let id: UUID
         var task: Task<Void, Never>?
-
-        mutating func cancel() {
-            task?.cancel()
-            self = DeferredWorkBox()
-        }
     }
 
     private var deferredWorkBoxes: [DeferredWorkKind: DeferredWorkBox] = [:]
@@ -321,7 +318,7 @@ final class AppModel: ObservableObject {
     init(
         dependencies: AppDependencies = .live,
         completedScanCacheMaxTotalNodeCount: Int = 250_000,
-        currentAppVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        currentAppVersion: String? = AppModel.bundleShortVersion
     ) {
         self.dependencies = dependencies
         self.scanCoordinator = ScanCoordinator(scanService: dependencies.scanService)
@@ -451,11 +448,7 @@ final class AppModel: ObservableObject {
         workspaceTour.stop()
         finishWorkspaceTour()
         flushPendingScanPreferences()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredVisualizationModeUpdate()
-        cancelDeferredNavigationContextUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelPostTrashSnapshotRemoval()
         trashFlow.cancelConfirmedFileOperations()
         sidebarScanCacheController.resetTransientState()
@@ -486,11 +479,7 @@ final class AppModel: ObservableObject {
         isWorkspaceActive = false
         updateAutomaticFolderRefresh()
         workspaceTour.stop()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredVisualizationModeUpdate()
-        cancelDeferredNavigationContextUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelPostTrashSnapshotRemoval()
         trashFlow.cancelConfirmedTrashMoves()
         sidebarScanCacheController.clearActiveScanTracking()
@@ -658,14 +647,19 @@ final class AppModel: ObservableObject {
     }
 
     var errorAlertTitle: String {
-        if scanCoordinator.phase == .failed {
+        if isPresentingScanFailure {
             return String(localized: "Scan Failed", comment: "Alert title shown when a scan fails.")
         }
-        return lastActionErrorTitle ?? String(localized: "Action Failed", comment: "Fallback alert title shown when a file action fails.")
+        if case .action(let title?) = errorSource { return title }
+        return String(localized: "Action Failed", comment: "Fallback alert title shown when a file action fails.")
     }
 
     var canRescanFromErrorAlert: Bool {
-        scanCoordinator.phase == .failed && scanCoordinator.canRescan
+        isPresentingScanFailure && scanCoordinator.canRescan
+    }
+
+    private var isPresentingScanFailure: Bool {
+        errorSource == .scan && scanCoordinator.phase == .failed
     }
 
     var isArchiveOperationInProgress: Bool {
@@ -695,11 +689,7 @@ final class AppModel: ObservableObject {
     func startWorkspaceTour() {
         guard canStartWorkspaceTour else { return }
         preemptAutomaticFolderRefresh()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
-        cancelDeferredVisualizationModeUpdate()
+        cancelAllDeferredWork()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         quickLookController.closePreview()
         tourSession.begin(returningTo: .init(
@@ -723,17 +713,13 @@ final class AppModel: ObservableObject {
 
     private func finishWorkspaceTour() {
         guard let saved = tourSession.savedWorkspace else { return }
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
-        cancelDeferredVisualizationModeUpdate()
+        cancelAllDeferredWork()
         trashFlow.cancelConfirmedTrashMoves()
         trashFlow.cancelPostTrashSnapshotRemoval()
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
         showsDiscardPileReview = false
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         quickLookController.closePreview()
         scanCoordinator.restoreWorkspace(saved.scan)
         navigationModel.restore(saved.navigation)
@@ -841,13 +827,13 @@ final class AppModel: ObservableObject {
 
     private func dismissPresentation(_ kind: AppPresentationCoordinator.DestinationKind) {
         if let sourceURL = presentationCoordinator.cancel(kind: kind, canStartArchiveImport: canStartDeferredArchiveImport) {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
     private func resumeDeferredArchiveImportIfPossible() {
         if let sourceURL = presentationCoordinator.advance(canStartArchiveImport: canStartDeferredArchiveImport) {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
@@ -901,7 +887,6 @@ final class AppModel: ObservableObject {
 
     func removeRecentTarget(_ target: ScanTarget) {
         recentTargets = dependencies.recentTargets.remove(target, currentTargets: recentTargets)
-        sidebarModel.clearActiveTargetIfNeededAfterRemovingRecentTarget(target)
     }
 
     func expandSummarizedNode(_ node: FileNodeRecord, completion: @escaping () -> Void) {
@@ -1041,7 +1026,7 @@ final class AppModel: ObservableObject {
         let progressReporter = ScanArchiveProgressReporter()
         let archiveService = dependencies.scanArchiveService
         let exportOptions = ScanArchiveExportOptions(
-            appVersion: Self.currentAppVersion(),
+            appVersion: Self.bundleShortVersion ?? "unknown",
             progressReporter: progressReporter
         )
         archiveWorkflow.start(
@@ -1072,7 +1057,7 @@ final class AppModel: ObservableObject {
 
     func revealExportedSnapshotInFinder() {
         guard let exportConfirmation else { return }
-        dependencies.systemActions.reveal(exportConfirmation.archiveURL)
+        dependencies.systemActions.reveal([exportConfirmation.archiveURL])
         dismissExportConfirmation()
     }
 
@@ -1098,20 +1083,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func importScanSnapshot(from sourceURL: URL) {
-        beginImportScanSnapshot(from: sourceURL)
-    }
-
     /// Handles a document-open event. Unlike an explicit in-app import command,
     /// macOS can deliver this while another modal flow (notably onboarding) is
     /// active, so document opens are serialized instead of rejected or overlaid.
     func openScanSnapshotArchive(_ sourceURL: URL) {
         if presentationCoordinator.requestArchiveImport(sourceURL, canStartArchiveImport: canStartDeferredArchiveImport) == .startNow {
-            beginImportScanSnapshot(from: sourceURL)
+            importScanSnapshot(from: sourceURL)
         }
     }
 
-    private func beginImportScanSnapshot(from sourceURL: URL) {
+    func importScanSnapshot(from sourceURL: URL) {
         guard canImportScanSnapshot else {
             presentErrorMessage(importUnavailableMessage)
             return
@@ -1260,7 +1241,7 @@ final class AppModel: ObservableObject {
             presentError(FileActionError.unavailable(path: node.url.path))
             return
         }
-        dependencies.systemActions.reveal(node.url)
+        dependencies.systemActions.reveal([node.url])
     }
 
     private func copyComparisonPath(_ url: URL?) {
@@ -1269,7 +1250,7 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            try dependencies.systemActions.copyPath(url)
+            try dependencies.systemActions.copyPaths([url])
         } catch {
             presentError(error)
         }
@@ -1696,9 +1677,7 @@ final class AppModel: ObservableObject {
 
     private func scheduleScanStart(_ target: ScanTarget, intent: ScanStartIntent) {
         cancelArchiveOperation()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
 
@@ -1711,32 +1690,17 @@ final class AppModel: ObservableObject {
 
     private func cancelDeferrals(_ kinds: DeferredWorkKind...) {
         for kind in kinds {
-            deferredWorkBoxes[kind]?.cancel()
-            deferredWorkBoxes[kind] = nil
+            deferredWorkBoxes.removeValue(forKey: kind)?.task?.cancel()
         }
         if kinds.contains(.navigationContext) {
             deferredNavigationContextSnapshotID = nil
         }
     }
 
-    private func cancelDeferredScanStart() {
-        cancelDeferrals(.scanStart)
-    }
-
-    private func cancelDeferredSidebarSelection() {
-        cancelDeferrals(.sidebarSelection)
-    }
-
-    private func cancelDeferredNavigationAction() {
-        cancelDeferrals(.navigationAction)
-    }
-
-    private func cancelDeferredVisualizationModeUpdate() {
-        cancelDeferrals(.visualizationMode)
-    }
-
-    private func cancelDeferredNavigationContextUpdate() {
-        cancelDeferrals(.navigationContext)
+    private func cancelAllDeferredWork() {
+        for kind in DeferredWorkKind.allCases {
+            cancelDeferrals(kind)
+        }
     }
 
     private func scheduleDeferredNavigationContextUpdate(for snapshotID: UUID) {
@@ -1754,10 +1718,6 @@ final class AppModel: ObservableObject {
             model.deferredNavigationContextSnapshotID = nil
             model.navigationModel.refreshTableNodesForCurrentContext()
         }
-    }
-
-    private func clearOptimisticTrashVisibility() {
-        trashFlow.clearOptimisticTrashVisibility()
     }
 
     private func scheduleDeferredViewUpdate(
@@ -1781,7 +1741,7 @@ final class AppModel: ObservableObject {
     }
 
     func setScanVisualizationModeAfterViewUpdate(_ mode: ScanVisualizationMode) {
-        cancelDeferredVisualizationModeUpdate()
+        cancelDeferrals(.visualizationMode)
         guard scanVisualizationMode != mode else { return }
 
         scheduleDeferredViewUpdate(
@@ -1893,12 +1853,9 @@ final class AppModel: ObservableObject {
             return
         }
         folderRefreshController?.pauseCurrentRefresh()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationAction, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
-        clearOptimisticTrashVisibility()
+        trashFlow.clearOptimisticTrashVisibility()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         sidebarScanCacheController.clearActiveScanTracking()
         if resetState, scanCoordinator.snapshot == nil {
@@ -1909,12 +1866,12 @@ final class AppModel: ObservableObject {
     }
 
     func select(nodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.select(nodeID))
     }
 
     func select(nodeIDs: Set<String>, primaryNodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.selectMultiple(nodeIDs, primary: primaryNodeID))
     }
 
@@ -1927,7 +1884,7 @@ final class AppModel: ObservableObject {
     }
 
     func focus(nodeID: String?) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.focus(nodeID))
     }
 
@@ -1940,7 +1897,7 @@ final class AppModel: ObservableObject {
     }
 
     func clearSelection() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.clearSelection)
     }
 
@@ -1992,7 +1949,7 @@ final class AppModel: ObservableObject {
               !scanCoordinator.isForegroundScanOperationInProgress,
               canUseWorkspaceCommands, !workspaceTour.isActive,
               isVisibleNavigationNode(node.id) else { return false }
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         fileBrowser?.showCurrentContents()
         let contentsAreUnavailable = FileBrowserPackageContents.areHidden(for: node, fileTreeStore: snapshot.treeStore)
             || (node.isAutoSummarized && !snapshot.treeStore.containsChildren(id: node.id))
@@ -2022,27 +1979,27 @@ final class AppModel: ObservableObject {
     }
 
     func navigateBack() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateBack)
     }
 
     func navigateForward() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateForward)
     }
 
     func navigateToParent() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.navigateToParent)
     }
 
     func resetFocusToRoot() {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
         performNavigationAction(.resetFocusToRoot)
     }
 
     private func scheduleDeferredNavigationAction(_ action: NavigationAction) {
-        cancelDeferredNavigationAction()
+        cancelDeferrals(.navigationAction)
 
         scheduleDeferredViewUpdate(
             .navigationAction
@@ -2106,7 +2063,7 @@ final class AppModel: ObservableObject {
     }
 
     func selectSidebarTargetAfterViewUpdate(id: String?) {
-        cancelDeferredSidebarSelection()
+        cancelDeferrals(.sidebarSelection)
 
         scheduleDeferredViewUpdate(
             .sidebarSelection
@@ -2151,11 +2108,7 @@ final class AppModel: ObservableObject {
     func revealSelectedInFinder() {
         do {
             let nodes = try validatedSelectedNodes(requiresLivePath: true)
-            if let node = nodes.first, nodes.count == 1 {
-                dependencies.systemActions.reveal(node.url)
-            } else {
-                dependencies.systemActions.revealMany(nodes.map(\.url))
-            }
+            dependencies.systemActions.reveal(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2164,7 +2117,7 @@ final class AppModel: ObservableObject {
     func revealPrimarySelectionInFinder() {
         do {
             let node = try validatedSelection(requiresLivePath: true)
-            dependencies.systemActions.reveal(node.url)
+            dependencies.systemActions.reveal([node.url])
         } catch {
             presentError(error)
         }
@@ -2173,18 +2126,14 @@ final class AppModel: ObservableObject {
     func revealNodesInFinder(_ nodes: [FileNodeRecord]) {
         do {
             let nodes = try validatedNodes(nodes, requiresLivePath: true)
-            if let node = nodes.first, nodes.count == 1 {
-                dependencies.systemActions.reveal(node.url)
-            } else {
-                dependencies.systemActions.revealMany(nodes.map(\.url))
-            }
+            dependencies.systemActions.reveal(nodes.map(\.url))
         } catch {
             presentError(error)
         }
     }
 
     func revealTargetInFinder(_ target: ScanTarget) {
-        dependencies.systemActions.reveal(target.url)
+        dependencies.systemActions.reveal([target.url])
     }
 
     func openSelected() {
@@ -2238,11 +2187,7 @@ final class AppModel: ObservableObject {
     func copySelectedPath() {
         do {
             let nodes = try validatedSelectedNodesForPathCopy()
-            if let node = nodes.first, nodes.count == 1 {
-                try dependencies.systemActions.copyPath(node.url)
-            } else {
-                try dependencies.systemActions.copyPaths(nodes.map(\.url))
-            }
+            try dependencies.systemActions.copyPaths(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2251,7 +2196,7 @@ final class AppModel: ObservableObject {
     func copyPrimarySelectionPath() {
         do {
             let node = try validatedSelectionForPathCopy()
-            try dependencies.systemActions.copyPath(node.url)
+            try dependencies.systemActions.copyPaths([node.url])
         } catch {
             presentError(error)
         }
@@ -2260,11 +2205,7 @@ final class AppModel: ObservableObject {
     func copyPaths(for nodes: [FileNodeRecord]) {
         do {
             let nodes = try validatedNodesForPathCopy(nodes)
-            if let node = nodes.first, nodes.count == 1 {
-                try dependencies.systemActions.copyPath(node.url)
-            } else {
-                try dependencies.systemActions.copyPaths(nodes.map(\.url))
-            }
+            try dependencies.systemActions.copyPaths(nodes.map(\.url))
         } catch {
             presentError(error)
         }
@@ -2280,15 +2221,7 @@ final class AppModel: ObservableObject {
 
     func requestMovePrimarySelectionToTrash() {
         do {
-            let node = try validatedSelectionForMutation()
-            guard node.supportsMoveToTrash(
-                activeTarget: scanCoordinator.selectedTarget,
-                trashSafetyPolicy: scanCoordinator.trashSafetyPolicy
-            ) else {
-                throw FileActionError.unsupported
-            }
-
-            pendingTrashSelection = PendingTrashSelection(nodes: [node])
+            try requestTrashMove(for: [validatedSelectionForMutation()])
         } catch {
             presentError(error)
         }
@@ -2931,27 +2864,18 @@ final class AppModel: ObservableObject {
     }
 
     private func presentError(_ error: Error, title: String? = nil) {
-        if let title {
-            lastActionErrorTitle = title
-        } else if let fileActionError = error as? FileActionError {
-            lastActionErrorTitle = fileActionError.alertTitle
-        } else {
-            lastActionErrorTitle = nil
-        }
-        lastErrorMessage = error.localizedDescription
+        presentErrorMessage(
+            error.localizedDescription, source: .action(title: title ?? (error as? FileActionError)?.alertTitle)
+        )
     }
 
-    private func presentErrorMessage(_ message: String) {
-        lastActionErrorTitle = nil
+    private func presentErrorMessage(_ message: String, source: ErrorSource = .action(title: nil)) {
+        errorSource = source
         lastErrorMessage = message
     }
 
     private func shouldPresentPackageContentsHint(for node: FileNodeRecord) -> Bool {
         node.isPackage && (node.descendantFileCount > 0 || node.allocatedSize > 0 || node.logicalSize > 0)
-    }
-
-    private func validatedSelection(requiresDirectory: Bool = false) throws -> FileNodeRecord {
-        try validatedSelection(requiresDirectory: requiresDirectory, requiresLivePath: true)
     }
 
     private func validatedSelection(
@@ -3156,16 +3080,8 @@ final class AppModel: ObservableObject {
     }
 
     private func prepareForScan(_ target: ScanTarget) {
-        cancelDiscardPilePreparation()
         let isTourTarget = tourSession.contains(target)
-        lastErrorMessage = nil
-        scanComparison = nil
-        navigationModel.reset()
-        pendingComparisonSetup = nil
-        pendingImportPreview = nil
-        pendingTrashSelection = nil
-        pendingCloudFileAction = nil
-        clearOptimisticTrashVisibility()
+        resetWorkspaceForNewSnapshot()
         sidebarModel.setActiveTargetID(isTourTarget ? nil : target.id)
 
         if !isTourTarget {
@@ -3176,10 +3092,7 @@ final class AppModel: ObservableObject {
 
     private func restoreImportedSnapshot(_ snapshot: ScanSnapshot) {
         workspaceTour.stop()
-        cancelDeferredScanStart()
-        cancelDeferredSidebarSelection()
-        cancelDeferredNavigationAction()
-        cancelDeferredNavigationContextUpdate()
+        cancelDeferrals(.scanStart, .sidebarSelection, .navigationAction, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
         sidebarScanCacheController.clearActiveScanTracking()
@@ -3193,6 +3106,12 @@ final class AppModel: ObservableObject {
     }
 
     private func prepareForImportedSnapshot() {
+        resetWorkspaceForNewSnapshot()
+        sidebarModel.setActiveTargetID(nil)
+        quickLookController.closePreview()
+    }
+
+    private func resetWorkspaceForNewSnapshot() {
         cancelDiscardPilePreparation()
         lastErrorMessage = nil
         scanComparison = nil
@@ -3201,9 +3120,7 @@ final class AppModel: ObservableObject {
         pendingImportPreview = nil
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
-        clearOptimisticTrashVisibility()
-        sidebarModel.setActiveTargetID(nil)
-        quickLookController.closePreview()
+        trashFlow.clearOptimisticTrashVisibility()
     }
 
     private func scanOptions(
@@ -3323,7 +3240,7 @@ final class AppModel: ObservableObject {
                     return
                 }
 
-                cancelDeferredNavigationContextUpdate()
+                cancelDeferrals(.navigationContext)
                 navigationModel.updateScanContext(snapshot: snapshot)
             }
             .store(in: &cancellables)
@@ -3340,7 +3257,7 @@ final class AppModel: ObservableObject {
             .sink { [weak self] message in
                 guard let self,
                       !tourSession.isActive || tourSession.contains(scanCoordinator.selectedTarget) else { return }
-                presentErrorMessage(message)
+                presentErrorMessage(message, source: .scan)
             }
             .store(in: &cancellables)
     }
@@ -3376,7 +3293,7 @@ final class AppModel: ObservableObject {
                 self?.sidebarModel.activeTargetID == target.id
             },
             cancelDeferredScanStart: { [weak self] in
-                self?.cancelDeferredScanStart()
+                self?.cancelDeferrals(.scanStart)
             },
             restoreSnapshot: { [weak self] snapshot, target in
                 self?.restoreSidebarSnapshot(snapshot, target: target)
@@ -3474,9 +3391,7 @@ final class AppModel: ObservableObject {
         return sanitizedName.hasPrefix(".") ? "Radix \(sanitizedName)" : sanitizedName
     }
 
-    private static func currentAppVersion() -> String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
-    }
+    static let bundleShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
 }
 
 extension AppModel: AppQuickLookControllerDelegate {

@@ -128,8 +128,8 @@ enum SystemIntegration {
         panel.nameFieldStringValue = defaultFileName
         panel.prompt = String(localized: "Export", comment: "Save panel action button for exporting a scan snapshot.")
 
-        let cancellationState = ExportPanelCancellationState()
-        let presentation = ExportPanelPresentation(
+        let cancellationState = PanelCancellationState()
+        let presentation = PanelPresentation(
             panel: panel,
             parentWindow: exportPanelParentWindow,
             cancellationState: cancellationState
@@ -158,8 +158,8 @@ enum SystemIntegration {
         panel.prompt = String(localized: "Choose", comment: "Open panel action button for choosing a saved scan snapshot.")
         panel.message = String(localized: "Choose a Radix scan snapshot.", comment: "Open panel instruction for selecting a saved scan snapshot.")
 
-        let cancellationState = ExportPanelCancellationState()
-        let presentation = ExportPanelPresentation(
+        let cancellationState = PanelCancellationState()
+        let presentation = PanelPresentation(
             panel: panel,
             parentWindow: comparisonPanelParentWindow,
             cancellationState: cancellationState
@@ -200,7 +200,7 @@ enum SystemIntegration {
         return url.appendingPathExtension(ScanArchiveService.fileExtension)
     }
 
-    private nonisolated final class ExportPanelCancellationState: @unchecked Sendable {
+    private nonisolated final class PanelCancellationState: @unchecked Sendable {
         private let lock = NSLock()
         private var cancelled = false
 
@@ -218,17 +218,17 @@ enum SystemIntegration {
     }
 
     @MainActor
-    private final class ExportPanelPresentation {
+    private final class PanelPresentation {
         private let panel: NSSavePanel
         private let parentWindow: NSWindow?
-        private let cancellationState: ExportPanelCancellationState
+        private let cancellationState: PanelCancellationState
         private var continuation: CheckedContinuation<URL?, Never>?
         private var isFinished = false
 
         init(
             panel: NSSavePanel,
             parentWindow: NSWindow?,
-            cancellationState: ExportPanelCancellationState
+            cancellationState: PanelCancellationState
         ) {
             self.panel = panel
             self.parentWindow = parentWindow
@@ -463,7 +463,8 @@ enum SystemIntegration {
     }
 
     nonisolated static func verifyTrashIdentity(_ node: FileNodeRecord, at url: URL) -> TrashIdentityVerificationResult {
-        guard !node.isSynthetic else { return .matches }
+        // A synthetic node stands for space no single item owns, and its URL is the scan root.
+        guard node.supportsFileActions else { return .missingScannedIdentity }
         guard let scannedIdentity = node.fileIdentity, let birthTime = scannedIdentity.birthTime else {
             return .missingScannedIdentity
         }
@@ -558,19 +559,12 @@ enum SystemIntegration {
             return false
         }
 
-        primeFullDiskAccessListEntry()
+        // Probing a protected path adds Radix to the Full Disk Access list.
+        _ = fullDiskAccessStatus()
         return openFullDiskAccessSettings()
     }
 
-    static func primeFullDiskAccessListEntry() {
-        _ = probeFullDiskAccess()
-    }
-
     nonisolated static func fullDiskAccessStatus() -> FullDiskAccessStatus {
-        probeFullDiskAccess()
-    }
-
-    private nonisolated static func probeFullDiskAccess() -> FullDiskAccessStatus {
         let fileManager = FileManager.default
         let homeDirectory = fileManager.homeDirectoryForCurrentUser
         let macOSMajorVersion = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
@@ -686,10 +680,7 @@ enum SystemIntegration {
         let primaryProbes = [timeMachinePreferencesProbe, stocksContainerProbe]
 
         if primaryProbes.allSatisfy({ $0 != nil }) {
-            return primaryProbes.allSatisfy { probe in
-                guard let probe else { return false }
-                return canReadFullDiskAccessProbe(probe)
-            } ? .granted : .notGranted
+            return primaryProbes.compactMap { $0 }.allSatisfy(canReadFullDiskAccessProbe) ? .granted : .notGranted
         }
 
         let fallbackReadableCount = [timeMachinePreferencesProbe, stocksContainerProbe, systemTCCDatabaseProbe]
