@@ -411,7 +411,8 @@ extension AtomicDirectorySummarizer {
             }
             if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
                 for: childURL,
-                childDeviceID: childIdentity.fileSystemDeviceID
+                childDeviceID: childIdentity.fileSystemDeviceID,
+                isMountPoint: childMetadata.isMountPoint
             ) {
                 partial.recordWarning(for: childURL, error: boundaryError)
                 continue
@@ -557,7 +558,8 @@ extension AtomicDirectorySummarizer {
 
             if let boundaryError = item.volumeBoundaryPolicy.descentBoundaryError(
                 for: childURL,
-                childDeviceID: childMetadata.fileIdentity?.fileSystemDeviceID
+                childDeviceID: childMetadata.fileIdentity?.fileSystemDeviceID,
+                isMountPoint: childMetadata.isMountPoint
             ) {
                 partial.recordWarning(for: childURL, error: boundaryError)
                 continue
