@@ -256,11 +256,16 @@ final class FolderRefreshController {
                 recordedChange = true
                 continue
             }
+            let isFile = event.flags.contains(.itemIsFile) || event.flags.contains(.itemIsSymbolicLink)
             guard !event.flags.intersection(mutationFlags).isEmpty,
                   Self.contains(event.path, in: identity.targetPath),
-                  !isExcluded(event, rootPath: identity.targetPath, options: options, matcher: matcher)
+                  !matcher.excludesKnownNormalizedPathOrAncestor(
+                      event.path,
+                      below: identity.targetPath,
+                      isDirectory: !isFile,
+                      includeHiddenFiles: options.includeHiddenFiles
+                  )
             else { continue }
-            let isFile = event.flags.contains(.itemIsFile) || event.flags.contains(.itemIsSymbolicLink)
             let path = isFile
                 ? URL(filePath: event.path).deletingLastPathComponent().path
                 : event.path
@@ -277,26 +282,6 @@ final class FolderRefreshController {
         if recordedChange {
             scheduleRefresh()
         }
-    }
-
-    private func isExcluded(
-        _ event: FileSystemEventRecord,
-        rootPath: String,
-        options: ScanOptions,
-        matcher: ScanExclusionMatcher
-    ) -> Bool {
-        guard event.path != rootPath else { return false }
-        let prefix = rootPath == "/" ? rootPath : rootPath + "/"
-        let components = event.path.dropFirst(prefix.count).split(separator: "/")
-        var path = rootPath
-        for (index, component) in components.enumerated() {
-            if !options.includeHiddenFiles, component.hasPrefix(".") { return true }
-            path = path == "/" ? path + component : path + "/" + component
-            let isDirectory = index < components.count - 1
-                || event.flags.intersection([.itemIsFile, .itemIsSymbolicLink]).isEmpty
-            if matcher.excludesKnownNormalizedPath(path, isDirectory: isDirectory) { return true }
-        }
-        return false
     }
 
     private func recordChange(at path: String, scope: ChangeScope) {
