@@ -200,46 +200,7 @@ struct TreemapDiscardPileOverlay: View, Equatable {
                     ) else { continue }
                     let displayRect = TreemapRenderer.displayRect(for: segment, in: contentFrame)
                     guard displayRect.intersects(viewportBounds) else { continue }
-                    let path = tilePath(in: displayRect)
-
-                    switch role {
-                    case .queuedRoot:
-                        context.fill(
-                            path,
-                            with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.66))
-                        )
-                        context.stroke(
-                            path,
-                            with: .color(Color.accentColor.opacity(0.9)),
-                            style: StrokeStyle(lineWidth: 2, dash: [5, 3])
-                        )
-                    case .queuedDescendant:
-                        break
-                    case .containsQueuedItem:
-                        context.stroke(
-                            path,
-                            with: .color(Color.accentColor.opacity(0.72)),
-                            style: StrokeStyle(lineWidth: 1.75, dash: [4, 3])
-                        )
-                    case .movingToTrashRoot:
-                        context.fill(
-                            path,
-                            with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.66))
-                        )
-                        context.stroke(
-                            path,
-                            with: .color(Color.secondary.opacity(0.8)),
-                            lineWidth: 1.5
-                        )
-                    case .movingToTrashDescendant:
-                        break
-                    case .containsMovingToTrashItem:
-                        context.stroke(
-                            path,
-                            with: .color(Color.secondary.opacity(0.72)),
-                            style: StrokeStyle(lineWidth: 1.75, dash: [4, 3])
-                        )
-                    }
+                    context.drawDiscardPileMark(role, in: tilePath(in: displayRect), fillsDescendants: false)
                 }
             }
         }
