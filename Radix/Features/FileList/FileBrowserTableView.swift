@@ -124,8 +124,8 @@ struct FileBrowserTableView: View {
             isSearchFieldFocused = true
         }
         .focusedSceneValue(
-            \.isFileListSearchActive,
-            isSearchFieldFocused || model.activeQuery.isActive
+            \.isFileListSearchFieldFocused,
+            isSearchFieldFocused
         )
         .onExitCommand(perform: handleExitCommand)
         .task(id: browserContent.refreshID) {

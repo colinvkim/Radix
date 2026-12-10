@@ -23,7 +23,7 @@ private struct FileListFilterActionKey: FocusedValueKey {
     typealias Value = (FileBrowserFindTarget) -> Void
 }
 
-private struct FileListSearchActiveKey: FocusedValueKey {
+private struct FileListSearchFieldFocusedKey: FocusedValueKey {
     typealias Value = Bool
 }
 
@@ -47,9 +47,9 @@ extension FocusedValues {
         set { self[FileListFilterActionKey.self] = newValue }
     }
 
-    var isFileListSearchActive: Bool? {
-        get { self[FileListSearchActiveKey.self] }
-        set { self[FileListSearchActiveKey.self] = newValue }
+    var isFileListSearchFieldFocused: Bool? {
+        get { self[FileListSearchFieldFocusedKey.self] }
+        set { self[FileListSearchFieldFocusedKey.self] = newValue }
     }
 
     var chartViewportAction: ((ChartViewportAction) -> Void)? {
