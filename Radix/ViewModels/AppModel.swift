@@ -575,6 +575,7 @@ final class AppModel: ObservableObject {
             focusedNodeID: nodeID,
             canRefresh: canRefresh
         )
+        scanCoordinator.canApplyBackgroundRefreshMayHaveChanged()
     }
 
     private func observeAutomaticFolderRefresh() {

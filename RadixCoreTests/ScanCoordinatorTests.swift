@@ -1065,6 +1065,7 @@ struct ScanCoordinatorTests {
             try #require(didRemove)
         }
         canApply = true
+        coordinator.canApplyBackgroundRefreshMayHaveChanged()
         try await waitUntil("deferred refresh completed") { completion != nil }
         #expect(completion == (removeFile ? .cancelled : .updated))
         #expect(await transform.recordedReplacementIDs() == (removeFile ? [] : [target.id]))

@@ -567,6 +567,7 @@ private final class AppFolderRefreshApplicationGate {
 
     func restore() {
         coordinator.canApplyBackgroundRefresh = original
+        coordinator.canApplyBackgroundRefreshMayHaveChanged()
     }
 }
 
