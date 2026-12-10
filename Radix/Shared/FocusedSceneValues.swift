@@ -11,20 +11,8 @@ enum ChartViewportAction {
     case reset
 }
 
-private struct DiscardPileUndoContextKey: FocusedValueKey {
-    typealias Value = Bool
-}
-
-private struct WorkspaceWindowFocusedKey: FocusedValueKey {
-    typealias Value = Bool
-}
-
 private struct FileListFilterActionKey: FocusedValueKey {
     typealias Value = (FileBrowserFindTarget) -> Void
-}
-
-private struct FileListSearchFieldFocusedKey: FocusedValueKey {
-    typealias Value = Bool
 }
 
 private struct ChartViewportActionKey: FocusedValueKey {
@@ -32,24 +20,13 @@ private struct ChartViewportActionKey: FocusedValueKey {
 }
 
 extension FocusedValues {
-    var isDiscardPileUndoContext: Bool? {
-        get { self[DiscardPileUndoContextKey.self] }
-        set { self[DiscardPileUndoContextKey.self] = newValue }
-    }
-
-    var isWorkspaceWindowFocused: Bool? {
-        get { self[WorkspaceWindowFocusedKey.self] }
-        set { self[WorkspaceWindowFocusedKey.self] = newValue }
-    }
+    @Entry var isDiscardPileUndoContext: Bool?
+    @Entry var isWorkspaceWindowFocused: Bool?
+    @Entry var isFileListSearchFieldFocused: Bool?
 
     var fileListFilterAction: ((FileBrowserFindTarget) -> Void)? {
         get { self[FileListFilterActionKey.self] }
         set { self[FileListFilterActionKey.self] = newValue }
-    }
-
-    var isFileListSearchFieldFocused: Bool? {
-        get { self[FileListSearchFieldFocusedKey.self] }
-        set { self[FileListSearchFieldFocusedKey.self] = newValue }
     }
 
     var chartViewportAction: ((ChartViewportAction) -> Void)? {

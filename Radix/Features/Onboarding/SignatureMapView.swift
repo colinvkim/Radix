@@ -39,9 +39,6 @@ struct SignatureMapView: View {
                 appeared = true
                 return
             }
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { appeared = false }
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             appeared = true

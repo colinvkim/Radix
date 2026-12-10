@@ -5,47 +5,33 @@ private let cachedHomePath = FileManager.default.homeDirectoryForCurrentUser.sta
 
 extension ScanTarget {
     var sidebarTitle: String {
-        switch url.path {
-        case "/":
-            return displayName
-        case cachedHomePath:
-            return String(localized: "Home", comment: "Sidebar name for the user's home folder.")
-        case cachedHomePath + "/Desktop":
-            return String(localized: "Desktop", comment: "Sidebar name for the user's Desktop folder.")
-        case cachedHomePath + "/Documents":
-            return String(localized: "Documents", comment: "Sidebar name for the user's Documents folder.")
-        case cachedHomePath + "/Downloads":
-            return String(localized: "Downloads", comment: "Sidebar name for the user's Downloads folder.")
-        case cachedHomePath + "/Library":
-            return String(localized: "Library", comment: "Sidebar name for the user's Library folder.")
-        case "/Applications":
-            return String(localized: "Applications", comment: "Sidebar name for the system Applications folder.")
-        default:
-            return displayName
-        }
+        sidebarLabel.title
     }
 
     var sidebarSymbolName: String {
-        switch url.path {
-        case "/":
-            return "internaldrive.fill"
-        case cachedHomePath:
-            return "house.fill"
-        case cachedHomePath + "/Desktop":
-            return "desktopcomputer"
-        case cachedHomePath + "/Documents":
-            return "doc.on.doc.fill"
-        case cachedHomePath + "/Downloads":
-            return "arrow.down.circle.fill"
-        case cachedHomePath + "/Library":
-            return "books.vertical.fill"
-        case "/Applications":
-            return "square.grid.2x2.fill"
-        default:
-            return kind == .volume ? "externaldrive.fill" : "folder.fill"
-        }
+        sidebarLabel.symbolName
     }
 
+    private var sidebarLabel: (title: String, symbolName: String) {
+        switch url.path {
+        case "/":
+            (displayName, "internaldrive.fill")
+        case cachedHomePath:
+            (String(localized: "Home", comment: "Sidebar name for the user's home folder."), "house.fill")
+        case cachedHomePath + "/Desktop":
+            (String(localized: "Desktop", comment: "Sidebar name for the user's Desktop folder."), "desktopcomputer")
+        case cachedHomePath + "/Documents":
+            (String(localized: "Documents", comment: "Sidebar name for the user's Documents folder."), "doc.on.doc.fill")
+        case cachedHomePath + "/Downloads":
+            (String(localized: "Downloads", comment: "Sidebar name for the user's Downloads folder."), "arrow.down.circle.fill")
+        case cachedHomePath + "/Library":
+            (String(localized: "Library", comment: "Sidebar name for the user's Library folder."), "books.vertical.fill")
+        case "/Applications":
+            (String(localized: "Applications", comment: "Sidebar name for the system Applications folder."), "square.grid.2x2.fill")
+        default:
+            (displayName, kind == .volume ? "externaldrive.fill" : "folder.fill")
+        }
+    }
 }
 
 extension ScanWarningCategory {
