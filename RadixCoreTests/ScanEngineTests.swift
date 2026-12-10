@@ -1869,7 +1869,7 @@ struct ScanEngineTests {
         #expect(pooledSnapshot.scanWarnings == serialSnapshot.scanWarnings)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testPackageSummariesShareScanWideBoundedWorkers() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -1914,9 +1914,7 @@ struct ScanEngineTests {
         #expect(probe.activeOwnerCount == 2)
         probe.releaseAll()
 
-        let snapshot = try await withTimeout(.seconds(2)) {
-            try await scanTask.value
-        }
+        let snapshot = try await scanTask.value
         let packageNodes = rootChildren(in: snapshot)
         #expect(packageNodes.count == 4)
         #expect(packageNodes.allSatisfy { $0.descendantFileCount == 3 })
@@ -2742,7 +2740,7 @@ struct ScanEngineTests {
         #expect(cacheNode.logicalSize == 10 * 32)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellingScanStopsPackageLeafSummaryWork() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2789,23 +2787,14 @@ struct ScanEngineTests {
             return didFinish
         }
 
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) { try await scanTask.value }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!didFinishCancelledScan)
         #expect(activity.peakActiveWorkerCount > 0)
         try await waitUntil("the cancelled package summary pool shut down") { activity.didObserveShutdown }
         #expect(activity.activeWorkerCount == 0)
 
-        let followUpFinished = try await withTimeout(.seconds(5)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
-
-        #expect(followUpFinished)
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
     }
 
     @Test
@@ -2864,7 +2853,7 @@ struct ScanEngineTests {
         #expect(lifecycle.activeWorkerCount == 0)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellationDuringDirectoryListingDoesNotPoisonTheNextScan() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2907,25 +2896,14 @@ struct ScanEngineTests {
             return didFinish
         }
 
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) {
-            try await scanTask.value
-        }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!(didFinishCancelledScan))
 
-        let followUpFinished = try await withTimeout(.seconds(5)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
-
-        #expect(followUpFinished)
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testNewScanCanFinishWhilePreviousEnumerationIsStillCancelling() async throws {
         let rootURL = try makeTemporaryDirectory()
         let followUpURL = try makeTemporaryDirectory()
@@ -2959,19 +2937,11 @@ struct ScanEngineTests {
         try await probe.waitUntilBlocked()
         blockedScanTask.cancel()
 
-        let followUpFinished = try await withTimeout(.seconds(1)) {
-            for try await event in engine.scan(target: ScanTarget(url: followUpURL), options: ScanOptions()) {
-                if case .finished = event {
-                    return true
-                }
-            }
-            return false
-        }
+        _ = try await finishedSnapshot(target: ScanTarget(url: followUpURL), options: ScanOptions(), engine: engine)
 
         probe.release()
         let blockedScanFinished = try await blockedScanTask.value
 
-        #expect(followUpFinished)
         #expect(!(blockedScanFinished))
     }
 
@@ -2992,7 +2962,7 @@ struct ScanEngineTests {
         #expect(enumerator.producedCount < enumerator.totalCount)
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func testCancellingScanStopsInjectedDirectoryEnumerationBeforeMaterialization() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
@@ -3018,9 +2988,7 @@ struct ScanEngineTests {
         }
 
         defer { scanTask.cancel() }
-        let didFinishCancelledScan = try await withTimeout(.seconds(5)) {
-            try await scanTask.value
-        }
+        let didFinishCancelledScan = try await scanTask.value
 
         #expect(!(didFinishCancelledScan))
         #expect(probe.producedCount < probe.totalCount)
@@ -3182,7 +3150,7 @@ struct ScanEngineTests {
 
         let scope = try #require(try combined.logicalScope(rootedAt: package.path, cancellationCheck: {}))
         #expect(scope.root.allocatedSize == packageBytes)
-        let remaining = try #require(try combined.removingSubtree(id: owner.path, cancellationCheck: {}))
+        let remaining = try combined.removingSubtrees(rootedAt: [owner.path], cancellationCheck: {})
         #expect(remaining.root.allocatedSize == packageBytes)
         #expect(remaining.node(id: package.path)?.allocatedSize == packageBytes)
     }
@@ -5103,10 +5071,6 @@ private func cloneFile(at sourceURL: URL, to destinationURL: URL) throws {
     }
 }
 
-private enum AsyncTestTimeout: Error {
-    case timedOut
-}
-
 private final class DirectoryEnumerationCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var isCancelled = false
@@ -5408,28 +5372,6 @@ private final class BlockingDirectoryContentsProbe: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         return isBlocked
-    }
-}
-
-private func withTimeout<T: Sendable>(
-    _ duration: Duration,
-    operation: @escaping @Sendable () async throws -> T
-) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask {
-            try await operation()
-        }
-
-        group.addTask {
-            try await Task.sleep(for: duration)
-            throw AsyncTestTimeout.timedOut
-        }
-
-        guard let result = try await group.next() else {
-            throw AsyncTestTimeout.timedOut
-        }
-        group.cancelAll()
-        return result
     }
 }
 

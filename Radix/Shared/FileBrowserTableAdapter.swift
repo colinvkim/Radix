@@ -56,6 +56,10 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
         }
 
         func attach(from view: NSView) {
+            if let table, table.window != nil {
+                refreshRowHeights(in: table)
+                return
+            }
             var ancestor = view.superview
             while let container = ancestor {
                 if let candidate = Self.table(in: container) {

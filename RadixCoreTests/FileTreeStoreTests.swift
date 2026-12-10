@@ -324,8 +324,8 @@ struct FileTreeStoreTests {
         let scope = try #require(store.logicalScope(rootedAt: root.id))
         let materializedScope = try scope.materialized(cancellationCheck: {})
 
-        let expected = try #require(materializedScope.removingSubtree(id: removed.id))
-        let updatedStore = try #require(scope.removingSubtree(id: removed.id))
+        let expected = try materializedScope.removingSubtrees(rootedAt: [removed.id], cancellationCheck: {})
+        let updatedStore = try scope.removingSubtrees(rootedAt: [removed.id], cancellationCheck: {})
 
         assertEquivalent(updatedStore, expected)
         #expect(updatedStore.childIDs(of: root.id) == [sibling.id, folder.id])
@@ -555,7 +555,7 @@ struct FileTreeStoreTests {
             childIDsByID: [staleRoot.id: [maximum.id, inaccessible.id, tiny.id]]
         )
 
-        let updatedStore = try #require(store.removingSubtree(id: inaccessible.id))
+        let updatedStore = try store.removingSubtrees(rootedAt: [inaccessible.id], cancellationCheck: {})
 
         #expect(updatedStore.root.allocatedSize == Int64.max)
         #expect(updatedStore.root.logicalSize == Int64.max)
@@ -601,8 +601,8 @@ struct FileTreeStoreTests {
         let scope = try #require(store.logicalScope(rootedAt: root.id))
         let materializedScope = try scope.materialized(cancellationCheck: {})
 
-        let expected = try #require(materializedScope.removingSubtree(id: inaccessible.id))
-        let updatedStore = try #require(scope.removingSubtree(id: inaccessible.id))
+        let expected = try materializedScope.removingSubtrees(rootedAt: [inaccessible.id], cancellationCheck: {})
+        let updatedStore = try scope.removingSubtrees(rootedAt: [inaccessible.id], cancellationCheck: {})
 
         assertEquivalent(updatedStore, expected)
         #expect(updatedStore.root.isAccessible)
@@ -631,7 +631,7 @@ struct FileTreeStoreTests {
         }
         func perform(on tree: FileTreeStore, probe: CancellationProbe) throws -> FileTreeStore? {
             switch operation {
-            case .remove: try tree.removingSubtree(id: folderID, cancellationCheck: probe.check)
+            case .remove: try tree.removingSubtrees(rootedAt: [folderID], cancellationCheck: probe.check)
             case .materialize: try tree.subtree(rootedAt: folderID, cancellationCheck: probe.check)
             case .scope: try tree.logicalScope(rootedAt: folderID, cancellationCheck: probe.check)
             }
@@ -660,13 +660,13 @@ struct FileTreeStoreTests {
         let store = FileTreeStore(root: root, childrenByID: [root.id: children])
         let scope = try #require(scoped ? store.logicalScope(rootedAt: root.id) : store)
         let completed = CancellationProbe(throwOnCheck: .max)
-        let removed = try #require(try scope.removingSubtree(id: children[512].id, cancellationCheck: completed.check))
+        let removed = try scope.removingSubtrees(rootedAt: [children[512].id], cancellationCheck: completed.check)
         #expect(removed.nodeCount == children.count)
         #expect(removed.childIDs(of: root.id) == children.filter { $0.id != children[512].id }.map(\.id))
         for poll in [1, max(1, completed.checkCount / 2), max(1, completed.checkCount)] {
             let cancelled = CancellationProbe(throwOnCheck: poll)
             #expect(throws: CancellationError.self) {
-                try scope.removingSubtree(id: children[512].id, cancellationCheck: cancelled.check)
+                try scope.removingSubtrees(rootedAt: [children[512].id], cancellationCheck: cancelled.check)
             }
             #expect(scope.childIDs(of: root.id) == children.map(\.id))
             #expect(scope.nodeCount == children.count + 1)
@@ -883,16 +883,8 @@ struct FileTreeStoreTests {
         #expect(scope.node(id: outsideClone.id) == nil)
 
         let materializedScope = try scope.materialized(cancellationCheck: {})
-        let expectedFiltered = try #require(
-            try materializedScope.removingSubtree(
-                id: regular.id,
-                cancellationCheck: {}
-            ))
-        let filtered = try #require(
-            try scope.removingSubtree(
-                id: regular.id,
-                cancellationCheck: {}
-            ))
+        let expectedFiltered = try materializedScope.removingSubtrees(rootedAt: [regular.id], cancellationCheck: {})
+        let filtered = try scope.removingSubtrees(rootedAt: [regular.id], cancellationCheck: {})
         assertEquivalent(filtered, expectedFiltered)
         #expect(filtered.root.allocatedSize == 200)
         #expect(filtered.nodeCount == 3)
@@ -1484,7 +1476,7 @@ struct FileTreeStoreTests {
         #expect(store.aggregateStats.directoryCount == depth + 1)
         #expect(store.aggregateStats.fileCount == 1)
 
-        let updatedStore = try #require(store.removingSubtree(id: leafID))
+        let updatedStore = try store.removingSubtrees(rootedAt: [leafID], cancellationCheck: {})
 
         #expect(updatedStore.nodeCount == depth + 1)
         #expect(updatedStore.root.allocatedSize == 0)
