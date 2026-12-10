@@ -182,6 +182,114 @@ struct AtomicSummaryRetryProgressTests {
             #expect(next.progressFraction >= previous.progressFraction)
         }
     }
+
+    @Test
+    func testRootFoundationRetryCompletesWhileOtherWorkersHoldProbeCursors() async throws {
+        let directoryCount = 40
+        let filesPerDirectory = 20
+        let rootURL = try makeDirectoryFanOutFixture(
+            directoryCount: directoryCount,
+            filesPerDirectory: filesPerDirectory
+        )
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let metadataLoader = ScanMetadataLoader()
+        let identity = try metadataLoader.fileSystemIdentity(at: rootURL)
+        let matcher = ScanExclusionMatcher(patterns: [], rootURL: rootURL)
+        let events = AsyncThrowingStream<ScanProgressEvent, Error>.makeStream()
+        defer { events.continuation.finish() }
+
+        for _ in 0..<10 {
+            var workItems: [AtomicSummaryWorkItem] = []
+            for index in 0..<directoryCount {
+                let directoryURL = rootURL.appending(path: "d\(index)", directoryHint: .isDirectory)
+                let cursor = try BulkDirectoryEnumerator.makeCursor(
+                    at: directoryURL,
+                    includeHiddenFiles: true,
+                    metadataLoader: metadataLoader,
+                    cancellationCheck: {},
+                    forcedFailure: index == directoryCount - 1 ? .unavailable(afterBatchCount: 0) : nil
+                )
+                workItems.append(AtomicSummaryWorkItem(
+                    url: directoryURL,
+                    treatPackagesAsDirectories: true,
+                    ownerNodeID: rootURL.path,
+                    cursor: cursor,
+                    needsCursor: false,
+                    requiresRootRestartOnFallback: true
+                ))
+            }
+            let pool = AtomicDirectorySummaryPool(workerLimit: 4, progressEmissionInterval: 0)
+            let request = AtomicSummaryPoolRequest(
+                url: rootURL,
+                expectedRootIdentity: identity,
+                includeHiddenFiles: true,
+                treatPackagesAsDirectories: true,
+                progressWeight: 1,
+                progressKind: .autoSummary,
+                representedItemCount: 0,
+                ownerNodeID: rootURL.path,
+                exclusionMatcher: matcher,
+                metadataLoader: metadataLoader,
+                volumeBoundaryPolicy: .unrestricted,
+                cancellationCheck: {},
+                metrics: ScanMetrics(),
+                continuation: events.continuation,
+                resumeState: AtomicDirectoryProbeResumeState(
+                    partial: AtomicDirectorySummaryPartial(),
+                    workItems: workItems,
+                    visitedItemCount: 0
+                )
+            )
+
+            let summary = try await summarize(request, in: pool, timeout: .seconds(5))
+            await pool.cancelAndFinish(with: CancellationError())
+            let finished = try #require(summary, "Summary did not finish after a root restart")
+            #expect(finished.descendantFileCount == directoryCount * filesPerDirectory)
+        }
+    }
+}
+
+private func summarize(
+    _ request: AtomicSummaryPoolRequest,
+    in pool: AtomicDirectorySummaryPool,
+    timeout: Duration
+) async throws -> AtomicDirectorySummary? {
+    let summary = Task { try await pool.summarize(request) }
+    let finished = await withTaskGroup(of: Bool.self) { group in
+        group.addTask {
+            _ = try? await summary.value
+            return true
+        }
+        group.addTask {
+            try? await Task.sleep(for: timeout)
+            return false
+        }
+        let finished = await group.next() ?? false
+        if !finished {
+            summary.cancel()
+        }
+        group.cancelAll()
+        return finished
+    }
+    return finished ? try await summary.value : nil
+}
+
+private func makeDirectoryFanOutFixture(directoryCount: Int, filesPerDirectory: Int) throws -> URL {
+    let rootURL = FileManager.default.temporaryDirectory
+        .appending(path: "RadixSummaryRestart-\(UUID().uuidString)", directoryHint: .isDirectory)
+    do {
+        for directoryIndex in 0..<directoryCount {
+            let directoryURL = rootURL.appending(path: "d\(directoryIndex)", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+            for fileIndex in 0..<filesPerDirectory {
+                try Data([0x11]).write(to: directoryURL.appending(path: "f\(fileIndex)"))
+            }
+        }
+        return rootURL
+    } catch {
+        try? FileManager.default.removeItem(at: rootURL)
+        throw error
+    }
 }
 
 private func makeRetryFixture() throws -> URL {
