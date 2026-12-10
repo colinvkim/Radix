@@ -85,6 +85,35 @@ struct TrashSafetyPolicyTests {
             policy.blockReason(for: URL(filePath: "/System/Volumes/Data/opt"))
                 == .protectedRoot(path: "/System/Volumes/Data/opt"))
     }
+
+    @Test
+    func testDefaultFirmlinkFileProtectsSystemRootsInBothNamespaces() {
+        let contents = try? String(contentsOf: URL(filePath: "/usr/share/firmlinks"), encoding: .utf8)
+        let firmlinkRoots = TrashSafetyPolicy.parseFirmlinkEntries(contents ?? "").flatMap {
+            [$0.visiblePath, "/System/Volumes/Data/" + $0.dataRelativePath]
+        }
+        let policy = TrashSafetyPolicy(
+            homeDirectory: URL(filePath: "/Users/example"),
+            mountedVolumeURLs: [URL(filePath: "/Volumes/External")]
+        )
+
+        let protectedPaths = [
+            "/", "/Users", "/Applications", "/Library", "/System/Volumes/Data",
+            "/System/Volumes/Data/Users", "/System/Volumes/Data/Applications", "/System/Volumes/Data/Library",
+            "/Users/example", "/System/Volumes/Data/Users/example", "/Volumes/External",
+        ]
+        for path in protectedPaths + firmlinkRoots {
+            #expect(policy.blockReason(for: URL(filePath: path)) != nil, "\(path)")
+        }
+        for path in ["/Users/example/Downloads", "/Applications/Example.app", "/System/Volumes/Data/Users/example/Downloads"] {
+            #expect(policy.blockReason(for: URL(filePath: path)) == nil, "\(path)")
+        }
+
+        let otherPolicy = TrashSafetyPolicy(homeDirectory: URL(filePath: "/Users/other"), mountedVolumeURLs: [])
+        #expect(otherPolicy.blockReason(for: URL(filePath: "/System/Volumes/Data/Users")) != nil)
+        #expect(otherPolicy.blockReason(for: URL(filePath: "/Users/example")) == nil)
+        #expect(otherPolicy.blockReason(for: URL(filePath: "/Volumes/External")) == nil)
+    }
 }
 
 enum FirmlinkFileFailure: CaseIterable, Sendable {
