@@ -423,19 +423,22 @@ struct PermanentDeletionTests {
         #expect(try manager.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
-    @Test
-    func leavesHardLinkWrittenAfterTheBatchRemovedAnotherLink() async throws {
+    // `rsync -t --inplace` and `cp -p` rewrite a file in place and then restore its modification time.
+    @Test(arguments: [false, true])
+    func leavesHardLinkWrittenAfterTheBatchRemovedAnotherLink(restoresModificationTime: Bool) async throws {
         let root = try makeCanonicalTemporaryDirectory()
         let manager = FileManager.default
         defer { try? manager.removeItem(at: root) }
         let first = root.appending(path: "first")
-        let second = root.appending(path: "second")
+        let folder = root.appending(path: "selected", directoryHint: .isDirectory)
+        let second = folder.appending(path: "second")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
         try Data([1]).write(to: first)
         try manager.linkItem(at: first, to: second)
         let firstNode = try scannedNode(at: first)
-        let secondNode = try scannedNode(at: second)
+        let folderNode = try scannedNode(at: folder)
         let firstConfirmed = try PermanentDeletion.inspect(at: first)
-        let secondConfirmed = try PermanentDeletion.inspect(at: second)
+        let folderConfirmed = try PermanentDeletion.inspect(at: folder)
         var changeCheck = PermanentDeletion.ChangeCheck()
 
         let firstOutcome = try await PermanentDeletion.remove(
@@ -445,10 +448,16 @@ struct PermanentDeletionTests {
             Issue.record("The first link was not removed.")
             return
         }
+        var original = stat()
+        try #require(lstat(second.path, &original) == 0)
         let written = Data("written after the first removal".utf8)
         try written.write(to: second)
+        if restoresModificationTime {
+            let times = [original.st_atimespec, original.st_mtimespec]
+            try #require(utimensat(AT_FDCWD, second.path, times, 0) == 0)
+        }
         let secondOutcome = try await PermanentDeletion.remove(
-            secondNode, at: second, unchangedAfter: secondConfirmed.newestChange, changeCheck: &changeCheck
+            folderNode, at: folder, unchangedAfter: folderConfirmed.newestChange, changeCheck: &changeCheck
         ) { _ in [] }
 
         guard case .changedAfterConfirmation = secondOutcome else {
