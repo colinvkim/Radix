@@ -43,7 +43,7 @@ struct EmptyWorkspaceState: View {
 
 struct ScanningWorkspaceState: View {
     @ObservedObject var progress: ScanProgressState
-    @StateObject private var throttledItemCounts = ThrottledScanItemCounts()
+    @State private var itemCounts = ScanItemCounts()
     @State private var isFallbackExplanationPresented = false
 
     let selectedTarget: ScanTarget?
@@ -57,7 +57,7 @@ struct ScanningWorkspaceState: View {
                         .controlSize(.small)
                         .frame(width: 260)
                 } else {
-                    ProgressView(value: scanProgressFraction, total: 1)
+                    ProgressView(value: progress.metrics.progressFraction, total: 1)
                         .frame(width: 260)
 
                     Text(progressPercentageText)
@@ -105,12 +105,12 @@ struct ScanningWorkspaceState: View {
             if !isPreparingIncremental {
                 ScanCurrentPathText(
                     path: progress.metrics.currentPath,
-                    isFinalizing: isFinalizingScan
+                    isFinalizing: progress.metrics.isFinalizing
                 )
 
                 Text(itemCountText)
                     .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.2), value: throttledItemCounts.counts)
+                    .animation(.easeOut(duration: 0.2), value: itemCounts)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -121,25 +121,17 @@ struct ScanningWorkspaceState: View {
         }
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            throttledItemCounts.bind(to: progress)
-        }
-        .onDisappear {
-            throttledItemCounts.cancel()
-        }
-        .onChange(of: progress.executionMode) { _, mode in
-            if case .some(.fullFallback) = mode {
-                throttledItemCounts.bind(to: progress)
+        .task(id: progress.executionMode) {
+            itemCounts = ScanItemCounts(metrics: progress.metrics)
+            let throttledCounts = progress.$metrics
+                .map(ScanItemCounts.init(metrics:))
+                .removeDuplicates()
+                .throttle(for: .milliseconds(325), scheduler: RunLoop.main, latest: true)
+                .values
+            for await counts in throttledCounts {
+                itemCounts = counts
             }
         }
-    }
-
-    private var isFinalizingScan: Bool {
-        progress.metrics.isFinalizing
-    }
-
-    private var scanProgressFraction: Double {
-        progress.metrics.progressFraction
     }
 
     private var progressPercentageText: String {
@@ -147,7 +139,7 @@ struct ScanningWorkspaceState: View {
         let percentage = fraction.formatted(
             .percent.precision(.fractionLength(0))
         )
-        guard isFinalizingScan else { return percentage }
+        guard progress.metrics.isFinalizing else { return percentage }
         return String(
             localized: "Finishing \(percentage)",
             comment: "Progress percentage shown while a scan is finalizing."
@@ -156,11 +148,11 @@ struct ScanningWorkspaceState: View {
 
     private var itemCountText: String {
         let files = String(
-            localized: "\(throttledItemCounts.counts.filesVisited) files",
+            localized: "\(itemCounts.filesVisited) files",
             comment: "File count shown while scanning."
         )
         let folders = String(
-            localized: "\(throttledItemCounts.counts.directoriesVisited) folders",
+            localized: "\(itemCounts.directoriesVisited) folders",
             comment: "Folder count shown while scanning."
         )
         return String(
@@ -379,8 +371,6 @@ private struct ScanItemCounts: Equatable {
 }
 
 private struct ScanCurrentPathText: View {
-    private static let finalizingSummary = String(localized: "Summarizing results…", comment: "Progress text shown while a scan is finalizing.")
-
     let path: String
     let isFinalizing: Bool
 
@@ -408,32 +398,6 @@ private struct ScanCurrentPathText: View {
     }
 
     private var shouldShimmer: Bool {
-        isFinalizing && path == Self.finalizingSummary && !reduceMotion
-    }
-}
-
-@MainActor
-private final class ThrottledScanItemCounts: ObservableObject {
-    @Published private(set) var counts = ScanItemCounts()
-
-    private let updateInterval: RunLoop.SchedulerTimeType.Stride = .milliseconds(325)
-    private var cancellable: AnyCancellable?
-
-    func bind(to progress: ScanProgressState) {
-        cancel()
-        counts = ScanItemCounts(metrics: progress.metrics)
-
-        cancellable = progress.$metrics
-            .map(ScanItemCounts.init(metrics:))
-            .removeDuplicates()
-            .throttle(for: updateInterval, scheduler: RunLoop.main, latest: true)
-            .sink { [weak self] counts in
-                self?.counts = counts
-            }
-    }
-
-    func cancel() {
-        cancellable?.cancel()
-        cancellable = nil
+        isFinalizing && !reduceMotion
     }
 }
