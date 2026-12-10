@@ -513,34 +513,44 @@ nonisolated struct ScanComparisonService: Sendable {
             before: before,
             after: after
         )
-        async let removedTask = Self.missingPathNodes(
-            in: before.treeStore,
-            absentFrom: after.treeStore,
-            rootID: rootID
+        async let beforeScanTask = Self.scanSameRootTree(
+            before.treeStore,
+            against: after.treeStore,
+            rootID: rootID,
+            collectsResizedNodes: true
         )
-        async let addedTask = Self.missingPathNodes(
-            in: after.treeStore,
-            absentFrom: before.treeStore,
-            rootID: rootID
+        async let afterScanTask = Self.scanSameRootTree(
+            after.treeStore,
+            against: before.treeStore,
+            rootID: rootID,
+            collectsResizedNodes: false
         )
 
-        let (removed, added) = try await (removedTask, addedTask)
-        let allocatedSizes = await allocatedSizesTask
+        let (beforeScan, afterScan) = try await (beforeScanTask, afterScanTask)
+        let allocatedSizes = try await allocatedSizesTask
         finishProfile(.prepareInputs, startedAt: preparationStartedAt)
-        var beforeNodes = removed.nodes
-        var afterNodes = added.nodes
+        var beforeNodes = beforeScan.missingNodes
+        var afterNodes = afterScan.missingNodes
         var sharedPaths: [String] = []
 
         let sharedInspectionStartedAt = profileStart()
-        for nodeIndex in before.treeStore.indexedNodeIndices() {
-            let offset = Int(nodeIndex.rawValue)
-            if offset.isMultiple(of: 256) {
+        let normalizedPaths = Set(allocatedSizes.before.keys).union(allocatedSizes.after.keys)
+        for (position, resizedNode) in beforeScan.resizedNodes.enumerated() {
+            if position.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
-            guard let beforeNode = before.treeStore.node(at: nodeIndex),
-                  beforeNode.id != rootID, !beforeNode.isSynthetic,
-                  let afterNode = Self.fileNode(id: beforeNode.id, in: after.treeStore),
-                  let relativePath = Self.relativePath(for: beforeNode.id, rootID: rootID) else {
+            guard !normalizedPaths.contains(resizedNode.relativePath) else { continue }
+            sharedPaths.append(resizedNode.relativePath)
+            beforeNodes[resizedNode.relativePath] = resizedNode.before
+            afterNodes[resizedNode.relativePath] = resizedNode.after
+        }
+        for (position, relativePath) in normalizedPaths.enumerated() {
+            if position.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
+            let nodeID = Self.nodeID(for: relativePath, rootID: rootID)
+            guard let beforeNode = Self.fileNode(id: nodeID, in: before.treeStore),
+                  let afterNode = Self.fileNode(id: nodeID, in: after.treeStore) else {
                 continue
             }
             let beforeSize = allocatedSizes.before[relativePath] ?? beforeNode.allocatedSize
@@ -554,13 +564,13 @@ nonisolated struct ScanComparisonService: Sendable {
 
         let ancestorHydrationStartedAt = profileStart()
         let pathPartition = PathPartition(
-            added: added.paths,
-            removed: removed.paths,
+            added: afterScan.missingPaths,
+            removed: beforeScan.missingPaths,
             shared: sharedPaths
         )
         let ancestorPaths = Self.changedPathAncestors(
-            addedPaths: added.paths,
-            removedPaths: removed.paths,
+            addedPaths: afterScan.missingPaths,
+            removedPaths: beforeScan.missingPaths,
             sharedPaths: sharedPaths
         )
         Self.addNodes(
@@ -768,9 +778,16 @@ nonisolated struct ScanComparisonService: Sendable {
         var shared: [String]
     }
 
-    private struct MissingPathNodes: Sendable {
-        var paths: Set<String> = []
-        var nodes: [String: FileNodeRecord] = [:]
+    private struct ResizedNode: Sendable {
+        let relativePath: String
+        let before: FileNodeRecord
+        let after: FileNodeRecord
+    }
+
+    private struct SameRootTreeScan: Sendable {
+        var missingPaths: Set<String> = []
+        var missingNodes: [String: FileNodeRecord] = [:]
+        var resizedNodes: [ResizedNode] = []
     }
 
     /// Partitions paths without first materializing complete key sets for both
@@ -797,26 +814,35 @@ nonisolated struct ScanComparisonService: Sendable {
         return PathPartition(added: added, removed: removed, shared: shared)
     }
 
-    private static func missingPathNodes(
-        in treeStore: FileTreeStore,
-        absentFrom otherStore: FileTreeStore,
-        rootID: String
-    ) throws -> MissingPathNodes {
-        var result = MissingPathNodes()
+    private static func scanSameRootTree(
+        _ treeStore: FileTreeStore,
+        against otherStore: FileTreeStore,
+        rootID: String,
+        collectsResizedNodes: Bool
+    ) throws -> SameRootTreeScan {
+        var scan = SameRootTreeScan()
         for (position, nodeIndex) in treeStore.indexedNodeIndices().enumerated() {
             if position.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
             guard let node = treeStore.node(at: nodeIndex),
-                  node.id != rootID, !node.isSynthetic,
-                  fileNode(id: node.id, in: otherStore) == nil,
-                  let relativePath = relativePath(for: node.id, rootID: rootID) else {
+                  node.id != rootID, !node.isSynthetic else {
                 continue
             }
-            result.paths.insert(relativePath)
-            result.nodes[relativePath] = node
+            let otherNode = fileNode(id: node.id, in: otherStore)
+            if let otherNode,
+               !collectsResizedNodes || otherNode.allocatedSize == node.allocatedSize {
+                continue
+            }
+            guard let relativePath = relativePath(for: node.id, rootID: rootID) else { continue }
+            if let otherNode {
+                scan.resizedNodes.append(ResizedNode(relativePath: relativePath, before: node, after: otherNode))
+            } else {
+                scan.missingPaths.insert(relativePath)
+                scan.missingNodes[relativePath] = node
+            }
         }
-        return result
+        return scan
     }
 
     private static func addNodes(
@@ -1453,19 +1479,19 @@ nonisolated struct ScanComparisonService: Sendable {
     private static func normalizedAllocatedSizes(
         before: ScanSnapshot,
         after: ScanSnapshot
-    ) async -> (
+    ) async throws -> (
         before: [String: Int64],
         after: [String: Int64]
     ) {
         async let beforeReferencesTask = sharedAllocationReferences(in: before)
         async let afterReferencesTask = sharedAllocationReferences(in: after)
-        var references = await beforeReferencesTask
-        references.formUnion(await afterReferencesTask)
+        var references = try await beforeReferencesTask
+        references.formUnion(try await afterReferencesTask)
         guard !references.isEmpty else { return ([:], [:]) }
 
         async let beforeNodesTask = sharedAllocationNodes(in: before, references: references)
         async let afterNodesTask = sharedAllocationNodes(in: after, references: references)
-        let (beforeNodes, afterNodes) = await (beforeNodesTask, afterNodesTask)
+        let (beforeNodes, afterNodes) = try await (beforeNodesTask, afterNodesTask)
         return await normalizedAllocatedSizes(
             beforeNodes: beforeNodes,
             afterNodes: afterNodes
@@ -1474,9 +1500,12 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private static func sharedAllocationReferences(
         in snapshot: ScanSnapshot
-    ) -> SharedAllocationReferences {
+    ) throws -> SharedAllocationReferences {
         var references = SharedAllocationReferences()
-        for nodeIndex in snapshot.treeStore.indexedNodeIndices() {
+        for (position, nodeIndex) in snapshot.treeStore.indexedNodeIndices().enumerated() {
+            if position.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
             guard let node = snapshot.treeStore.node(at: nodeIndex),
                   !node.isDirectory,
                   !node.isSymbolicLink,
@@ -1501,9 +1530,12 @@ nonisolated struct ScanComparisonService: Sendable {
     private static func sharedAllocationNodes(
         in snapshot: ScanSnapshot,
         references: SharedAllocationReferences
-    ) -> [String: FileNodeRecord] {
+    ) throws -> [String: FileNodeRecord] {
         var nodes: [String: FileNodeRecord] = [:]
-        for nodeIndex in snapshot.treeStore.indexedNodeIndices() {
+        for (position, nodeIndex) in snapshot.treeStore.indexedNodeIndices().enumerated() {
+            if position.isMultiple(of: 256) {
+                try Task.checkCancellation()
+            }
             guard let node = snapshot.treeStore.node(at: nodeIndex),
                   !node.isDirectory,
                   !node.isSymbolicLink,
