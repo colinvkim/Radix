@@ -117,12 +117,6 @@ final class FolderRefreshController {
         if identity != watchIdentity {
             reset()
             watchIdentity = identity
-        } else if let previous = self.snapshot,
-                  let snapshot,
-                  previous.treeStore.contentID != snapshot.treeStore.contentID,
-                  inFlight == nil {
-            // A manual update can make a previously failed folder refreshable.
-            blockedScopes.removeAll(keepingCapacity: true)
         }
         self.snapshot = identity == nil ? nil : snapshot
         self.focusedNodeID = focusedNodeID
