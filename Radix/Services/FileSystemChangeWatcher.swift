@@ -50,20 +50,6 @@ nonisolated struct DarwinFileSystemChangeWatcher: FileSystemChangeWatching {
                 targetURL: targetURL,
                 sinceEventID: checkpoint?.eventID ?? currentEventID
             )
-            var context = FSEventStreamContext(
-                version: 0,
-                info: Unmanaged.passUnretained(buffer).toOpaque(),
-                retain: { info in
-                    guard let info else { return nil }
-                    _ = Unmanaged<FSEventChangeBuffer>.fromOpaque(info).retain()
-                    return info
-                },
-                release: { info in
-                    guard let info else { return }
-                    Unmanaged<FSEventChangeBuffer>.fromOpaque(info).release()
-                },
-                copyDescription: nil
-            )
             // The startup disk's visible hierarchy crosses the sealed System
             // and firmlinked Data volumes. Host streams report absolute paths.
             let paths = Self.pathsToWatch(for: targetURL) as CFArray
@@ -72,24 +58,19 @@ nonisolated struct DarwinFileSystemChangeWatcher: FileSystemChangeWatching {
                 kFSEventStreamCreateFlagWatchRoot |
                 kFSEventStreamCreateFlagFullHistory
             )
-            guard let stream = FSEventStreamCreate(
-                nil,
-                radixFSEventChangeCallback,
-                &context,
-                paths,
-                checkpoint?.eventID ?? currentEventID,
-                latency,
-                flags
-            ) else {
-                throw FileSystemEventHistoryError.streamCreationFailed
-            }
-
-            let queue = DispatchQueue(label: "dev.colinkim.radix.fsevents.changes", qos: .utility)
-            let lifetime = FSEventStreamLifetime(stream: stream, queue: queue)
-            FSEventStreamSetDispatchQueue(stream, queue)
-            guard FSEventStreamStart(stream) else {
-                lifetime.stop()
-                throw FileSystemEventHistoryError.streamStartFailed
+            let lifetime = try FSEventStreamLifetime.start(
+                info: buffer,
+                queue: DispatchQueue(label: "dev.colinkim.radix.fsevents.changes", qos: .utility)
+            ) { context in
+                FSEventStreamCreate(
+                    nil,
+                    radixFSEventChangeCallback,
+                    &context,
+                    paths,
+                    checkpoint?.eventID ?? currentEventID,
+                    latency,
+                    flags
+                )
             }
 
             // The callback's buffer has no reference to this stream or lifetime.
