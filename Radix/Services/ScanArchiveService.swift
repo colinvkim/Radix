@@ -561,17 +561,17 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             message: String(localized: "Rebuilding snapshot", comment: "Progress message while rebuilding an imported snapshot.")
         ))
 
+        guard warnings.count == manifest.snapshot.warningCount else {
+            throw ScanArchiveError.manifest(localized: "warning count in manifest: \(manifest.snapshot.warningCount), actual count: \(warnings.count)")
+        }
         let treeStore: FileTreeStore
         if let compactTreeStore {
-            try validateCounts(
-                manifest: manifest,
-                nodeCount: compactTreeStore.nodeCount,
-                warnings: warnings
-            )
             treeStore = compactTreeStore
         } else if let payload = legacyNodePayload {
             let topology = try archivedTopology.resolvedTopology(orderedNodeIDs: payload.orderedNodeIDs)
-            try validateCounts(manifest: manifest, nodesByID: payload.nodesByID, warnings: warnings)
+            guard payload.nodesByID.count == manifest.snapshot.nodeCount else {
+                throw ScanArchiveError.nodes(localized: "node count in manifest: \(manifest.snapshot.nodeCount), actual count: \(payload.nodesByID.count)")
+            }
             try await validateTopology(
                 topology,
                 nodesByID: payload.nodesByID,
@@ -756,27 +756,6 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         }
     }
 
-    private func validateCounts(
-        manifest: ScanArchiveDocument,
-        nodesByID: [String: FileNodeRecord],
-        warnings: [ScanArchiveWarningV1]
-    ) throws {
-        try validateCounts(manifest: manifest, nodeCount: nodesByID.count, warnings: warnings)
-    }
-
-    private func validateCounts(
-        manifest: ScanArchiveDocument,
-        nodeCount: Int,
-        warnings: [ScanArchiveWarningV1]
-    ) throws {
-        guard nodeCount == manifest.snapshot.nodeCount else {
-            throw ScanArchiveError.nodes(localized: "node count in manifest: \(manifest.snapshot.nodeCount), actual count: \(nodeCount)")
-        }
-        guard warnings.count == manifest.snapshot.warningCount else {
-            throw ScanArchiveError.manifest(localized: "warning count in manifest: \(manifest.snapshot.warningCount), actual count: \(warnings.count)")
-        }
-    }
-
     private func sectionURL(named sectionName: String, in archiveURL: URL, sectionDescription: String) throws -> URL {
         guard !sectionName.isEmpty,
               !sectionName.contains("/"),
@@ -862,7 +841,7 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
     @discardableResult
     private func writeJSON<T: Encodable>(_ value: T, to url: URL) throws -> String {
         let data = try Self.makeSectionJSONEncoder().encode(value)
-        try data.write(to: url, options: [.atomic])
+        try data.write(to: url)
         return Data(SHA256.hash(data: data)).base64EncodedString()
     }
 

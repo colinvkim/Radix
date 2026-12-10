@@ -699,6 +699,7 @@ struct ScanArchiveServiceTests {
             to: archiveURL,
             options: versionFourOptions(appVersion: "Tests")
         )
+        let inOrder = try await service.importSnapshot(from: archiveURL).snapshot
 
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
         let nodeLines = try Data(contentsOf: nodesURL).split(separator: 0x0A)
@@ -738,6 +739,9 @@ struct ScanArchiveServiceTests {
         #expect(imported.treeStore.childIDsByID == snapshot.treeStore.childIDsByID)
         #expect(imported.aggregateStats.totalAllocatedSize == snapshot.aggregateStats.totalAllocatedSize)
         #expect(imported.aggregateStats.fileCount == snapshot.aggregateStats.fileCount)
+        for nodeID in snapshot.treeStore.indexedNodeIDs() {
+            #expect(imported.treeStore.node(id: nodeID) == inOrder.treeStore.node(id: nodeID))
+        }
     }
 
     @Test
