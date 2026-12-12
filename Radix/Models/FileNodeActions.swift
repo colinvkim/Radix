@@ -59,9 +59,7 @@ nonisolated enum FileNodeAction: CaseIterable, Equatable, Identifiable, Sendable
             return availability.canPreviewWithQuickLook
         case .revealInFinder:
             return availability.canRevealInFinder
-        case .open:
-            return availability.canOpen
-        case .openInTerminal:
+        case .open, .openInTerminal:
             return availability.canOpen
         case .copyPath:
             return availability.canCopyPath
@@ -88,15 +86,14 @@ nonisolated extension FileNodeActionAvailability {
         isReadOnlyMode: Bool = false
     ) {
         let supportsFileActions = node?.supportsFileActions == true
+        let canUseLivePath = supportsFileActions && snapshotSource.allowsLivePathActions
         self.init(
-            canOpen: supportsFileActions && snapshotSource.allowsLivePathActions,
-            canPreviewWithQuickLook: supportsFileActions && snapshotSource.allowsLivePathActions,
-            canRevealInFinder: supportsFileActions && snapshotSource.allowsLivePathActions,
+            canOpen: canUseLivePath,
+            canPreviewWithQuickLook: canUseLivePath,
+            canRevealInFinder: canUseLivePath,
             canCopyPath: supportsFileActions && snapshotSource.allowsArchivedPathCopy,
-            canMoveToTrash: node?.supportsMoveToTrash(
-                activeTarget: activeTarget,
-                trashSafetyPolicy: trashSafetyPolicy
-            ) == true && snapshotSource.allowsFileMutation && !isReadOnlyMode
+            canMoveToTrash: !isReadOnlyMode && snapshotSource.allowsFileMutation
+                && node?.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy) == true
         )
     }
 
@@ -107,17 +104,6 @@ nonisolated extension FileNodeActionAvailability {
         snapshotSource: ScanSnapshotSource = .live,
         isReadOnlyMode: Bool = false
     ) {
-        guard !nodes.isEmpty else {
-            self.init(
-                canOpen: false,
-                canPreviewWithQuickLook: false,
-                canRevealInFinder: false,
-                canCopyPath: false,
-                canMoveToTrash: false
-            )
-            return
-        }
-
         guard nodes.count > 1 else {
             self.init(
                 node: nodes.first,
@@ -129,17 +115,17 @@ nonisolated extension FileNodeActionAvailability {
             return
         }
 
+        let supportsFileActions = nodes.allSatisfy(\.supportsFileActions)
+        let canUseLivePaths = supportsFileActions && snapshotSource.allowsLivePathActions
         self.init(
             canOpen: false,
-            canPreviewWithQuickLook: nodes.allSatisfy(\.supportsFileActions) && snapshotSource.allowsLivePathActions,
-            canRevealInFinder: nodes.allSatisfy(\.supportsFileActions) && snapshotSource.allowsLivePathActions,
-            canCopyPath: nodes.allSatisfy(\.supportsFileActions) && snapshotSource.allowsArchivedPathCopy,
-            canMoveToTrash: nodes.allSatisfy {
-                $0.supportsMoveToTrash(
-                    activeTarget: activeTarget,
-                    trashSafetyPolicy: trashSafetyPolicy
-                )
-            } && snapshotSource.allowsFileMutation && !isReadOnlyMode
+            canPreviewWithQuickLook: canUseLivePaths,
+            canRevealInFinder: canUseLivePaths,
+            canCopyPath: supportsFileActions && snapshotSource.allowsArchivedPathCopy,
+            canMoveToTrash: supportsFileActions && !isReadOnlyMode && snapshotSource.allowsFileMutation
+                && nodes.allSatisfy {
+                    $0.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy)
+                }
         )
     }
 }
