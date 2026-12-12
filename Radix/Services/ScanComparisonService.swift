@@ -177,11 +177,7 @@ nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
         movedFromRelativePath: String? = nil
     ) {
         let displayNode = afterNode ?? beforeNode
-        self.id = if let movedFromRelativePath {
-            "\(kind.rawValue):\(movedFromRelativePath)->\(relativePath)"
-        } else {
-            "\(kind.rawValue):\(relativePath)"
-        }
+        self.id = "\(kind.rawValue):\(relativePath)"
         self.relativePath = relativePath
         self.name = displayNode?.name ?? URL(filePath: relativePath).lastPathComponent
         self.kind = kind

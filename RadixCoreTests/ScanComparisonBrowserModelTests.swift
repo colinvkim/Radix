@@ -28,7 +28,7 @@ struct ScanComparisonBrowserModelTests {
         try await waitUntil { model.displayedRows.map(\.name) == ["first.txt"] }
 
         model.selection = [rows[0].id]
-        model.aggregateSelection = ["stale-aggregate-id"]
+        model.aggregateSelection = [.path("stale-aggregate-id")]
         model.refresh(
             comparisonID: comparisonID,
             rows: rows,
