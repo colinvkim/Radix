@@ -992,6 +992,9 @@ struct AppModelDependencyTests {
         #expect(model.movingToTrashRootNodeIDs == [file.id])
         #expect(model.discardPileRootNodeIDs.isEmpty)
 
+        model.select(nodeID: file.id)
+        #expect(model.navigation.selectedNodes.isEmpty)
+
         await probe.finish()
 
         try await waitUntil("async trash completed", timeout: 2) {

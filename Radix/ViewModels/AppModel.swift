@@ -2012,10 +2012,7 @@ final class AppModel: ObservableObject {
     private func performNavigationAction(_ action: NavigationAction) {
         switch action {
         case .select(let nodeID):
-            guard let nodeID else {
-                navigationModel.select(nodeID: nil)
-                return
-            }
+            if let nodeID, !isVisibleNavigationNode(nodeID) { return }
             navigationModel.select(nodeID: nodeID)
         case .selectMultiple(let nodeIDs, let primary):
             let visibleNodeIDs = visibleNavigationNodeIDs(from: nodeIDs)
@@ -2023,11 +2020,7 @@ final class AppModel: ObservableObject {
             let visiblePrimary = primary.flatMap { visibleNodeIDs.contains($0) ? $0 : nil }
             navigationModel.select(nodeIDs: visibleNodeIDs, primaryNodeID: visiblePrimary)
         case .focus(let nodeID):
-            guard let nodeID else {
-                navigationModel.focus(nodeID: nil)
-                return
-            }
-            guard isVisibleNavigationNode(nodeID) else { return }
+            if let nodeID, !isVisibleNavigationNode(nodeID) { return }
             navigationModel.focus(nodeID: nodeID)
         case .selectAndFocus(let nodeID):
             guard isVisibleNavigationNode(nodeID) else { return }
