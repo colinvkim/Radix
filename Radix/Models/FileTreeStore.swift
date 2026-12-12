@@ -378,31 +378,6 @@ nonisolated struct FileTreeStore: Sendable {
         let reorderedChildren: [FileTreeNodeIndex: [FileTreeNodeIndex]]
     }
 
-    private enum ChildIndexCollection: RandomAccessCollection, Sendable {
-        typealias Index = Int
-
-        case backing(ArraySlice<FileTreeNodeIndex>)
-        case replacement([FileTreeNodeIndex])
-
-        var startIndex: Int { 0 }
-
-        var endIndex: Int {
-            switch self {
-            case .backing(let indices): indices.count
-            case .replacement(let indices): indices.count
-            }
-        }
-
-        subscript(position: Int) -> FileTreeNodeIndex {
-            switch self {
-            case .backing(let indices):
-                indices[indices.index(indices.startIndex, offsetBy: position)]
-            case .replacement(let indices):
-                indices[position]
-            }
-        }
-    }
-
     let contentID: UUID
     /// Shared by logical scopes that retain the same full node and topology buffers.
     let backingStorageID: UUID
@@ -421,22 +396,14 @@ nonisolated struct FileTreeStore: Sendable {
         logicalScope?.orderedNodeIndices ?? topologyArena.orderedNodeIndices
     }
 
-    private nonisolated func activeChildren(
-        of index: FileTreeNodeIndex
-    ) -> ChildIndexCollection {
-        guard let logicalScope else {
-            guard nodeRecords.indices.contains(Int(index.rawValue)) else {
-                return .replacement([])
+    nonisolated func childIndices(of index: FileTreeNodeIndex) -> ArraySlice<FileTreeNodeIndex> {
+        if let logicalScope {
+            guard logicalScope.membership.contains(index) else { return [] }
+            if let children = logicalScope.reorderedChildren[index] {
+                return children[...]
             }
-            return .backing(topologyArena.children(of: index))
         }
-        guard logicalScope.membership.contains(index) else {
-            return .replacement([])
-        }
-        if let children = logicalScope.reorderedChildren[index] {
-            return .replacement(children)
-        }
-        return .backing(topologyArena.children(of: index))
+        return topologyArena.children(of: index)
     }
 
     nonisolated func parentIndex(
@@ -474,7 +441,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated var childIDsByID: [String: [String]] {
         var result: [String: [String]] = [:]
         for parentIndex in activeOrderedNodeIndices {
-            let children = activeChildren(of: parentIndex)
+            let children = childIndices(of: parentIndex)
             guard !children.isEmpty,
                   let parent = self.node(at: parentIndex) else {
                 continue
@@ -812,14 +779,14 @@ nonisolated struct FileTreeStore: Sendable {
             }
             let source = childSubtrees[entry.sourceOrdinal]
             let node: FileNodeRecord
-            let children: ChildIndexCollection
+            let children: ArraySlice<FileTreeNodeIndex>
             if let sourceIndex = entry.sourceIndex, let store = source.store {
                 guard let storedNode = store.node(at: sourceIndex) else { continue }
                 node = storedNode
-                children = store.activeChildren(of: sourceIndex)
+                children = store.childIndices(of: sourceIndex)
             } else {
                 node = source.root
-                children = .replacement([])
+                children = []
             }
 
             let nodeIndex = FileTreeNodeIndex(rawValue: UInt32(nodes.count))
@@ -1401,10 +1368,6 @@ nonisolated struct FileTreeStore: Sendable {
         return true
     }
 
-    nonisolated func childIndices(of index: FileTreeNodeIndex) -> [FileTreeNodeIndex] {
-        Array(activeChildren(of: index))
-    }
-
     nonisolated func parentID(of id: String?) -> String? {
         guard let index = nodeIndex(id: id),
               let parentIndex = parentIndex(of: index) else {
@@ -1416,7 +1379,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated func childIDs(of id: String?) -> [String] {
         let resolvedID = id ?? rootID
         guard let parentIndex = nodeIndex(id: resolvedID) else { return [] }
-        return activeChildren(of: parentIndex).compactMap { node(at: $0)?.id }
+        return childIndices(of: parentIndex).compactMap { node(at: $0)?.id }
     }
 
     nonisolated func parent(of id: String?) -> FileNodeRecord? {
@@ -1428,72 +1391,40 @@ nonisolated struct FileTreeStore: Sendable {
     }
 
     nonisolated func children(of id: String?) -> [FileNodeRecord] {
-        (try? children(of: id, cancellationCheck: {})) ?? []
-    }
-
-    nonisolated func childrenPrefix(of id: String?, maxCount: Int) -> [FileNodeRecord] {
-        (try? childrenPrefix(of: id, maxCount: maxCount, cancellationCheck: {})) ?? []
+        childrenPrefix(of: id, maxCount: .max)
     }
 
     nonisolated func children(
         of id: String?,
         cancellationCheck: () throws -> Void
-    ) throws -> [FileNodeRecord] {
-        let resolvedID = id ?? rootID
-        guard let parentIndex = nodeIndex(id: resolvedID) else { return [] }
-        if logicalScope == nil {
-            let childIndices = topologyArena.children(of: parentIndex)
-            var children: [FileNodeRecord] = []
-            children.reserveCapacity(childIndices.count)
-            for childIndex in childIndices {
-                try cancellationCheck()
-                children.append(nodeRecords[Int(childIndex.rawValue)])
-            }
-            return children
-        }
-        let childIndices = activeChildren(of: parentIndex)
+    ) rethrows -> [FileNodeRecord] {
+        try childrenPrefix(of: id, maxCount: .max, cancellationCheck: cancellationCheck)
+    }
 
-        var children: [FileNodeRecord] = []
-        children.reserveCapacity(childIndices.count)
-        for childIndex in childIndices {
-            try cancellationCheck()
-            if let node = node(at: childIndex) {
-                children.append(node)
-            }
-        }
-        return children
+    nonisolated func childrenPrefix(of id: String?, maxCount: Int) -> [FileNodeRecord] {
+        childrenPrefix(of: id, maxCount: maxCount, cancellationCheck: {})
     }
 
     nonisolated func childrenPrefix(
         of id: String?,
         maxCount: Int,
         cancellationCheck: () throws -> Void
-    ) throws -> [FileNodeRecord] {
-        guard maxCount > 0 else { return [] }
-
-        let resolvedID = id ?? rootID
-        guard let parentIndex = nodeIndex(id: resolvedID) else { return [] }
-        if logicalScope == nil {
-            let childIndices = topologyArena.children(of: parentIndex)
-            var children: [FileNodeRecord] = []
-            children.reserveCapacity(min(maxCount, childIndices.count))
-            for childIndex in childIndices.prefix(maxCount) {
-                try cancellationCheck()
-                children.append(nodeRecords[Int(childIndex.rawValue)])
-            }
-            return children
-        }
-        let childIndices = activeChildren(of: parentIndex)
-
+    ) rethrows -> [FileNodeRecord] {
+        guard maxCount > 0, let parentIndex = nodeIndex(id: id ?? rootID) else { return [] }
+        let indices = childIndices(of: parentIndex)
         var children: [FileNodeRecord] = []
-        children.reserveCapacity(min(maxCount, childIndices.count))
-        for childIndex in childIndices {
-            try cancellationCheck()
-            if let node = node(at: childIndex) {
-                children.append(node)
-                if children.count == maxCount {
-                    break
-                }
+        children.reserveCapacity(min(maxCount, indices.count))
+        if logicalScope == nil {
+            for index in indices.prefix(maxCount) {
+                try cancellationCheck()
+                children.append(nodeRecords[Int(index.rawValue)])
+            }
+        } else {
+            for index in indices {
+                try cancellationCheck()
+                guard let child = node(at: index) else { continue }
+                children.append(child)
+                if children.count == maxCount { break }
             }
         }
         return children
@@ -1502,13 +1433,13 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated func containsChildren(id: String?) -> Bool {
         let resolvedID = id ?? rootID
         guard let index = nodeIndex(id: resolvedID) else { return false }
-        return !activeChildren(of: index).isEmpty
+        return !childIndices(of: index).isEmpty
     }
 
     nonisolated func childCount(of id: String?) -> Int {
         let resolvedID = id ?? rootID
         guard let index = nodeIndex(id: resolvedID) else { return 0 }
-        return activeChildren(of: index).count
+        return childIndices(of: index).count
     }
 
     nonisolated func subtreeNodeCount(
@@ -1525,12 +1456,7 @@ nonisolated struct FileTreeStore: Sendable {
             // the limit so huge fan-outs do not build an oversized frontier.
             let remainingCapacity = limit - count - stack.count
             guard remainingCapacity > 0 else { continue }
-            let children = activeChildren(of: nodeIndex)
-            if children.count <= remainingCapacity {
-                stack.append(contentsOf: children)
-            } else {
-                stack.append(contentsOf: children.prefix(remainingCapacity))
-            }
+            stack.append(contentsOf: childIndices(of: nodeIndex).prefix(remainingCapacity))
         }
         return count
     }
@@ -1558,7 +1484,7 @@ nonisolated struct FileTreeStore: Sendable {
                         return true
                     }
                 }
-                stack.append(contentsOf: activeChildren(of: nodeIndex))
+                stack.append(contentsOf: childIndices(of: nodeIndex))
             } else if !node.isSymbolicLink, !node.isSynthetic, node.cloneIdentity != nil || node.linkCount > 1 {
                 guard let previous = baseline?.node(id: node.id),
                       previous.fileIdentity == node.fileIdentity,
@@ -1620,7 +1546,7 @@ nonisolated struct FileTreeStore: Sendable {
             }
             visitedCount += 1
             if membership.insert(index) {
-                stack.append(contentsOf: activeChildren(of: index))
+                stack.append(contentsOf: childIndices(of: index))
             }
         }
         return membership
@@ -1658,7 +1584,7 @@ nonisolated struct FileTreeStore: Sendable {
         _ nodeID: String,
         of ancestorNodes: PreparedFileTreeNodeSet
     ) -> Bool {
-        guard let nodeIndex = nodeIndex(id: nodeID) else { return false }
+        guard !ancestorNodes.indices.isEmpty, let nodeIndex = nodeIndex(id: nodeID) else { return false }
         return ancestorNodes.indices.contains(nodeIndex)
             || hasAncestor(in: ancestorNodes.indices, of: nodeIndex)
     }
@@ -2046,7 +1972,7 @@ nonisolated struct FileTreeStore: Sendable {
                 ? self
                 : replacementStores[entry.sourceOrdinal]
             guard let node = sourceStore.node(at: entry.sourceIndex) else { continue }
-            let sourceChildren = sourceStore.activeChildren(of: entry.sourceIndex)
+            let sourceChildren = sourceStore.childIndices(of: entry.sourceIndex)
             let compactedIndex = FileTreeNodeIndex(rawValue: UInt32(compactedNodes.count))
             precondition(
                 compactedIndexByNodeID.updateValue(compactedIndex, forKey: node.id) == nil
