@@ -2230,13 +2230,16 @@ struct ScanComparisonServiceTests {
     func testRowQueryStopsFilteringWhenCancellationIsRequested() throws {
         let rows = makeComparisonRows(count: 600)
         let probe = CancellationProbe(throwOnCheck: 3)
-        let query = ScanComparisonRowQuery(searchText: "", sortOrder: [])
+        let query = ScanComparisonRowQuery(searchText: "file", sortOrder: [])
 
         #expect(throws: CancellationError.self) {
-            try query.applying(
-                to: rows,
-                cancellationCheck: probe.check
-            )
+            try query.applying(to: rows, cancellationCheck: probe.check)
+        }
+
+        let unfiltered = ScanComparisonRowQuery(searchText: "", sortOrder: [])
+        #expect(try unfiltered.applying(to: rows, cancellationCheck: {}) == rows)
+        #expect(throws: CancellationError.self) {
+            try unfiltered.applying(to: rows, cancellationCheck: { throw CancellationError() })
         }
     }
 

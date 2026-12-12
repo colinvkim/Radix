@@ -14,9 +14,6 @@ struct ScanComparisonRowActions {
 }
 
 struct ScanComparisonView: View {
-    private static let initialSortOrder = [
-        ScanComparisonRowComparator.defaultOrder
-    ]
     private static let allChangeKinds = Set(ScanComparisonChangeKind.allCases)
 
     let comparison: ScanComparison
@@ -24,28 +21,12 @@ struct ScanComparisonView: View {
     let onClose: () -> Void
 
     @State private var displayMode: ScanComparisonDisplayMode = .significant
-    @State private var selectedChangeKinds: Set<ScanComparisonChangeKind>
+    @State private var selectedChangeKinds = Self.allChangeKinds
     @State private var searchText = ""
     @State private var focusedLocationPath: String?
-    @State private var sortOrder: [ScanComparisonRowComparator]
-    @StateObject private var browserModel: ScanComparisonBrowserModel
+    @State private var sortOrder = ScanComparisonRowComparator.defaultSortOrder
+    @StateObject private var browserModel = ScanComparisonBrowserModel()
     @FocusState private var isTableFocused: Bool
-
-    init(
-        comparison: ScanComparison,
-        actions: ScanComparisonRowActions,
-        onClose: @escaping () -> Void
-    ) {
-        self.comparison = comparison
-        self.actions = actions
-        self.onClose = onClose
-
-        let sortOrder = Self.initialSortOrder
-        let selectedChangeKinds = Self.allChangeKinds
-        self._selectedChangeKinds = State(initialValue: selectedChangeKinds)
-        self._sortOrder = State(initialValue: sortOrder)
-        self._browserModel = StateObject(wrappedValue: ScanComparisonBrowserModel())
-    }
 
     var body: some View {
         GeometryReader { _ in
@@ -740,7 +721,7 @@ struct ScanComparisonView: View {
         ScanComparisonRowQuery(
             changeKinds: selectedChangeKinds,
             searchText: searchText,
-            sortOrder: sortOrder,
+            sortOrder: sortOrder == ScanComparisonRowComparator.defaultSortOrder ? [] : sortOrder,
             pathPrefix: focusedLocationPath
         )
     }
