@@ -1419,8 +1419,8 @@ struct ScanArchiveServiceTests {
         }
     }
 
-    @Test
-    func testImportRejectsMalformedTopology() async throws {
+    @Test(arguments: [false, true])
+    func testImportRejectsMalformedTopology(legacy: Bool) async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
         let rootOrdinal = 0
@@ -1474,6 +1474,9 @@ struct ScanArchiveServiceTests {
                 to: archiveURL,
                 options: versionFourOptions()
             )
+            if legacy {
+                try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
+            }
             try encodeArchiveJSON(
                 testCase.topology,
                 to: archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
