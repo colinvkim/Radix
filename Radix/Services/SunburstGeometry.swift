@@ -347,10 +347,7 @@ nonisolated struct SunburstHitTestIndex: Sendable {
 
     nonisolated init(segmentIndex: SunburstSegmentIndex) {
         rings = segmentIndex.depths.map { depth in
-            Ring(
-                depth: depth,
-                segments: segmentIndex.segments(atDepth: depth)
-            )
+            Ring(segments: segmentIndex.segments(atDepth: depth))
         }
     }
 
@@ -378,13 +375,11 @@ nonisolated struct SunburstHitTestIndex: Sendable {
     }
 
     private struct Ring: Sendable {
-        let depth: Int
         let minInnerRadius: CGFloat
         let maxOuterRadius: CGFloat
         let segments: [SunburstSegment]
 
-        nonisolated init(depth: Int, segments: [SunburstSegment]) {
-            self.depth = depth
+        nonisolated init(segments: [SunburstSegment]) {
             self.segments = segments.sorted { lhs, rhs in
                 lhs.startAngle.radians < rhs.startAngle.radians
             }
