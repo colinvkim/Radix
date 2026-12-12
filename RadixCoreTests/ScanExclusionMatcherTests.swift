@@ -282,14 +282,16 @@ struct ScanExclusionMatcherTests {
             )))
     }
 
-    @Test
-    func testCloudStorageLocationRecognizesManagedRootsWithoutNearPrefixMatches() {
-        #expect(CloudStorageLocation.contains(path: "/Users/alex/Library/CloudStorage/Dropbox/file.bin"))
-        #expect(
-            CloudStorageLocation.contains(path: "/Users/blair/Library/Mobile Documents/com~apple~CloudDocs/file.bin"))
-        #expect(!(CloudStorageLocation.contains(path: "/Users/alex/Library/CloudStorageBackup/file.bin")))
-        #expect(!(CloudStorageLocation.contains(path: "/Users/alex/Library/Mobile Documents Backup/file.bin")))
-        #expect(!(CloudStorageLocation.contains(path: "/Library/CloudStorage/file.bin")))
+    @Test(arguments: ["", "/System/Volumes/Data"])
+    func testCloudStorageLocationRecognizesManagedRootsWithoutNearPrefixMatches(prefix: String) {
+        func impact(_ path: String) -> CloudStorageLocation.Impact? {
+            CloudStorageLocation.impact(of: URL(filePath: prefix + path), cloudRootExists: { _ in true })
+        }
+        #expect(impact("/Users/alex/Library/CloudStorage/Dropbox/file.bin") == .storedInCloud)
+        #expect(impact("/Users/blair/Library/Mobile Documents/com~apple~CloudDocs/file.bin") == .storedInCloud)
+        #expect(impact("/Users/alex/Library/CloudStorageBackup/file.bin") == nil)
+        #expect(impact("/Users/alex/Library/Mobile Documents Backup/file.bin") == nil)
+        #expect(impact("/Library/CloudStorage/file.bin") == nil)
     }
 
     @Test
