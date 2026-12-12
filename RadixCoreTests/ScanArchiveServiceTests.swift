@@ -1373,6 +1373,29 @@ struct ScanArchiveServiceTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func testImportRejectsMissingNodeRecords(legacy: Bool) async throws {
+        let service = ScanArchiveService()
+        let archiveURL = try makeTemporaryArchiveURL()
+        let snapshot = makeArchiveSnapshot()
+        _ = try await service.export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
+        if legacy {
+            try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
+        }
+        let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
+        let data = try Data(contentsOf: nodesURL)
+        let firstRecord = Data(data.prefix { $0 != 0x0A })
+        try firstRecord.write(to: nodesURL)
+        try rewriteManifestNodeChecksum(Data(SHA256.hash(data: firstRecord)).base64EncodedString(), in: archiveURL)
+
+        do {
+            _ = try await service.importSnapshot(from: archiveURL)
+            Issue.record("Import accepted an incomplete tree.")
+        } catch ScanArchiveError.nodes(let detail) {
+            #expect(detail.contains("node count"))
+        }
+    }
+
     @Test
     func testImportRejectsNodePayloadExceedingManifestCountEarly() async throws {
         let service = ScanArchiveService()

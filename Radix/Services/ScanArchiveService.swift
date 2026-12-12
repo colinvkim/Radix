@@ -512,32 +512,13 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         }
         finishImportProfile(.readArchiveMetadata, startedAt: metadataStartedAt)
 
-        let compactTreeStore: FileTreeStore?
-        let legacyNodePayload: ScanArchiveNodePayload?
-        if manifest.formatVersion >= 4 {
-            compactTreeStore = try await readCompactTreeStore(
-                from: nodesURL,
-                expectedChecksum: manifest.integrity.nodes,
-                expectedNodeCount: manifest.snapshot.nodeCount,
-                encoding: sectionEncodings.nodes,
-                topology: archivedTopology,
-                expectedRootID: manifest.snapshot.rootID,
-                expectedTargetPath: manifest.snapshot.target.path,
-                progressReporter: progressReporter
-            )
-            legacyNodePayload = nil
-        } else {
-            let nodeReadingStartedAt = importProfileStart()
-            legacyNodePayload = try await readLegacyNodes(
-                from: nodesURL,
-                expectedChecksum: manifest.integrity.nodes,
-                expectedNodeCount: manifest.snapshot.nodeCount,
-                encoding: sectionEncodings.nodes,
-                progressReporter: progressReporter
-            )
-            finishImportProfile(.readAndMaterializeNodes, startedAt: nodeReadingStartedAt)
-            compactTreeStore = nil
-        }
+        let treeStore = try await readTreeStore(
+            from: nodesURL,
+            manifest: manifest,
+            encoding: sectionEncodings.nodes,
+            topology: archivedTopology,
+            progressReporter: progressReporter
+        )
 
         let snapshotFinalizationStartedAt = importProfileStart()
 
@@ -563,29 +544,6 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
 
         guard warnings.count == manifest.snapshot.warningCount else {
             throw ScanArchiveError.manifest(localized: "warning count in manifest: \(manifest.snapshot.warningCount), actual count: \(warnings.count)")
-        }
-        let treeStore: FileTreeStore
-        if let compactTreeStore {
-            treeStore = compactTreeStore
-        } else if let payload = legacyNodePayload {
-            let topology = try archivedTopology.resolvedTopology(orderedNodeIDs: payload.orderedNodeIDs)
-            guard payload.nodesByID.count == manifest.snapshot.nodeCount else {
-                throw ScanArchiveError.nodes(localized: "node count in manifest: \(manifest.snapshot.nodeCount), actual count: \(payload.nodesByID.count)")
-            }
-            try await validateTopology(
-                topology,
-                nodesByID: payload.nodesByID,
-                expectedRootID: manifest.snapshot.rootID,
-                expectedTargetPath: manifest.snapshot.target.path,
-                progressReporter: progressReporter
-            )
-            treeStore = FileTreeStore(
-                rootID: topology.rootID,
-                nodesByID: payload.nodesByID,
-                childIDsByID: topology.childIDsByID
-            )
-        } else {
-            throw ScanArchiveError.nodes(localized: "node payload was not decoded")
         }
         var importedWarnings = try warnings.map { try $0.modelWarning() }
         let computedStats = treeStore.aggregateStats
@@ -1006,7 +964,7 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         }
     }
 
-    private static func makeSectionJSONEncoder() -> JSONEncoder {
+    static func makeSectionJSONEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.withoutEscapingSlashes]
@@ -1017,13 +975,6 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return encoder
-    }
-
-    static func makeJSONLineEncoder() -> JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.withoutEscapingSlashes]
         return encoder
     }
 
