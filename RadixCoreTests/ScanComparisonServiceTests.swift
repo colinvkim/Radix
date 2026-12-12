@@ -765,6 +765,52 @@ struct ScanComparisonServiceTests {
     }
 
     @Test
+    func movedFilesWithArrowsInTheirNamesRemainIndividuallySearchable() async throws {
+        func snapshot(_ names: [String]) -> ScanSnapshot {
+            cloneSnapshot(names.enumerated().map { index, name in
+                makeTestFileNode(
+                    id: "/root/" + name, name: name,
+                    fileIdentity: FileIdentity(device: 1, inode: UInt64(index + 1))
+                )
+            })
+        }
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot(["a", "a->b"]), after: snapshot(["b->c", "c"])
+        )
+        let rows = comparison.rows
+        #expect(rows.map(\.kind) == [.moved, .moved])
+        #expect(Set(rows.map(\.id)).count == 2)
+        let index = try ScanComparisonSearchIndex(rows: rows, cancellationCheck: {})
+        let results = try ScanComparisonRowQuery(searchText: "b->c", sortOrder: []).applying(
+            to: rows, searchIndex: index, cancellationCheck: {}
+        )
+        #expect(results.map(\.relativePath) == ["b->c"])
+    }
+
+    @Test
+    func groupedChangesInsideFolderNamedRootHaveDistinctSelection() async throws {
+        let children = ["one", "two"].map { makeTestFileNode(id: "/root/root/" + $0, name: $0) }
+        func snapshot(_ files: [FileNodeRecord], siblings: [FileNodeRecord]) -> ScanSnapshot {
+            let folder = makeTestDirectoryNode(id: "/root/root", name: "root", children: files)
+            let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder] + siblings)
+            return makeTestSnapshot(root: root, store: FileTreeStore(
+                root: root, childrenByID: [root.id: [folder] + siblings, folder.id: files]
+            ))
+        }
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot([], siblings: []),
+            after: snapshot(children, siblings: [makeTestFileNode(id: "/root/other", name: "other")])
+        )
+        let projection = comparison.changeTree.significantProjection(
+            changeKinds: [.added], maximumNamedChildren: 1, cancellationCheck: {}
+        )
+        let outer = try #require(projection.roots.first { $0.isRemainder })
+        let inner = try #require(projection.roots.first?.children?.first { $0.isRemainder })
+        #expect(inner.id != outer.id)
+        #expect(projection.node(withID: outer.id)?.relativePath == "")
+    }
+
+    @Test
     func testUnambiguousFileIdentityMoveIsReportedAtDestination() async throws {
         let identity = FileIdentity(device: 1, inode: 900)
         let beforeFile = makeTestFileNode(
@@ -2184,13 +2230,16 @@ struct ScanComparisonServiceTests {
     func testRowQueryStopsFilteringWhenCancellationIsRequested() throws {
         let rows = makeComparisonRows(count: 600)
         let probe = CancellationProbe(throwOnCheck: 3)
-        let query = ScanComparisonRowQuery(searchText: "", sortOrder: [])
+        let query = ScanComparisonRowQuery(searchText: "file", sortOrder: [])
 
         #expect(throws: CancellationError.self) {
-            try query.applying(
-                to: rows,
-                cancellationCheck: probe.check
-            )
+            try query.applying(to: rows, cancellationCheck: probe.check)
+        }
+
+        let unfiltered = ScanComparisonRowQuery(searchText: "", sortOrder: [])
+        #expect(try unfiltered.applying(to: rows, cancellationCheck: {}) == rows)
+        #expect(throws: CancellationError.self) {
+            try unfiltered.applying(to: rows, cancellationCheck: { throw CancellationError() })
         }
     }
 

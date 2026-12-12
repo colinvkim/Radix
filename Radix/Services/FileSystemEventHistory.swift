@@ -8,8 +8,8 @@ nonisolated protocol FileSystemEventHistoryProviding: Sendable {
     /// call can safely replay changes after the returned event ID.
     func currentCheckpoint(for targetURL: URL) throws -> ScanIncrementalCheckpoint
 
-    /// Returns events in `(since.eventID, through.eventID]`. Events newer than
-    /// `through` are deliberately left for the next incremental rescan.
+    /// Returns events in `(since.eventID, through.eventID]` and any notifications
+    /// that invalidate the history regardless of their event ID.
     func history(
         for targetURL: URL,
         since: ScanIncrementalCheckpoint,
@@ -272,8 +272,7 @@ nonisolated final class FSEventHistoryCollector: @unchecked Sendable {
 
             let eventID = eventIDs[index]
             let mappedFlags = FileSystemEventFlags(fseventRawValue: rawFlag)
-            // RootChanged carries event ID zero and must never be filtered out.
-            guard mappedFlags.contains(.rootChanged) ||
+            guard mappedFlags.invalidatesHistory ||
                     (eventID > since.eventID && eventID <= through.eventID) else {
                 continue
             }

@@ -744,17 +744,27 @@ struct ScanArchiveServiceTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func testEmptyChildListPreservesSummarizedFolderTotals(legacy: Bool) async throws {
+        let root = makeTestSummarizedDirectoryNode(id: "/scan", name: "scan", size: 4096, descendantFileCount: 7)
+        let snapshot = makeTestSnapshot(root: root, store: FileTreeStore(root: root))
+        let service = ScanArchiveService()
+        let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
+        try encodeArchiveJSON(
+            ScanArchiveTopology(rootOrdinal: 0, childOrdinalsByOrdinal: ["0": []]),
+            to: archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
+        )
+
+        let imported = try await service.importSnapshot(from: archiveURL).snapshot
+        #expect(imported.root.allocatedSize == 4096)
+        #expect(imported.aggregateStats.fileCount == 7)
+    }
+
     @Test
     func testImportSupportsLegacyVersionThreeFullPathNodes() async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
-        let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: versionFourOptions()
-        )
-        try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
+        let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: true)
 
         let result = try await service.importSnapshot(from: archiveURL)
 
@@ -1373,6 +1383,24 @@ struct ScanArchiveServiceTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func testImportRejectsMissingNodeRecords(legacy: Bool) async throws {
+        let service = ScanArchiveService()
+        let archiveURL = try await makeUncompressedArchive(snapshot: makeArchiveSnapshot(), legacy: legacy)
+        let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
+        let data = try Data(contentsOf: nodesURL)
+        let firstRecord = Data(data.prefix { $0 != 0x0A })
+        try firstRecord.write(to: nodesURL)
+        try rewriteManifestNodeChecksum(Data(SHA256.hash(data: firstRecord)).base64EncodedString(), in: archiveURL)
+
+        do {
+            _ = try await service.importSnapshot(from: archiveURL)
+            Issue.record("Import accepted an incomplete tree.")
+        } catch ScanArchiveError.nodes(let detail) {
+            #expect(detail.contains("node count"))
+        }
+    }
+
     @Test
     func testImportRejectsNodePayloadExceedingManifestCountEarly() async throws {
         let service = ScanArchiveService()
@@ -1419,8 +1447,8 @@ struct ScanArchiveServiceTests {
         }
     }
 
-    @Test
-    func testImportRejectsMalformedTopology() async throws {
+    @Test(arguments: [false, true])
+    func testImportRejectsMalformedTopology(legacy: Bool) async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
         let rootOrdinal = 0
@@ -1468,12 +1496,7 @@ struct ScanArchiveServiceTests {
         ]
 
         for testCase in cases {
-            let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: snapshot,
-                to: archiveURL,
-                options: versionFourOptions()
-            )
+            let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
             try encodeArchiveJSON(
                 testCase.topology,
                 to: archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
@@ -1656,11 +1679,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
 
         for legacy in [false, true] {
-            let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
-            if legacy {
-                try rewriteArchiveAsLegacyVersionThree(snapshot: snapshot, archiveURL: archiveURL)
-            }
+            let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
 
             do {
                 _ = try await service.importSnapshot(from: archiveURL)
@@ -2270,10 +2289,11 @@ struct ScanArchiveServiceTests {
         return data
     }
 
-    private func rewriteArchiveAsLegacyVersionThree(
-        snapshot: ScanSnapshot,
-        archiveURL: URL
-    ) throws {
+    private func makeUncompressedArchive(snapshot: ScanSnapshot, legacy: Bool) async throws -> URL {
+        let archiveURL = try makeTemporaryArchiveURL()
+        _ = try await ScanArchiveService().export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
+        guard legacy else { return archiveURL }
+
         let nodeData = try legacyNodeData(for: snapshot)
         try nodeData.write(
             to: archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory),
@@ -2290,6 +2310,7 @@ struct ScanArchiveServiceTests {
             integrity["nodes"] = checksum
             object["integrity"] = integrity
         }
+        return archiveURL
     }
 
     private func encodeArchiveJSON<T: Encodable>(_ value: T, to url: URL) throws {

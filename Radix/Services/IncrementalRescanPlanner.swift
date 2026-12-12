@@ -18,7 +18,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
         includeHiddenFiles: Bool = true,
         relistingDirectoryPaths: [String] = []
     ) -> IncrementalRescanPlan {
-        let targetPath = Self.normalizedDirectoryPath(target.url.path)
+        let targetPath = target.url.path
         var orderedCandidateNodeIDs: [String] = []
         var updateKindByNodeID: [String: UpdateKind] = [:]
 
@@ -27,7 +27,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
                 return .fullScan(reason: fallback)
             }
 
-            let eventPath = URL(filePath: event.path).standardizedFileURL.path
+            let eventPath = event.path
             guard Self.path(eventPath, isEqualToOrDescendantOf: targetPath) else {
                 return .fullScan(reason: .eventOutsideTarget)
             }
@@ -78,11 +78,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
                 }
             }
 
-            let candidatePath = initialCandidatePath(
-                for: event,
-                eventPath: eventPath,
-                treeStore: treeStore
-            )
+            let candidatePath = initialCandidatePath(for: event, treeStore: treeStore)
             guard let matchedNode = materializedDirectory(
                 at: candidatePath,
                 targetPath: targetPath,
@@ -111,8 +107,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
             }
         }
 
-        for path in relistingDirectoryPaths {
-            let directoryPath = Self.normalizedDirectoryPath(path)
+        for directoryPath in relistingDirectoryPaths {
             // Source parents can be outside a cached child scan. They must not
             // broaden that scan's scope or trigger unrelated filesystem work.
             guard Self.path(directoryPath, isEqualToOrDescendantOf: targetPath) else {
@@ -260,11 +255,10 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
 
     private func initialCandidatePath(
         for event: FileSystemEventRecord,
-        eventPath: String,
         treeStore: FileTreeStore
     ) -> String {
         if event.flags.contains(.mustScanSubdirectories) {
-            return eventPath
+            return event.path
         }
 
         let isDirectory = event.flags.contains(.itemIsDirectory)
@@ -274,22 +268,19 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
             .itemRenamed,
         ]).isEmpty
         if isDirectory && !changesMembership {
-            return eventPath
+            return event.path
         }
         if event.flags.intersection([.itemIsFile, .itemIsSymbolicLink]).isEmpty,
-           treeStore.node(id: eventPath)?.isDirectory == true,
+           treeStore.node(id: event.path)?.isDirectory == true,
            !changesMembership {
-            return eventPath
+            return event.path
         }
-        return Self.parentPath(of: eventPath)
-    }
-
-    private static func normalizedDirectoryPath(_ path: String) -> String {
-        URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.path
+        return Self.parentPath(of: event.path)
     }
 
     private static func parentPath(of path: String) -> String {
-        URL(filePath: path).deletingLastPathComponent().standardizedFileURL.path
+        guard let slash = path.unicodeScalars.lastIndex(of: "/"), slash != path.startIndex else { return "/" }
+        return String(path[..<slash])
     }
 
     private static func path(_ path: String, isEqualToOrDescendantOf rootPath: String) -> Bool {

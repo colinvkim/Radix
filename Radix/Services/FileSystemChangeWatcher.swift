@@ -148,10 +148,8 @@ nonisolated final class FSEventChangeBuffer: @unchecked Sendable {
         // HistoryDone marks the transition to live events, not stream completion.
         guard rawFlags & UInt32(kFSEventStreamEventFlagHistoryDone) == 0 else { return nil }
         let flags = FileSystemEventFlags(fseventRawValue: rawFlags)
-        let uncertainty: FileSystemEventFlags = [
-            .mustScanSubdirectories, .userDropped, .kernelDropped, .eventIDsWrapped, .rootChanged,
-        ]
-        guard eventID > sinceEventID || !flags.intersection(uncertainty).isEmpty else { return nil }
+        let isUncertain = flags.invalidatesHistory || flags.contains(.mustScanSubdirectories)
+        guard eventID > sinceEventID || isUncertain else { return nil }
 
         var path = path
         let dataRoot = "/System/Volumes/Data"
@@ -167,7 +165,7 @@ nonisolated final class FSEventChangeBuffer: @unchecked Sendable {
         guard Self.contains(path, under: targetPath) else {
             // Dropped-event notifications can name a broader ancestor than the
             // subscribed target. Preserve the uncertainty for this whole target.
-            guard !flags.intersection(uncertainty).isEmpty else { return nil }
+            guard isUncertain else { return nil }
             return FileSystemEventRecord(path: targetPath, eventID: eventID, flags: flags)
         }
         return FileSystemEventRecord(path: path, eventID: eventID, flags: flags)

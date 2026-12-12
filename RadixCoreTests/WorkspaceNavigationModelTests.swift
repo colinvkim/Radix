@@ -215,6 +215,25 @@ struct WorkspaceNavigationModelTests {
     }
 
     @Test
+    func testFocusChangesDropSelectionsOutsideTheDestination() {
+        let fixture = makeNavigationFixture()
+        let model = makeConfiguredNavigationModel(fixture: fixture)
+        model.select(nodeIDs: [fixture.docs.id, fixture.rootFile.id], primaryNodeID: fixture.docs.id)
+        model.focus(nodeID: fixture.docs.id)
+        #expect(model.selectedNodes.map(\.id) == [fixture.docs.id])
+
+        model.navigateBack()
+        model.select(nodeIDs: [fixture.docFile.id, fixture.rootFile.id], primaryNodeID: fixture.docFile.id)
+        model.navigateForward()
+        #expect(model.selectedNodes.map(\.id) == [fixture.docFile.id])
+
+        model.navigateToParent()
+        model.select(nodeIDs: [fixture.docs.id, fixture.rootFile.id], primaryNodeID: fixture.rootFile.id)
+        model.navigateBack()
+        #expect(model.selectedNodes.isEmpty)
+    }
+
+    @Test
     func testFocusingNodesPreservesHistory() {
         let fixture = makeNavigationFixture()
         let model = makeConfiguredNavigationModel(fixture: fixture)

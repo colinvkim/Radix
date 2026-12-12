@@ -61,13 +61,13 @@ nonisolated struct ScanPathResolver: Sendable {
 
         let prefix = query.prefix
         guard let parent = try node(at: query.parentPath, cancellationCheck: cancellationCheck),
-              parent.isDirectory else { return [] }
+              parent.isDirectory, let parentIndex = treeStore.nodeIndex(id: parent.id) else { return [] }
         if listsChildren, limit == 1 { return [parent] }
         let childLimit = listsChildren ? limit - 1 : limit
         var matches: [FileNodeRecord] = []
-        for child in try treeStore.children(of: parent.id, cancellationCheck: cancellationCheck) {
+        for index in treeStore.childIndices(of: parentIndex) {
             try cancellationCheck()
-            guard isVisible(child),
+            guard let child = treeStore.node(at: index), isVisible(child),
                   prefix.isEmpty || child.url.lastPathComponent.range(
                     of: prefix, options: [.anchored, .caseInsensitive]
                   ) != nil else { continue }
@@ -108,14 +108,13 @@ nonisolated struct ScanPathResolver: Sendable {
         }), isVisible(treeStore.root) else { return nil }
         var current = treeStore.root
         for component in components.dropFirst(rootComponents.count) {
-            guard current.isDirectory else { return nil }
+            guard current.isDirectory, let parentIndex = treeStore.nodeIndex(id: current.id) else { return nil }
             let requestedName = String(component)
-            let children = try treeStore.children(of: current.id, cancellationCheck: cancellationCheck)
             var match: FileNodeRecord?
             var isAmbiguous = false
-            for child in children {
+            for index in treeStore.childIndices(of: parentIndex) {
                 try cancellationCheck()
-                guard isVisible(child) else { continue }
+                guard let child = treeStore.node(at: index), isVisible(child) else { continue }
                 let name = child.url.lastPathComponent
                 if name == requestedName {
                     match = child

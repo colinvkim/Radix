@@ -379,14 +379,16 @@ private extension WorkspaceNavigationState {
     }
 
     mutating func clearSelectionIfNeeded(forFocus nodeID: FileNodeRecord.ID) {
-        guard let selectedNodeID,
-              selectedNodeID != nodeID,
-              fileTreeStore?.isAncestor(nodeID, of: selectedNodeID) != true else {
+        guard let selectedNodeID, let fileTreeStore else { return }
+        guard fileTreeStore.isAncestor(nodeID, of: selectedNodeID) else {
+            self.selectedNodeID = nil
+            selectedNodeIDs = []
             return
         }
 
-        self.selectedNodeID = nil
-        self.selectedNodeIDs = []
+        if selectedNodeIDs.count > 1 {
+            selectedNodeIDs = selectedNodeIDs.filter { fileTreeStore.isAncestor(nodeID, of: $0) }
+        }
     }
 
     func refreshedDerivedState(loadTableNodesImmediately: Bool = true) -> WorkspaceNavigationState {

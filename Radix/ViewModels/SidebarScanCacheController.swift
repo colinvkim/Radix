@@ -247,8 +247,7 @@ final class SidebarScanCacheController {
         containingKeyByScope.removeAll()
     }
 
-    func markExternalFileTransfer(sourceDirectoryPaths: [String], currentSnapshot: ScanSnapshot?) {
-        let paths = Set(sourceDirectoryPaths.map { URL(filePath: $0).standardizedFileURL.path })
+    func markExternalFileTransfer(sourceDirectoryPaths: Set<String>, currentSnapshot: ScanSnapshot?) {
         var keys = Set(completedScanCache.retainedEntries.compactMap { entry in
             entry.snapshot.source.allowsFileMutation ? entry.key : nil
         })
@@ -260,7 +259,7 @@ final class SidebarScanCacheController {
         transferGeneration += 1
         for key in keys {
             transferValidationByKey[key] = FileTransferValidation(
-                sourcePaths: (transferValidationByKey[key]?.sourcePaths ?? []).union(paths),
+                sourcePaths: (transferValidationByKey[key]?.sourcePaths ?? []).union(sourceDirectoryPaths),
                 phase: .initialPending(generation: transferGeneration)
             )
         }
@@ -270,6 +269,7 @@ final class SidebarScanCacheController {
     /// retained transfer-related scans once on activation or cached navigation.
     @discardableResult
     func markForValidationOnActivation(currentSnapshot: ScanSnapshot?) -> Bool {
+        guard !transferValidationByKey.isEmpty else { return false }
         var keys = Set(completedScanCache.retainedEntries.map(\.key))
         if let currentSnapshot, currentSnapshot.source.allowsFileMutation,
            let key = cacheKey(for: currentSnapshot) {
@@ -291,7 +291,8 @@ final class SidebarScanCacheController {
     }
 
     func fileTransferReconciliationRequest(for snapshot: ScanSnapshot) -> FileTransferReconciliationRequest? {
-        guard snapshot.isComplete, snapshot.source.allowsFileMutation,
+        guard !transferValidationByKey.isEmpty,
+              snapshot.isComplete, snapshot.source.allowsFileMutation,
               let displayedKey = cacheKey(for: snapshot) else { return nil }
         let entries = completedScanCache.retainedEntries
         let containingEntry = entries.first { entry in
@@ -312,7 +313,7 @@ final class SidebarScanCacheController {
         transferValidationByKey[key] = validation
         // A scoped child retains the parent's nil exclusion root and summary
         // settings. Scan the retained parent with its original target/options.
-        let rootPath = baseline.target.url.standardizedFileURL.path
+        let rootPath = baseline.target.url.path
         let forcedPaths = Set(validation.sourcePaths.compactMap { path -> String? in
             if Self.path(path, isContainedIn: rootPath) { return path }
             if Self.path(rootPath, isContainedIn: path) { return rootPath }
@@ -385,6 +386,7 @@ final class SidebarScanCacheController {
     }
 
     private func inheritTransferTracking(for key: ScanCacheKey, from snapshot: ScanSnapshot) {
+        guard !transferValidationByKey.isEmpty else { return }
         var validations = completedScanCache.retainedEntries.compactMap { entry in
             entry.key.options == key.options
                 && entry.snapshot.treeStore.backingStorageID == snapshot.treeStore.backingStorageID

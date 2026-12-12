@@ -186,9 +186,10 @@ struct ScanVolumeBoundaryPolicyTests {
         let systemURL = URL(filePath: "/System", directoryHint: .isDirectory)
         let volumesURL = URL(filePath: "/System/Volumes", directoryHint: .isDirectory)
         let metadataLoader = ScanMetadataLoader()
+        let deviceID = try #require(metadataLoader.fileSystemIdentity(at: systemURL).fileSystemDeviceID)
         let policy = ScanEngine.ScanVolumeBoundaryPolicy.resolve(
             rootPath: systemURL.path,
-            rootDeviceID: try #require(metadataLoader.fileSystemIdentity(at: systemURL).fileSystemDeviceID),
+            rootDeviceID: deviceID,
             mountedFileSystems: ScanEngine.defaultMountedFileSystems()
         )
         let result = try #require(

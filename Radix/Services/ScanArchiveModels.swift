@@ -1,10 +1,5 @@
 import Foundation
 
-nonisolated struct ScanArchiveResolvedTopology: Sendable {
-    let rootID: String
-    let childIDsByID: [String: [String]]
-}
-
 nonisolated struct ScanArchiveHeader: Decodable, Sendable {
     let format: String
     let formatVersion: Int
@@ -549,45 +544,6 @@ nonisolated struct ScanArchiveTopology: Codable, Sendable {
 
     let rootOrdinal: Int
     let childOrdinalsByOrdinal: [String: [Int]]
-
-    init(rootOrdinal: Int, childOrdinalsByOrdinal: [String: [Int]]) {
-        self.rootOrdinal = rootOrdinal
-        self.childOrdinalsByOrdinal = childOrdinalsByOrdinal
-    }
-
-    func resolvedTopology(orderedNodeIDs: [String]) throws -> ScanArchiveResolvedTopology {
-        guard orderedNodeIDs.indices.contains(rootOrdinal) else {
-            throw ScanArchiveError.topology(localized: "root ordinal \(rootOrdinal) is out of range")
-        }
-
-        var childIDsByID: [String: [String]] = [:]
-        childIDsByID.reserveCapacity(childOrdinalsByOrdinal.count)
-
-        for (parentOrdinalKey, childOrdinals) in childOrdinalsByOrdinal {
-            guard let parentOrdinal = Int(parentOrdinalKey),
-                  String(parentOrdinal) == parentOrdinalKey else {
-                throw ScanArchiveError.topology(localized: "parent ordinal \(parentOrdinalKey) is invalid")
-            }
-            guard orderedNodeIDs.indices.contains(parentOrdinal) else {
-                throw ScanArchiveError.topology(localized: "parent ordinal \(parentOrdinal) is out of range")
-            }
-
-            var childIDs: [String] = []
-            childIDs.reserveCapacity(childOrdinals.count)
-            for childOrdinal in childOrdinals {
-                guard orderedNodeIDs.indices.contains(childOrdinal) else {
-                    throw ScanArchiveError.topology(localized: "child ordinal \(childOrdinal) is out of range")
-                }
-                childIDs.append(orderedNodeIDs[childOrdinal])
-            }
-            childIDsByID[orderedNodeIDs[parentOrdinal]] = childIDs
-        }
-
-        return ScanArchiveResolvedTopology(
-            rootID: orderedNodeIDs[rootOrdinal],
-            childIDsByID: childIDsByID
-        )
-    }
 }
 
 nonisolated struct ScanArchiveWarningV1: Codable, Sendable {

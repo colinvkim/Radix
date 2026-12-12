@@ -5,6 +5,26 @@ import Testing
 
 struct IncrementalRescanPlannerTests {
     @Test
+    func testEventsAndForcedRelistsKeepTheScanNamespace() {
+        let folder = directory("/private/var/tmp", children: [])
+        let parent = directory("/private/var", children: [folder])
+        let root = directory("/private", children: [parent])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: [parent], parent.id: [folder]])
+        let target = ScanTarget(url: root.url, kind: .folder)
+        let planner = IncrementalRescanPlanner()
+
+        let modified = event(folder.id, flags: [.itemModified, .itemIsDirectory])
+        let removed = event(folder.id + "/removed", flags: [.itemRemoved, .itemIsFile])
+        #expect(planner.plan(history: history([modified]), target: target, treeStore: store)
+            == .update(relistDirectoryIDs: [], rescanSubtreeIDs: [folder.id]))
+        #expect(planner.plan(history: history([removed]), target: target, treeStore: store)
+            == .update(relistDirectoryIDs: [folder.id], rescanSubtreeIDs: []))
+        #expect(planner.plan(
+            history: history([]), target: target, treeStore: store, relistingDirectoryPaths: [folder.id]
+        ) == .update(relistDirectoryIDs: [folder.id], rescanSubtreeIDs: []))
+    }
+
+    @Test
     func testFileEventRelistsContainingDirectory() {
         let fixture = makeFixture()
         let plan = IncrementalRescanPlanner().plan(

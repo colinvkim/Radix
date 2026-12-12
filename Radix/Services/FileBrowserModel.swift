@@ -318,12 +318,6 @@ final class FileBrowserModel: ObservableObject {
         }
 
         let query = entireScanQuery
-        guard query.isActive else {
-            setIsSearchingEntireScan(false)
-            rebuildCurrentContentsResults()
-            return
-        }
-
         let sortOrder = sortOrder
         let debounceDuration = query.hasText ? searchDebounceDuration : Duration.zero
         let hiddenNodeIDs = hiddenNodeIDs

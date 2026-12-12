@@ -350,6 +350,11 @@ nonisolated struct DiscardPileVisualizationOverlayCache {
         movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>,
         treeStore: DiskMapTreeStore
     ) -> DiscardPileVisualizationOverlay {
+        if queuedRootNodeIDs.isEmpty && movingToTrashRootNodeIDs.isEmpty {
+            cached = nil
+            return .empty
+        }
+
         let key = Key(
             treeContentID: treeStore.contentID,
             renderedLayoutVersion: renderedLayoutVersion,

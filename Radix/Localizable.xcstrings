@@ -5989,190 +5989,6 @@
         }
       }
     },
-    "child %@ has multiple parents" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Untergeordnetes Element %@ hat mehrere übergeordnete Elemente"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El elemento secundario %@ tiene varios elementos principales"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’élément enfant %@ a plusieurs parents"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "l'elemento figlio %@ ha più genitori"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子ノード%@に複数の親があります"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "у дочернего узла %@ несколько родительских узлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子项 %@ 有多个父项"
-          }
-        }
-      }
-    },
-    "child %@ is missing from node payload" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Untergeordnetes Element %@ fehlt in den Knotendaten"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Falta el elemento secundario %@ en los datos de nodos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’élément enfant %@ manque dans les données des nœuds"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "l'elemento figlio %@ è assente dai dati dei nodi"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノードデータに子ノード%@がありません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "дочерний узел %@ отсутствует в данных узлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "节点数据中缺少子项 %@"
-          }
-        }
-      }
-    },
-    "child %@ path is outside target %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pfad des untergeordneten Elements %@ liegt außerhalb des Ziels %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La ruta del elemento secundario %@ está fuera del destino %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le chemin de l’élément enfant %@ se trouve hors de la cible %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il percorso dell'elemento figlio %@ è esterno alla destinazione %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子ノード%1$@のパスが対象%2$@の範囲外です"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "путь дочернего узла %@ находится вне цели %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子项 %@ 的路径位于目标 %@ 之外"
-          }
-        }
-      }
-    },
-    "child map parent %@ is missing from node payload" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Übergeordnetes Element %@ der Zuordnung fehlt in den Knotendaten"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Falta el elemento principal %@ del mapa en los datos de nodos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le parent %@ de la table manque dans les données des nœuds"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il genitore %@ della mappa dei figli è assente dai dati dei nodi"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノードデータに子ノードマップの親%@がありません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "родитель %@ из карты дочерних узлов отсутствует в данных узлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "节点数据中缺少子项映射的父项 %@"
-          }
-        }
-      }
-    },
     "child node is missing from node order" : {
       "comment" : "Error message when a child node is missing from the node order.",
       "isCommentAutoGenerated" : true,
@@ -9414,52 +9230,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前扫描已更改。请重新开始比较。"
-          }
-        }
-      }
-    },
-    "cycle detected at node %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zyklus bei Knoten %@ erkannt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se detectó un ciclo en el nodo %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cycle détecté au nœud %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "rilevato ciclo nel nodo %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノード%@で循環を検出しました"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "обнаружен цикл в узле %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在节点 %@ 处检测到循环"
           }
         }
       }
@@ -19729,52 +19499,6 @@
         }
       }
     },
-    "node %@ contains duplicate child %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Knoten %@ enthält das untergeordnete Element %@ doppelt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El nodo %@ contiene el elemento secundario duplicado %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nœud %@ contient deux fois l’élément enfant %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il nodo %@ contiene il nodo figlio duplicato %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノード%1$@に子ノード%2$@が重複しています"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "узел %@ содержит повторяющийся дочерний узел %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "节点 %@ 包含重复的子项 %@"
-          }
-        }
-      }
-    },
     "node %@ has empty path" : {
       "localizations" : {
         "de" : {
@@ -19913,52 +19637,6 @@
         }
       }
     },
-    "node %@ is missing from node payload" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Knoten %@ fehlt in den Knotendaten"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Falta el nodo %@ en los datos de nodos"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nœud %@ manque dans les données des nœuds"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il nodo %@ manca nei dati del nodo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノードデータにノード%@がありません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "узел %@ отсутствует в данных узлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "节点数据中缺少节点 %@"
-          }
-        }
-      }
-    },
     "node %@ path does not match ID" : {
       "localizations" : {
         "de" : {
@@ -20049,52 +19727,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "节点 %@ 的路径位于目标之外"
-          }
-        }
-      }
-    },
-    "node %@ references itself as a child" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Knoten %@ verweist als untergeordnetes Element auf sich selbst"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El nodo %@ se referencia a sí mismo como elemento secundario"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nœud %@ se référence lui-même comme enfant"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il nodo %@ fa riferimento a se stesso come figlio"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノード%@が自身を子として参照しています"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "узел %@ ссылается на себя как на дочерний"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "节点 %@ 将自身引用为子项"
           }
         }
       }
@@ -20568,54 +20200,6 @@
         }
       }
     },
-    "node payload was not decoded" : {
-      "comment" : "Error message when the node payload cannot be decoded.",
-      "isCommentAutoGenerated" : true,
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Knotendaten wurden nicht decodiert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se decodificaron los datos del nodo"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les données du nœud n’ont pas été décodées"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "I dati del nodo non sono stati decodificati"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ノードデータがデコードされていません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "не удалось декодировать данные узлов"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未解码节点数据"
-          }
-        }
-      }
-    },
     "node record is too large" : {
       "localizations" : {
         "de" : {
@@ -20757,52 +20341,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "节点校验和不匹配"
-          }
-        }
-      }
-    },
-    "non-directory node %@ has children" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Knoten %@ ist kein Ordner, hat aber untergeordnete Elemente"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El nodo %@ no es una carpeta, pero tiene elementos secundarios"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nœud %@ n’est pas un dossier, mais possède des enfants"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il nodo %@ non è una cartella ma contiene elementi figli"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ディレクトリではないノード%@に子があります"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "узел %@, не являющийся каталогом, содержит дочерние элементы"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "非目录节点 %@ 包含子项"
           }
         }
       }
@@ -21915,52 +21453,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "父项序号 %@ 无效"
-          }
-        }
-      }
-    },
-    "parent ordinal %lld is out of range" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ordnungszahl des übergeordneten Elements %lld liegt außerhalb des gültigen Bereichs"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El ordinal del elemento principal %lld está fuera de rango"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’ordinal du parent %lld est hors limites"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "l'ordinale del genitore %lld è fuori intervallo"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "親ノードの番号%lldが範囲外です"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "номер родительского узла %lld вне допустимого диапазона"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "父项序号 %lld 超出范围"
           }
         }
       }
@@ -26292,52 +25784,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "根 ID 与清单不匹配"
-          }
-        }
-      }
-    },
-    "root node is missing" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stammknoten fehlt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Falta el nodo raíz"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le nœud racine est manquant"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "il nodo radice è mancante"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ルートノードがありません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "корневой узел отсутствует"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "缺少根节点"
           }
         }
       }

@@ -168,38 +168,25 @@ nonisolated enum CloudStorageLocation {
         "Library/Mobile Documents"
     ]
 
-    static func contains(path: String) -> Bool {
-        let normalizedPath = normalize(path)
-        if managedRootsForCurrentUser.contains(where: { isEqualOrDescendant(normalizedPath, of: $0) }) {
-            return true
-        }
-        return genericUserRoots(for: normalizedPath).contains {
-            isEqualOrDescendant(normalizedPath, of: $0)
-        }
-    }
-
     static func impact(
         of url: URL,
         cloudRootExists: (URL) -> Bool
     ) -> Impact? {
-        let normalizedPath = normalize(url.standardizedFileURL.path)
-        let roots = Set(managedRootsForCurrentUser + genericUserRoots(for: normalizedPath))
-        if roots.contains(where: { isEqualOrDescendant(normalizedPath, of: $0) }) {
+        let path = normalizedPath(for: url)
+        let roots = Set(managedRootsForCurrentUser + genericUserRoots(for: path))
+        if roots.contains(where: { isEqualOrDescendant(path, of: $0) }) {
             return .storedInCloud
         }
         let containsExistingRoot = roots.contains { root in
-            isEqualOrDescendant(root, of: normalizedPath)
+            isEqualOrDescendant(root, of: path)
                 && cloudRootExists(URL(filePath: root, directoryHint: .isDirectory))
         }
         return containsExistingRoot ? .containsCloudStorage : nil
     }
 
     private static let managedRootsForCurrentUser = userRelativeRoots.map { relativePath in
-        normalize(
-            FileManager.default.homeDirectoryForCurrentUser
-                .appending(path: relativePath, directoryHint: .isDirectory)
-                .path
-        )
+        normalizedPath(for: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: relativePath, directoryHint: .isDirectory))
     }
 
     private static func genericUserRoots(for path: String) -> [String] {
@@ -214,7 +201,9 @@ nonisolated enum CloudStorageLocation {
         path == root || path.hasPrefix(root + "/")
     }
 
-    private static func normalize(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+    private static func normalizedPath(for url: URL) -> String {
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix("/System/Volumes/Data/") else { return path }
+        return TrashSafetyPolicy.alternateStartupVolumePath(for: path) ?? path
     }
 }

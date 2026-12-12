@@ -9,11 +9,6 @@ private nonisolated enum ScanArchiveNodeIOConstants {
     static let newlineData = Data([0x0A])
 }
 
-nonisolated struct ScanArchiveNodePayload: Sendable {
-    let nodesByID: [String: FileNodeRecord]
-    let orderedNodeIDs: [String]
-}
-
 nonisolated private struct ScanArchiveNodeLocation {
     let id: String
     let path: String
@@ -28,19 +23,29 @@ nonisolated private struct ScanArchiveCompactTopology {
     let parentsPrecedeChildren: Bool
 }
 
-nonisolated private struct ScanArchiveCompactNodes {
+nonisolated private struct ScanArchiveTreeBuilder {
     let topology: ScanArchiveCompactTopology
+    let rootID: String
     private(set) var nodes: [FileNodeRecord] = []
     private var indexByNodeID: [String: FileTreeNodeIndex] = [:]
 
-    init(topology: ScanArchiveCompactTopology, capacity: Int) {
+    init(topology: ScanArchiveCompactTopology, rootID: String) {
         self.topology = topology
+        self.rootID = rootID
+        let capacity = topology.childSpans.count
         nodes.reserveCapacity(capacity)
         indexByNodeID.reserveCapacity(capacity)
     }
 
-    mutating func append(_ node: FileNodeRecord) throws {
+    mutating func append(_ node: FileNodeRecord, isKnownContained: Bool = false) throws {
         let ordinal = nodes.count
+        if ordinal == topology.rootOrdinal {
+            guard node.url.path == rootID else {
+                throw ScanArchiveError.topology(localized: "root path does not match target path")
+            }
+        } else if !node.isSynthetic, !isKnownContained, !FilePathContainment.isSafeSubpath(node.id, of: rootID) {
+            throw ScanArchiveError.topology(localized: "node \(node.id) path is outside target")
+        }
         if topology.childSpans[ordinal].count > 0, !node.isDirectory {
             throw ScanArchiveError.topology(localized: "non-directory node ordinal \(ordinal) has children")
         }
@@ -48,6 +53,24 @@ nonisolated private struct ScanArchiveCompactNodes {
             throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
         }
         nodes.append(node)
+    }
+
+    mutating func append(
+        _ record: ScanArchiveCompactNode,
+        location: ScanArchiveNodeLocation,
+        parentIsKnownContained: Bool = false
+    ) throws {
+        let hasValidatedRelativeLocation = nodes.count != topology.rootOrdinal &&
+            record.explicitID == nil &&
+            record.explicitPath == nil &&
+            record.relativePath != nil
+        let node = try record.payload.modelNode(
+            resolvedID: location.id,
+            resolvedPath: location.path,
+            resolvedName: record.payload.name.isEmpty ? record.relativePath : nil,
+            locationAlreadyValidated: hasValidatedRelativeLocation
+        )
+        try append(node, isKnownContained: hasValidatedRelativeLocation && parentIsKnownContained)
     }
 
     mutating func makeTreeStore() -> FileTreeStore {
@@ -163,7 +186,7 @@ extension ScanArchiveService {
         let fileHandle = try FileHandle(forWritingTo: url)
         defer { try? fileHandle.close() }
 
-        let encoder = Self.makeJSONLineEncoder()
+        let encoder = Self.makeSectionJSONEncoder()
         let totalNodeCount = treeStore.nodeCount
         var processedNodeCount = 0
         let orderedNodeIndices = treeStore.indexedNodeIndices()
@@ -279,40 +302,6 @@ extension ScanArchiveService {
 
         try writer.append("}}")
         return try writer.finish()
-    }
-
-    func readLegacyNodes(
-        from url: URL,
-        expectedChecksum: String,
-        expectedNodeCount: Int,
-        encoding: ScanArchiveSectionEncoding,
-        progressReporter: ScanArchiveProgressReporter?
-    ) async throws -> ScanArchiveNodePayload {
-        let records: [ScanArchiveNode] = try await readNodeRecords(
-            from: url,
-            expectedChecksum: expectedChecksum,
-            expectedNodeCount: expectedNodeCount,
-            encoding: encoding,
-            progressReporter: progressReporter
-        )
-        var nodesByID: [String: FileNodeRecord] = [:]
-        var orderedNodeIDs: [String] = []
-        orderedNodeIDs.reserveCapacity(records.count)
-        for (index, record) in records.enumerated() {
-            if index.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            let node = try record.modelNode()
-            guard nodesByID[node.id] == nil else {
-                throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
-            }
-            nodesByID[node.id] = node
-            orderedNodeIDs.append(node.id)
-        }
-        return ScanArchiveNodePayload(
-            nodesByID: nodesByID,
-            orderedNodeIDs: orderedNodeIDs
-        )
     }
 
     private func prepareCompactTopology(
@@ -505,41 +494,10 @@ extension ScanArchiveService {
         return ScanArchiveNodeLocation(id: path, path: record.explicitPath ?? path)
     }
 
-    private func modelCompactNode(
-        _ record: ScanArchiveCompactNode,
-        location: ScanArchiveNodeLocation,
-        ordinal: Int,
-        rootOrdinal: Int,
-        expectedTargetPath: String,
-        parentIsKnownContained: Bool = false
-    ) throws -> FileNodeRecord {
-        let hasValidatedRelativeLocation = ordinal != rootOrdinal &&
-            record.explicitID == nil &&
-            record.explicitPath == nil &&
-            record.relativePath != nil
-        let node = try record.payload.modelNode(
-            resolvedID: location.id,
-            resolvedPath: location.path,
-            resolvedName: record.payload.name.isEmpty ? record.relativePath : nil,
-            locationAlreadyValidated: hasValidatedRelativeLocation
-        )
-        if ordinal == rootOrdinal, node.url.path != expectedTargetPath {
-            throw ScanArchiveError.topology(localized: "root path does not match target path")
-        }
-        let containmentAlreadyValidated = hasValidatedRelativeLocation && parentIsKnownContained
-        if !node.isSynthetic,
-           !containmentAlreadyValidated,
-           !FilePathContainment.isSafeSubpath(node.id, of: expectedTargetPath) {
-            throw ScanArchiveError.topology(localized: "node \(node.id) path is outside target")
-        }
-        return node
-    }
-
     private func materializeCompactTreeStore(
         _ records: [ScanArchiveCompactNode],
         topology: ScanArchiveCompactTopology,
         expectedRootID: String,
-        expectedTargetPath: String,
         progressReporter: ScanArchiveProgressReporter?
     ) async throws -> FileTreeStore {
         var locations = Array<ScanArchiveNodeLocation?>(repeating: nil, count: records.count)
@@ -559,18 +517,12 @@ extension ScanArchiveService {
             )
         }
 
-        var compactNodes = ScanArchiveCompactNodes(topology: topology, capacity: records.count)
+        var builder = ScanArchiveTreeBuilder(topology: topology, rootID: expectedRootID)
         for ordinal in records.indices {
             if ordinal.isMultiple(of: 256) {
                 try Task.checkCancellation()
             }
-            try compactNodes.append(modelCompactNode(
-                records[ordinal],
-                location: locations[ordinal]!,
-                ordinal: ordinal,
-                rootOrdinal: topology.rootOrdinal,
-                expectedTargetPath: expectedTargetPath
-            ))
+            try builder.append(records[ordinal], location: locations[ordinal]!)
 
             let completedCount = ordinal + 1
             if ScanArchiveProgressReporting.shouldReportProgress(completedCount) || completedCount == records.count {
@@ -583,25 +535,49 @@ extension ScanArchiveService {
                 await Task.yield()
             }
         }
-        return compactNodes.makeTreeStore()
+        return builder.makeTreeStore()
     }
 
-    func readCompactTreeStore(
+    func readTreeStore(
         from url: URL,
-        expectedChecksum: String,
-        expectedNodeCount: Int,
+        manifest: ScanArchiveDocument,
         encoding: ScanArchiveSectionEncoding,
         topology archivedTopology: ScanArchiveTopology,
-        expectedRootID: String,
-        expectedTargetPath: String,
         progressReporter: ScanArchiveProgressReporter?
     ) async throws -> FileTreeStore {
+        let expectedChecksum = manifest.integrity.nodes
+        let expectedNodeCount = manifest.snapshot.nodeCount
+        let expectedRootID = manifest.snapshot.rootID
         let topologyPreparationStartedAt = importProfileStart()
         let topology = try prepareCompactTopology(
             archivedTopology,
             expectedNodeCount: expectedNodeCount
         )
         finishImportProfile(.prepareTopology, startedAt: topologyPreparationStartedAt)
+        if manifest.formatVersion == 3 {
+            let startedAt = importProfileStart()
+            var builder = ScanArchiveTreeBuilder(topology: topology, rootID: expectedRootID)
+            try await readNodeBatches(
+                from: url,
+                expectedChecksum: expectedChecksum,
+                expectedNodeCount: expectedNodeCount,
+                encoding: encoding,
+                progressReporter: progressReporter
+            ) { (batch: [ScanArchiveNode]) in
+                for record in batch {
+                    if builder.nodes.count.isMultiple(of: 256) {
+                        try Task.checkCancellation()
+                    }
+                    if builder.nodes.count == topology.rootOrdinal, record.id != expectedRootID {
+                        throw ScanArchiveError.topology(localized: "root ID does not match manifest")
+                    }
+                    try builder.append(record.modelNode())
+                }
+            }
+            finishImportProfile(.readAndMaterializeNodes, startedAt: startedAt)
+            return builder.makeTreeStore()
+        }
+
         guard topology.parentsPrecedeChildren else {
             let nodeReadingStartedAt = importProfileStart()
             let records: [ScanArchiveCompactNode] = try await readNodeRecords(
@@ -612,24 +588,18 @@ extension ScanArchiveService {
                 progressReporter: progressReporter
             )
             finishImportProfile(.readAndMaterializeNodes, startedAt: nodeReadingStartedAt)
-            guard records.count == expectedNodeCount else {
-                throw ScanArchiveError.nodes(localized:
-                    "node count in manifest: \(expectedNodeCount), actual count: \(records.count)"
-                )
-            }
             let treeFinalizationStartedAt = importProfileStart()
             let treeStore = try await materializeCompactTreeStore(
                 records,
                 topology: topology,
                 expectedRootID: expectedRootID,
-                expectedTargetPath: expectedTargetPath,
                 progressReporter: progressReporter
             )
             finishImportProfile(.finalizeTreeStore, startedAt: treeFinalizationStartedAt)
             return treeStore
         }
 
-        var compactNodes = ScanArchiveCompactNodes(topology: topology, capacity: expectedNodeCount)
+        var builder = ScanArchiveTreeBuilder(topology: topology, rootID: expectedRootID)
         var explicitPathByOrdinal: [Int: String] = [:]
 
         let nodeReadingStartedAt = importProfileStart()
@@ -641,7 +611,7 @@ extension ScanArchiveService {
             progressReporter: progressReporter
         ) { (batch: [ScanArchiveCompactNode]) in
             for record in batch {
-                let ordinal = compactNodes.nodes.count
+                let ordinal = builder.nodes.count
                 if ordinal.isMultiple(of: 256) {
                     try Task.checkCancellation()
                 }
@@ -652,12 +622,12 @@ extension ScanArchiveService {
                     parentIsKnownContained = false
                 } else {
                     let parentOrdinal = Int(topology.parentRawIndices[ordinal])
-                    guard compactNodes.nodes.indices.contains(parentOrdinal) else {
+                    guard builder.nodes.indices.contains(parentOrdinal) else {
                         throw ScanArchiveError.topology(localized:
                             "node ordinal \(ordinal) has an unresolved parent"
                         )
                     }
-                    let parentNode = compactNodes.nodes[parentOrdinal]
+                    let parentNode = builder.nodes[parentOrdinal]
                     parent = ScanArchiveNodeLocation(
                         id: parentNode.id,
                         path: explicitPathByOrdinal[parentOrdinal] ?? parentNode.id
@@ -675,25 +645,13 @@ extension ScanArchiveService {
                 if location.path != location.id {
                     explicitPathByOrdinal[ordinal] = location.path
                 }
-                try compactNodes.append(modelCompactNode(
-                    record,
-                    location: location,
-                    ordinal: ordinal,
-                    rootOrdinal: topology.rootOrdinal,
-                    expectedTargetPath: expectedTargetPath,
-                    parentIsKnownContained: parentIsKnownContained
-                ))
+                try builder.append(record, location: location, parentIsKnownContained: parentIsKnownContained)
             }
         }
         finishImportProfile(.readAndMaterializeNodes, startedAt: nodeReadingStartedAt)
 
-        guard compactNodes.nodes.count == expectedNodeCount else {
-            throw ScanArchiveError.nodes(localized:
-                "node count in manifest: \(expectedNodeCount), actual count: \(compactNodes.nodes.count)"
-            )
-        }
         let treeFinalizationStartedAt = importProfileStart()
-        let treeStore = compactNodes.makeTreeStore()
+        let treeStore = builder.makeTreeStore()
         finishImportProfile(.finalizeTreeStore, startedAt: treeFinalizationStartedAt)
         return treeStore
     }
@@ -862,7 +820,11 @@ extension ScanArchiveService {
         guard actualChecksum == expectedChecksum else {
             throw ScanArchiveError.integrity(localized: "nodes checksum mismatch")
         }
-
+        guard decodedNodeCount == expectedNodeCount else {
+            throw ScanArchiveError.nodes(localized:
+                "node count in manifest: \(expectedNodeCount), actual count: \(decodedNodeCount)"
+            )
+        }
     }
 
     private func validateNodeLineSize(_ lineData: Data) throws {

@@ -992,6 +992,9 @@ struct AppModelDependencyTests {
         #expect(model.movingToTrashRootNodeIDs == [file.id])
         #expect(model.discardPileRootNodeIDs.isEmpty)
 
+        model.select(nodeID: file.id)
+        #expect(model.navigation.selectedNodes.isEmpty)
+
         await probe.finish()
 
         try await waitUntil("async trash completed", timeout: 2) {
@@ -1424,8 +1427,8 @@ struct AppModelDependencyTests {
         #expect(Set(model.discardPile.nodeIDs) == [cloudFile.id, localFile.id])
     }
 
-    @Test
-    func testMovingResidentCloudFileToTrashRequiresSecondConfirmation() async throws {
+    @Test(arguments: ["/Users", "/System/Volumes/Data/Users"])
+    func testMovingResidentCloudFileToTrashRequiresSecondConfirmation(users: String) async throws {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
@@ -1434,15 +1437,9 @@ struct AppModelDependencyTests {
             return TrashMoveOutcome(.matches)
         }
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
-        let cloudFile = makeTestFileNode(
-            id: "/Users/alex/Library/CloudStorage/Dropbox/file.bin",
-            name: "file.bin"
-        )
-        let root = makeTestDirectoryNode(
-            id: "/Users/alex/Library/CloudStorage/Dropbox",
-            name: "Dropbox",
-            children: [cloudFile]
-        )
+        let folder = "\(users)/alex/Library/CloudStorage/Dropbox"
+        let cloudFile = makeTestFileNode(id: "\(folder)/file.bin", name: "file.bin")
+        let root = makeTestDirectoryNode(id: folder, name: "Dropbox", children: [cloudFile])
         let store = FileTreeStore(root: root, childrenByID: [root.id: [cloudFile]])
         let snapshot = makeTestSnapshot(root: root, store: store)
         model.scanState.restoreCompletedSnapshot(snapshot)
@@ -1486,6 +1483,9 @@ struct AppModelDependencyTests {
         let store = FileTreeStore(root: root, childrenByID: [root.id: [node]])
         model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: store))
         try #require(model.addNodesToDiscardPile([node]))
+        #expect(model.pendingCloudFileAction?.kind == .addToDiscardPile)
+        #expect(model.pendingCloudFileAction?.cloudImpact == .containsCloudStorage)
+        model.confirmPendingCloudFileAction()
         await model.requestDiscardPileCleanup(.moveToTrash)
 
         model.confirmPendingCleanup(.moveToTrash)

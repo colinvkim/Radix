@@ -262,7 +262,12 @@ nonisolated struct ScanComparisonChangeTree: Equatable, Sendable {
 /// A small recursive projection intended for the Significant UI. Hidden siblings are represented
 /// by one synthetic remainder instead of retaining thousands of invisible descendants.
 nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendable {
-    let id: String
+    enum ID: Hashable, Sendable {
+        case path(String)
+        case remainder(parentPath: String?, changeKinds: Set<ScanComparisonChangeKind>)
+    }
+
+    let id: ID
     let relativePath: String
     let name: String
     let increasedAllocatedSize: Int64
@@ -285,7 +290,7 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
     ) {
         let increasedAllocatedSize = aggregate.increasedAllocatedSize(for: changeKinds)
         let reclaimedAllocatedSize = aggregate.reclaimedAllocatedSize(for: changeKinds)
-        self.id = aggregate.id
+        self.id = .path(aggregate.id)
         self.relativePath = aggregate.relativePath
         self.name = aggregate.name
         self.increasedAllocatedSize = increasedAllocatedSize
@@ -303,7 +308,7 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
     }
 
     private init(
-        id: String,
+        id: ID,
         relativePath: String,
         name: String,
         increasedAllocatedSize: Int64,
@@ -357,9 +362,8 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
                 movedCount += node.movedCount
             }
         }
-        let filterID = changeKinds.map(\.rawValue).sorted().joined(separator: ",")
         return ScanComparisonChangeTreeNode(
-            id: "other:\(parentPath ?? "root"):\(filterID)",
+            id: .remainder(parentPath: parentPath, changeKinds: changeKinds),
             relativePath: parentPath ?? "",
             name: String(localized: "Other smaller changes", comment: "Comparison group containing smaller storage changes."),
             increasedAllocatedSize: increasedAllocatedSize,
@@ -374,7 +378,7 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
         (afterNode ?? beforeNode)?.url
     }
 
-    func node(withID id: String) -> ScanComparisonChangeTreeNode? {
+    func node(withID id: ScanComparisonChangeTreeNode.ID) -> ScanComparisonChangeTreeNode? {
         if self.id == id { return self }
         for child in children ?? [] {
             if let match = child.node(withID: id) { return match }
@@ -397,7 +401,7 @@ nonisolated struct ScanComparisonChangeTreeProjection: Equatable, Sendable {
         return Double(representedImpact) / Double(totalImpact)
     }
 
-    func node(withID id: String) -> ScanComparisonChangeTreeNode? {
+    func node(withID id: ScanComparisonChangeTreeNode.ID) -> ScanComparisonChangeTreeNode? {
         for root in roots {
             if let match = root.node(withID: id) { return match }
         }

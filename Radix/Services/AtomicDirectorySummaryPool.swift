@@ -317,8 +317,8 @@ nonisolated private final class AtomicSummaryProgressCoordinator: @unchecked Sen
             job.fraction = max(job.fraction, estimate.fraction)
             jobs[jobID] = job
             completedWeight += job.weight * job.fraction
-            visitedItems += job.visitedItems
-            estimatedRemainingItems += estimate.remainingItems
+            visitedItems = Self.saturatingAdd(visitedItems, job.visitedItems)
+            estimatedRemainingItems = Self.saturatingAdd(estimatedRemainingItems, estimate.remainingItems)
             switch job.kind {
             case .package:
                 activePackageCount += 1

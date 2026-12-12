@@ -94,11 +94,11 @@ struct FolderRefreshControllerTests {
             directoryExists: { _ in true },
             requestRefresh: { _ in Issue.record("An idle session must not request refresh."); return false }
         )
-        weak var releasedController = controller
         controller?.update(snapshot: makeFolderRefreshSnapshot(), focusedNodeID: downloads, canRefresh: true)
         try await waitUntil { factory.finishedBuilds == 1 }
+        let released = { [weak controller] in controller == nil }
         controller = nil
-        try await waitUntil { releasedController == nil && watcher.cancelledSessions == [0] }
+        try await waitUntil { released() && watcher.cancelledSessions == [0] }
     }
 
     @Test
