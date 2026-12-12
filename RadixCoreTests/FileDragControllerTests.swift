@@ -133,6 +133,13 @@ struct FileDragControllerTests {
     }
 
     @Test
+    func transferKeepsSourceParentsInTheScanNamespace() {
+        let files = ["one", "two"].map { makeTestFileNode(id: "/private/var/tmp/" + $0, name: $0) }
+        let transfer = FileTransfer(snapshot: fixture(), nodes: files, operation: .move)
+        #expect(transfer.sourceDirectoryPaths == ["/private/var/tmp"])
+    }
+
+    @Test
     func cancelledAndInternalDropsDoNotRefreshButExternalDropsRefreshOnce() throws {
         let snapshot = fixture()
         var refreshed: [FileTransfer] = []

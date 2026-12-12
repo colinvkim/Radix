@@ -247,8 +247,7 @@ final class SidebarScanCacheController {
         containingKeyByScope.removeAll()
     }
 
-    func markExternalFileTransfer(sourceDirectoryPaths: [String], currentSnapshot: ScanSnapshot?) {
-        let paths = Set(sourceDirectoryPaths.map { URL(filePath: $0).standardizedFileURL.path })
+    func markExternalFileTransfer(sourceDirectoryPaths: Set<String>, currentSnapshot: ScanSnapshot?) {
         var keys = Set(completedScanCache.retainedEntries.compactMap { entry in
             entry.snapshot.source.allowsFileMutation ? entry.key : nil
         })
@@ -260,7 +259,7 @@ final class SidebarScanCacheController {
         transferGeneration += 1
         for key in keys {
             transferValidationByKey[key] = FileTransferValidation(
-                sourcePaths: (transferValidationByKey[key]?.sourcePaths ?? []).union(paths),
+                sourcePaths: (transferValidationByKey[key]?.sourcePaths ?? []).union(sourceDirectoryPaths),
                 phase: .initialPending(generation: transferGeneration)
             )
         }
@@ -314,7 +313,7 @@ final class SidebarScanCacheController {
         transferValidationByKey[key] = validation
         // A scoped child retains the parent's nil exclusion root and summary
         // settings. Scan the retained parent with its original target/options.
-        let rootPath = baseline.target.url.standardizedFileURL.path
+        let rootPath = baseline.target.url.path
         let forcedPaths = Set(validation.sourcePaths.compactMap { path -> String? in
             if Self.path(path, isContainedIn: rootPath) { return path }
             if Self.path(rootPath, isContainedIn: path) { return rootPath }

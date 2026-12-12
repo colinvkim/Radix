@@ -13,10 +13,8 @@ struct FileTransfer {
     let nodes: [FileNodeRecord]
     let operation: NSDragOperation
 
-    var sourceDirectoryPaths: [String] {
-        Array(Set(nodes.map {
-            URL(filePath: $0.id).deletingLastPathComponent().standardizedFileURL.path
-        })).sorted()
+    var sourceDirectoryPaths: Set<String> {
+        Set(nodes.map { $0.url.deletingLastPathComponent().path })
     }
 }
 
