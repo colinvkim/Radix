@@ -270,6 +270,7 @@ final class SidebarScanCacheController {
     /// retained transfer-related scans once on activation or cached navigation.
     @discardableResult
     func markForValidationOnActivation(currentSnapshot: ScanSnapshot?) -> Bool {
+        guard !transferValidationByKey.isEmpty else { return false }
         var keys = Set(completedScanCache.retainedEntries.map(\.key))
         if let currentSnapshot, currentSnapshot.source.allowsFileMutation,
            let key = cacheKey(for: currentSnapshot) {
@@ -291,7 +292,8 @@ final class SidebarScanCacheController {
     }
 
     func fileTransferReconciliationRequest(for snapshot: ScanSnapshot) -> FileTransferReconciliationRequest? {
-        guard snapshot.isComplete, snapshot.source.allowsFileMutation,
+        guard !transferValidationByKey.isEmpty,
+              snapshot.isComplete, snapshot.source.allowsFileMutation,
               let displayedKey = cacheKey(for: snapshot) else { return nil }
         let entries = completedScanCache.retainedEntries
         let containingEntry = entries.first { entry in
@@ -385,6 +387,7 @@ final class SidebarScanCacheController {
     }
 
     private func inheritTransferTracking(for key: ScanCacheKey, from snapshot: ScanSnapshot) {
+        guard !transferValidationByKey.isEmpty else { return }
         var validations = completedScanCache.retainedEntries.compactMap { entry in
             entry.key.options == key.options
                 && entry.snapshot.treeStore.backingStorageID == snapshot.treeStore.backingStorageID
