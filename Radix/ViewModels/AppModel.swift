@@ -363,7 +363,6 @@ final class AppModel: ObservableObject {
         }
 
         refreshAvailableTargets()
-        refreshSidebarTargetSections()
         refreshFullDiskAccessStatus()
         quickLookController.delegate = self
         folderRefreshController = FolderRefreshController(
