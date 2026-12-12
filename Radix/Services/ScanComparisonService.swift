@@ -622,12 +622,8 @@ nonisolated struct ScanComparisonService: Sendable {
         let warningBoundaryIndex = RelativePathPrefixTree(paths: warningBoundaries)
         // A warning represents unknown coverage, never proof that a path was created or
         // deleted. Suppress a collapsed ancestor row too when it contains a warning boundary.
-        let coveredAddedPaths = Set(visibleAddedPaths.filter { relativePath in
-            !warningBoundaryIndex.overlaps(relativePath)
-        })
-        let coveredRemovedPaths = Set(visibleRemovedPaths.filter { relativePath in
-            !warningBoundaryIndex.overlaps(relativePath)
-        })
+        let coveredAddedPaths = visibleAddedPaths.filter { !warningBoundaryIndex.overlaps($0) }
+        let coveredRemovedPaths = visibleRemovedPaths.filter { !warningBoundaryIndex.overlaps($0) }
         let movedPathPairs = try Self.movedPathPairs(
             beforeNodes: beforeNodes,
             afterNodes: afterNodes,
@@ -989,7 +985,7 @@ nonisolated struct ScanComparisonService: Sendable {
             otherContext: beforeContext
         )
 
-        var pairs = try removedCandidates.compactMap { identity, removedOccurrence -> MovedPathPair? in
+        return try removedCandidates.compactMap { identity, removedOccurrence -> MovedPathPair? in
             try Task.checkCancellation()
             guard removedOccurrence.count == 1,
                   let addedOccurrence = addedCandidates[identity],
@@ -1000,11 +996,6 @@ nonisolated struct ScanComparisonService: Sendable {
                 beforeRelativePath: removedOccurrence.firstRelativePath,
                 afterRelativePath: addedOccurrence.firstRelativePath
             )
-        }
-        return try CancellableSort.sorted(
-            &pairs, cancellationCheck: { try Task.checkCancellation() }
-        ) { lhs, rhs in
-            lhs.afterRelativePath.localizedStandardCompare(rhs.afterRelativePath) == .orderedAscending
         }
     }
 
@@ -1325,9 +1316,8 @@ nonisolated struct ScanComparisonService: Sendable {
         }
 
         func overlaps(_ path: String) -> Bool {
-            if nodes[0].isTerminal {
-                return true
-            }
+            if nodes[0].isTerminal { return true }
+            if nodes.count == 1 { return false }
 
             var nodeIndex = 0
             for component in path.split(separator: "/", omittingEmptySubsequences: true) {
