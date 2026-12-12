@@ -83,59 +83,40 @@ final class UserDefaultsAppPreferencesStore: AppPreferencesPersisting {
     }
 
     func loadPreferences() -> AppPreferences {
-        let showHiddenFiles: Bool
-        if defaults.object(forKey: Key.showHiddenFiles) == nil {
-            showHiddenFiles = AppScanPreferences.defaults.showHiddenFiles
-        } else {
-            showHiddenFiles = defaults.bool(forKey: Key.showHiddenFiles)
+        func bool(_ key: String, fallback: Bool) -> Bool {
+            defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
         }
 
+        let scanDefaults = AppScanPreferences.defaults
         let storedDepth = defaults.integer(forKey: Key.maxRenderedDepth)
         let maxRenderedDepth = (3...10).contains(storedDepth)
             ? storedDepth
-            : AppScanPreferences.defaults.maxRenderedDepth
-
-        let autoSummarizeDirectories: Bool
-        if defaults.object(forKey: Key.autoSummarizeDirectories) == nil {
-            autoSummarizeDirectories = AppScanPreferences.defaults.autoSummarizeDirectories
-        } else {
-            autoSummarizeDirectories = defaults.bool(forKey: Key.autoSummarizeDirectories)
-        }
-
-        let showFreeSpaceInDiskMaps: Bool
-        if defaults.object(forKey: Key.showFreeSpaceInDiskMaps) == nil {
-            showFreeSpaceInDiskMaps = AppScanPreferences.defaults.showFreeSpaceInDiskMaps
-        } else {
-            showFreeSpaceInDiskMaps = defaults.bool(forKey: Key.showFreeSpaceInDiskMaps)
-        }
+            : scanDefaults.maxRenderedDepth
 
         let visualizationMode = defaults.string(forKey: Key.visualizationMode)
             .flatMap(ScanVisualizationMode.init(rawValue:))
-            ?? AppScanPreferences.defaults.visualizationMode
-
-        let useScanExclusions: Bool
-        if defaults.object(forKey: Key.useScanExclusions) == nil {
-            useScanExclusions = AppScanPreferences.defaults.useScanExclusions
-        } else {
-            useScanExclusions = defaults.bool(forKey: Key.useScanExclusions)
-        }
+            ?? scanDefaults.visualizationMode
 
         let exclusionPatterns = defaults.stringArray(forKey: Key.exclusionPatterns)
-            ?? AppScanPreferences.defaults.exclusionPatterns
+            ?? scanDefaults.exclusionPatterns
 
         return AppPreferences(
             scan: AppScanPreferences(
-                showHiddenFiles: showHiddenFiles,
+                showHiddenFiles: bool(Key.showHiddenFiles, fallback: scanDefaults.showHiddenFiles),
                 treatPackagesAsDirectories: defaults.bool(forKey: Key.treatPackagesAsDirectories),
                 maxRenderedDepth: maxRenderedDepth,
-                autoSummarizeDirectories: autoSummarizeDirectories,
-                showFreeSpaceInDiskMaps: showFreeSpaceInDiskMaps,
+                autoSummarizeDirectories: bool(
+                    Key.autoSummarizeDirectories, fallback: scanDefaults.autoSummarizeDirectories
+                ),
+                showFreeSpaceInDiskMaps: bool(
+                    Key.showFreeSpaceInDiskMaps, fallback: scanDefaults.showFreeSpaceInDiskMaps
+                ),
                 visualizationMode: visualizationMode,
-                useScanExclusions: useScanExclusions,
+                useScanExclusions: bool(Key.useScanExclusions, fallback: scanDefaults.useScanExclusions),
                 exclusionPatterns: exclusionPatterns,
-                automaticallyRefreshFocusedFolder: defaults.object(forKey: Key.automaticallyRefreshFocusedFolder) == nil
-                    ? AppScanPreferences.defaults.automaticallyRefreshFocusedFolder
-                    : defaults.bool(forKey: Key.automaticallyRefreshFocusedFolder),
+                automaticallyRefreshFocusedFolder: bool(
+                    Key.automaticallyRefreshFocusedFolder, fallback: scanDefaults.automaticallyRefreshFocusedFolder
+                ),
                 snapshotAutosaveFolder: defaults.string(forKey: Key.snapshotAutosaveFolder).flatMap { path in
                     guard path.hasPrefix("/") else { return nil }
                     return URL(filePath: path, directoryHint: .isDirectory)
