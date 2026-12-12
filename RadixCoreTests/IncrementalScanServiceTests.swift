@@ -113,6 +113,8 @@ struct IncrementalScanServiceTests {
             ("private/tmp/example/before", kFSEventStreamEventFlagItemModified, 10),
             ("private/tmp/example/removed", kFSEventStreamEventFlagItemRenamed, 11),
             ("private/tmp/example/later", kFSEventStreamEventFlagItemCreated, 21),
+            ("private/tmp/example", kFSEventStreamEventFlagKernelDropped, 0),
+            ("private/tmp/example", kFSEventStreamEventFlagEventIdsWrapped, 1),
             ("private/tmp/example", kFSEventStreamEventFlagRootChanged, 0),
             ("private/tmp", kFSEventStreamEventFlagUserDropped, 12),
             ("private/tmp/example-other/file", kFSEventStreamEventFlagItemModified, 13),
@@ -122,6 +124,8 @@ struct IncrementalScanServiceTests {
 
         #expect(history.events == [
             FileSystemEventRecord(path: "/tmp/example/removed", eventID: 11, flags: .itemRenamed),
+            FileSystemEventRecord(path: "/tmp/example", eventID: 0, flags: .kernelDropped),
+            FileSystemEventRecord(path: "/tmp/example", eventID: 1, flags: .eventIDsWrapped),
             FileSystemEventRecord(path: "/tmp/example", eventID: 0, flags: .rootChanged),
             FileSystemEventRecord(path: "/System/Volumes/Data/private/tmp", eventID: 12, flags: .userDropped),
             FileSystemEventRecord(path: "/System/Volumes/Data/private/tmp/example-other/file", eventID: 13, flags: .itemModified),
@@ -143,8 +147,9 @@ struct IncrementalScanServiceTests {
             isSynthetic: false,
             isAutoSummarized: false
         ))
-        for (event, reason) in zip(history.events.suffix(3), [
-            IncrementalRescanFallbackReason.watchedRootChanged, .userDroppedEvents, .eventOutsideTarget,
+        for (event, reason) in zip(history.events.dropFirst(), [
+            IncrementalRescanFallbackReason.kernelDroppedEvents, .eventIDsWrapped,
+            .watchedRootChanged, .userDroppedEvents, .eventOutsideTarget,
         ]) {
             let isolatedHistory = FileSystemEventHistory(since: history.since, through: history.through, events: [event])
             let plan = IncrementalRescanPlanner().plan(history: isolatedHistory, target: target, treeStore: tree)

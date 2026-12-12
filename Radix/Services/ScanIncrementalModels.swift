@@ -65,6 +65,10 @@ nonisolated struct FileSystemEventFlags: OptionSet, Codable, Hashable, Sendable 
     static let itemCloned = Self(rawValue: 1 << 15)
     static let itemIsHardLink = Self(rawValue: 1 << 16)
     static let itemIsLastHardLink = Self(rawValue: 1 << 17)
+
+    var invalidatesHistory: Bool {
+        !isDisjoint(with: [.userDropped, .kernelDropped, .eventIDsWrapped, .rootChanged])
+    }
 }
 
 /// Producers supply absolute paths in the scan's namespace. Preserve them:
