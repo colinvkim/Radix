@@ -5,6 +5,71 @@ import Testing
 @testable import RadixCore
 
 struct ScanDirectoryDescriptorPoolTests {
+    enum ExclusiveOperation: CaseIterable, Sendable {
+        case enumerate, close
+    }
+
+    @Test(arguments: ExclusiveOperation.allCases)
+    func testSiblingOpensOverlapAndExcludeOtherOperations(_ operation: ExclusiveOperation) throws {
+        let tracker = DescriptorTracker()
+        let calls = tracker.systemCalls
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let pool = ScanDirectoryDescriptorPool(
+            systemCalls: .init(
+                openRoot: calls.openRoot,
+                openChild: { descriptor, name in
+                    entered.signal()
+                    guard resume.wait(timeout: .now() + 10) == .success else { return (-1, ETIMEDOUT) }
+                    return calls.openChild(descriptor, name)
+                },
+                fileIdentity: calls.fileIdentity,
+                close: calls.close
+            )
+        )
+        let root = URL(filePath: "/virtual/root", directoryHint: .isDirectory)
+        let parent = try lease(from: pool.openRoot(at: root))
+        for child in ["First", "Second"] {
+            let name = try #require(BulkDirectoryEnumerator.NativeName(fileSystemBytes: Array(child.utf8)))
+            Thread.detachNewThread {
+                defer { finished.signal() }
+                do {
+                    let result = try pool.openChild(named: name, at: root.appending(path: child), relativeTo: parent)
+                    if case .lease(let lease) = result { lease.close() }
+                } catch {
+                    Issue.record(error)
+                }
+            }
+        }
+
+        #expect(entered.wait(timeout: .now() + 2) == .success)
+        #expect(entered.wait(timeout: .now() + 2) == .success)
+        let started = DispatchSemaphore(value: 0)
+        let completed = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            started.signal()
+            switch operation {
+            case .enumerate:
+                _ = parent.withDescriptor { _ in completed.signal() }
+            case .close:
+                parent.close()
+                completed.signal()
+            }
+        }
+        #expect(started.wait(timeout: .now() + 2) == .success)
+        resume.signal()
+        #expect(finished.wait(timeout: .now() + 2) == .success)
+        #expect(completed.wait(timeout: .now() + 0.05) == .timedOut)
+        resume.signal()
+        #expect(finished.wait(timeout: .now() + 2) == .success)
+        #expect(completed.wait(timeout: .now() + 2) == .success)
+        #expect(parent.isOpen == (operation == .enumerate))
+        parent.close()
+        #expect(tracker.closeCallCount == 3)
+        #expect(tracker.openDescriptorCount == 0)
+    }
+
     @Test
     func testOpenChildRefusesDirectoryReplacedBySymlink() throws {
         let rootURL = try makeTemporaryDirectory()

@@ -50,43 +50,62 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
     }
 
     final class Lease: @unchecked Sendable {
-        private let lock = NSLock()
+        private let lock = UnsafeMutablePointer<pthread_rwlock_t>.allocate(capacity: 1)
         private var pool: ScanDirectoryDescriptorPool?
         private var descriptor: Int32
 
         fileprivate init(pool: ScanDirectoryDescriptorPool, descriptor: Int32) {
+            lock.initialize(to: pthread_rwlock_t())
+            Self.checkLock(pthread_rwlock_init(lock, nil))
             self.pool = pool
             self.descriptor = descriptor
         }
 
         deinit {
             close()
+            Self.checkLock(pthread_rwlock_destroy(lock))
+            lock.deinitialize(count: 1)
+            lock.deallocate()
+        }
+
+        private static func checkLock(_ result: Int32) {
+            precondition(result == 0, "Directory lease lock failed with error \(result)")
         }
 
         var isOpen: Bool {
-            lock.lock()
-            defer { lock.unlock() }
+            Self.checkLock(pthread_rwlock_wrlock(lock))
+            defer { Self.checkLock(pthread_rwlock_unlock(lock)) }
             return descriptor >= 0
         }
 
+        fileprivate func openChild(
+            named name: BulkDirectoryEnumerator.NativeName,
+            using systemCalls: SystemCalls
+        ) -> (descriptor: Int32, errorCode: Int32)? {
+            Self.checkLock(pthread_rwlock_rdlock(lock))
+            defer { Self.checkLock(pthread_rwlock_unlock(lock)) }
+            guard descriptor >= 0 else { return nil }
+            return systemCalls.openChild(descriptor, name)
+        }
+
         func withDescriptor<Result>(_ body: (Int32) throws -> Result) rethrows -> Result? {
-            lock.lock()
-            defer { lock.unlock() }
+            Self.checkLock(pthread_rwlock_wrlock(lock))
+            defer { Self.checkLock(pthread_rwlock_unlock(lock)) }
             guard descriptor >= 0 else { return nil }
             return try body(descriptor)
         }
 
         func close() {
-            lock.lock()
+            Self.checkLock(pthread_rwlock_wrlock(lock))
             guard descriptor >= 0 else {
-                lock.unlock()
+                Self.checkLock(pthread_rwlock_unlock(lock))
                 return
             }
             let descriptorToClose = descriptor
             descriptor = -1
             let pool = pool
             self.pool = nil
-            lock.unlock()
+            Self.checkLock(pthread_rwlock_unlock(lock))
             pool?.release(descriptorToClose, lease: self)
         }
     }
@@ -160,18 +179,14 @@ nonisolated final class ScanDirectoryDescriptorPool: @unchecked Sendable {
     ) throws -> OpenOutcome {
         try cancellationCheck()
         guard reserveDescriptor() else { return .fallback }
-        guard var result = parent.withDescriptor({ descriptor in
-            systemCalls.openChild(descriptor, name)
-        }) else {
+        guard var result = parent.openChild(named: name, using: systemCalls) else {
             releaseReservation()
             return .fallback
         }
         if result.descriptor < 0,
            Self.isFallbackError(result.errorCode),
            evictOneLease(excluding: parent),
-           let retriedResult = parent.withDescriptor({ descriptor in
-               systemCalls.openChild(descriptor, name)
-           }) {
+           let retriedResult = parent.openChild(named: name, using: systemCalls) {
             result = retriedResult
         }
         guard result.descriptor >= 0 else {
