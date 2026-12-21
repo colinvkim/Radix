@@ -4,6 +4,64 @@ import Testing
 @testable import RadixCore
 
 struct ScanComparisonServiceTests {
+    /// A slash followed by a combining mark forms one `Character`, which must not
+    /// hide the file from comparison.
+    @Test
+    func testReportsFileWhoseNameStartsWithCombiningMark() async throws {
+        let file = makeTestFileNode(id: "/root/\u{301}a", name: "\u{301}a", size: 5)
+        let emptyRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [])
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [file])
+
+        let comparison = try await ScanComparisonService().compare(
+            before: makeTestSnapshot(root: emptyRoot, store: FileTreeStore(root: emptyRoot)),
+            after: makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [file]]))
+        )
+
+        #expect(comparison.rows.map(\.relativePath) == ["\u{301}a"])
+    }
+
+    /// Large trees are matched in parallel pieces, by position where possible.
+    /// Here every clone group also credits a different member in the later scan.
+    @Test(arguments: ["/root", "/elsewhere/copy"])
+    func testLargeTreesWithReassignedClonesReportOnlyRealChanges(laterRoot: String) async throws {
+        func snapshot(rootID: String, isLater: Bool) -> ScanSnapshot {
+            var childrenByID: [String: [FileNodeRecord]] = [:]
+            let folders = (0..<200).map { folder -> FileNodeRecord in
+                let folderID = "\(rootID)/folder-\(folder)"
+                var files = (0..<120).map { file -> FileNodeRecord in
+                    // Members 2n and 2n + 1 share 100 bytes, credited to one of them.
+                    let isOwner = file.isMultiple(of: 2) != isLater
+                    let inode = UInt64(folder * 1_000 + file + 1)
+                    return makeTestFileNode(
+                        id: "\(folderID)/file-\(file)", name: "file-\(file)", size: isOwner ? 100 : 0,
+                        unduplicatedAllocatedSize: 100, dataAllocatedSize: 100,
+                        fileIdentity: FileIdentity(device: 1, inode: inode),
+                        cloneIdentity: CloneIdentity(device: 1, cloneID: UInt64(folder * 1_000 + file / 2 + 1))
+                    )
+                }
+                if isLater, folder == 150 {
+                    files.append(makeTestFileNode(id: "\(folderID)/new", name: "new", size: 7))
+                }
+                childrenByID[folderID] = files
+                return makeTestDirectoryNode(id: folderID, name: "folder-\(folder)", children: files)
+            }
+            // A different order defeats matching by position.
+            let ordered = isLater ? Array(folders.reversed()) : folders
+            childrenByID[rootID] = ordered
+            let root = makeTestDirectoryNode(id: rootID, name: "root", children: ordered)
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: childrenByID))
+        }
+
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot(rootID: "/root", isLater: false),
+            after: snapshot(rootID: laterRoot, isLater: true)
+        )
+
+        #expect(comparison.rows.map(\.id) == ["added:folder-150/new"])
+        #expect(comparison.rows.first?.allocatedDelta == 7)
+        #expect(comparison.changeTree.rootPaths == ["folder-150"])
+    }
+
     @Test
     func testLogicalScopeComparesIdenticallyToMaterializedSubtree() async throws {
         let visible = makeTestFileNode(id: "/root/Home/file.bin", name: "file.bin", size: 25)
