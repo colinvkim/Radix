@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+import os
 
 @testable import RadixCore
 
@@ -124,8 +125,7 @@ struct ScanArchiveServiceTests {
         #expect(importedSnapshot.scanWarnings.map(\.path) == snapshot.scanWarnings.map(\.path))
         #expect(importedSnapshot.scanOptions == snapshot.scanOptions)
         #expect(importedSnapshot.volumeCapacity == snapshot.volumeCapacity)
-        #expect(importResult.manifest.integrity.domain == .decodedSectionBytes)
-        #expect(importResult.manifest.integrity.topology != nil)
+        #expect(importResult.manifest.integrity.domain == .storedSectionBytes)
         #expect(importResult.manifest.integrity.warnings != nil)
         #expect(importResult.manifest.integrity.stats != nil)
         #expect(importResult.manifest.snapshot.scanOptions == snapshot.scanOptions)
@@ -175,7 +175,7 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: snapshot,
             to: archiveURL,
-            options: ScanArchiveExportOptions(appVersion: "Tests")
+            options: ScanArchiveExportOptions(appVersion: "Tests", formatVersion: 5)
         )
 
         let manifestURL = archiveURL.appending(path: "manifest.json")
@@ -186,7 +186,7 @@ struct ScanArchiveServiceTests {
         )
         let nodesData = try Data(contentsOf: archiveURL.appending(path: manifest.sections.nodes))
         let topologyData = try Data(
-            contentsOf: archiveURL.appending(path: manifest.sections.topology)
+            contentsOf: archiveURL.appending(path: #require(manifest.sections.topology))
         )
 
         #expect(manifest.formatVersion == 5)
@@ -207,14 +207,14 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: snapshot,
             to: archiveURL,
-            options: ScanArchiveExportOptions(appVersion: "Tests")
+            options: ScanArchiveExportOptions(appVersion: "Tests", formatVersion: 5)
         )
         let manifest = try readManifest(from: archiveURL)
         try FileManager.default.removeItem(
             at: archiveURL.appending(path: manifest.sections.nodes)
         )
         try FileManager.default.removeItem(
-            at: archiveURL.appending(path: manifest.sections.topology)
+            at: archiveURL.appending(path: #require(manifest.sections.topology))
         )
 
         let preview = try await service.previewSnapshot(from: archiveURL)
@@ -225,97 +225,50 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
-    func testVersionFourAndFiveRoundTripsAreSemanticallyEquivalent() async throws {
+    func testRoundTripsAreSemanticallyEquivalentAcrossVersions() async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
-        let versionFourURL = try makeTemporaryArchiveURL()
-        let versionFiveURL = try makeTemporaryArchiveURL()
-
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: versionFourURL,
-            options: versionFourOptions(appVersion: "Tests")
-        )
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: versionFiveURL,
-            options: ScanArchiveExportOptions(appVersion: "Tests")
-        )
-        let versionFour = try await service.importSnapshot(from: versionFourURL)
-        let versionFive = try await service.importSnapshot(from: versionFiveURL)
-
-        #expect(versionFour.manifest.formatVersion == 4)
-        #expect(versionFive.manifest.formatVersion == 5)
-        assertEquivalentSnapshots(versionFour.snapshot, versionFive.snapshot)
-
-        let forward = try await ScanComparisonService().compare(
-            before: versionFour.snapshot,
-            after: versionFive.snapshot
-        )
-        let reverse = try await ScanComparisonService().compare(
-            before: versionFive.snapshot,
-            after: versionFour.snapshot
+        let current = try await exportAndImport(
+            snapshot, formatVersion: ScanArchiveService.currentFormatVersion, service: service
         )
 
-        #expect(forward.rows.isEmpty)
-        #expect(reverse.rows.isEmpty)
-        #expect(forward.summary.allocatedDelta == 0)
-        #expect(reverse.summary.allocatedDelta == 0)
-        #expect(forward.summary.fileCountDelta == 0)
-        #expect(reverse.summary.fileCountDelta == 0)
-        #expect(forward.coverage == reverse.coverage)
-        #expect(forward.changeTree == reverse.changeTree)
+        for formatVersion in [4, 5] {
+            let older = try await exportAndImport(snapshot, formatVersion: formatVersion, service: service)
+            assertEquivalentSnapshots(older, current)
+
+            let forward = try await ScanComparisonService().compare(before: older, after: current)
+            let reverse = try await ScanComparisonService().compare(before: current, after: older)
+            #expect(forward.rows.isEmpty)
+            #expect(reverse.rows.isEmpty)
+            #expect(forward.summary.allocatedDelta == 0)
+            #expect(reverse.summary.allocatedDelta == 0)
+            #expect(forward.summary.fileCountDelta == 0)
+            #expect(reverse.summary.fileCountDelta == 0)
+            #expect(forward.coverage == reverse.coverage)
+            #expect(forward.changeTree == reverse.changeTree)
+        }
     }
 
-    @Test
-    func testCrossVersionComparisonMatchesSameVersionBaseline() async throws {
+    @Test(arguments: [(4, 5), (5, 4), (4, 6), (6, 4), (5, 6), (6, 5), (6, 6)])
+    func testCrossVersionComparisonMatchesSameVersionBaseline(beforeVersion: Int, afterVersion: Int) async throws {
         let service = ScanArchiveService()
         let beforeSnapshot = makeArchiveSnapshot()
         let removedID = "/archive/folder/résource-文件-🙂.bin"
         let afterSnapshot = try #require(beforeSnapshot.removingNode(id: removedID))
 
-        let beforeFour = try await exportAndImport(
-            beforeSnapshot,
-            formatVersion: 4,
-            service: service
-        )
-        let afterFour = try await exportAndImport(
-            afterSnapshot,
-            formatVersion: 4,
-            service: service
-        )
-        let beforeFive = try await exportAndImport(
-            beforeSnapshot,
-            formatVersion: 5,
-            service: service
-        )
-        let afterFive = try await exportAndImport(
-            afterSnapshot,
-            formatVersion: 5,
-            service: service
-        )
-
         let baseline = try await ScanComparisonService().compare(
-            before: beforeFour,
-            after: afterFour
+            before: exportAndImport(beforeSnapshot, formatVersion: 4, service: service),
+            after: exportAndImport(afterSnapshot, formatVersion: 4, service: service)
         )
-        let fourToFive = try await ScanComparisonService().compare(
-            before: beforeFour,
-            after: afterFive
-        )
-        let fiveToFour = try await ScanComparisonService().compare(
-            before: beforeFive,
-            after: afterFour
+        let mixed = try await ScanComparisonService().compare(
+            before: exportAndImport(beforeSnapshot, formatVersion: beforeVersion, service: service),
+            after: exportAndImport(afterSnapshot, formatVersion: afterVersion, service: service)
         )
 
-        #expect(fourToFive.rows == baseline.rows)
-        #expect(fiveToFour.rows == baseline.rows)
-        #expect(fourToFive.summary == baseline.summary)
-        #expect(fiveToFour.summary == baseline.summary)
-        #expect(fourToFive.coverage == baseline.coverage)
-        #expect(fiveToFour.coverage == baseline.coverage)
-        #expect(fourToFive.changeTree == baseline.changeTree)
-        #expect(fiveToFour.changeTree == baseline.changeTree)
+        #expect(mixed.rows == baseline.rows)
+        #expect(mixed.summary == baseline.summary)
+        #expect(mixed.coverage == baseline.coverage)
+        #expect(mixed.changeTree == baseline.changeTree)
     }
 
     @Test
@@ -387,10 +340,10 @@ struct ScanArchiveServiceTests {
             _ = try await service.export(
                 snapshot: makeLargeArchiveSnapshot(childCount: childCount),
                 to: archiveURL,
-                options: ScanArchiveExportOptions()
+                options: ScanArchiveExportOptions(formatVersion: 5)
             )
             let manifest = try readManifest(from: archiveURL)
-            let sectionName = section == .nodes ? manifest.sections.nodes : manifest.sections.topology
+            let sectionName = section == .nodes ? manifest.sections.nodes : try #require(manifest.sections.topology)
             let sectionURL = archiveURL.appending(path: sectionName)
             var data = try Data(contentsOf: sectionURL)
             switch mutation {
@@ -434,13 +387,13 @@ struct ScanArchiveServiceTests {
             _ = try await service.export(
                 snapshot: makeArchiveSnapshot(),
                 to: archiveURL,
-                options: ScanArchiveExportOptions()
+                options: ScanArchiveExportOptions(formatVersion: 5)
             )
             let manifest = try readManifest(from: archiveURL)
             let sectionName =
                 section == "nodes"
                 ? manifest.sections.nodes
-                : manifest.sections.topology
+                : try #require(manifest.sections.topology)
             try FileManager.default.removeItem(
                 at: archiveURL.appending(path: sectionName)
             )
@@ -461,7 +414,7 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: makeArchiveSnapshot(),
             to: archiveURL,
-            options: ScanArchiveExportOptions()
+            options: ScanArchiveExportOptions(formatVersion: 5)
         )
         let statsURL = archiveURL.appending(path: "stats.json")
         try rewriteJSONObject(at: statsURL) { object in
@@ -494,7 +447,7 @@ struct ScanArchiveServiceTests {
             _ = try await service.export(
                 snapshot: makeArchiveSnapshot(),
                 to: archiveURL,
-                options: ScanArchiveExportOptions()
+                options: ScanArchiveExportOptions(formatVersion: 5)
             )
             let manifestURL = archiveURL.appending(path: "manifest.json")
             try rewriteJSONObject(at: manifestURL) { object in
@@ -524,7 +477,7 @@ struct ScanArchiveServiceTests {
             _ = try await service.export(
                 snapshot: makeArchiveSnapshot(),
                 to: archiveURL,
-                options: ScanArchiveExportOptions()
+                options: ScanArchiveExportOptions(formatVersion: 5)
             )
             let manifestURL = archiveURL.appending(path: "manifest.json")
             try rewriteJSONObject(at: manifestURL) { object in
@@ -565,7 +518,7 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: makeArchiveSnapshot(),
             to: archiveURL,
-            options: ScanArchiveExportOptions()
+            options: ScanArchiveExportOptions(formatVersion: 5)
         )
         let warningsURL = archiveURL.appending(path: "warnings.json")
         let originalData = try Data(contentsOf: warningsURL)
@@ -592,10 +545,10 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: makeArchiveSnapshot(),
             to: archiveURL,
-            options: ScanArchiveExportOptions()
+            options: ScanArchiveExportOptions(formatVersion: 5)
         )
         let manifest = try readManifest(from: archiveURL)
-        let topologyURL = archiveURL.appending(path: manifest.sections.topology)
+        let topologyURL = try archiveURL.appending(path: #require(manifest.sections.topology))
         let oversizedDecodedData = Data(repeating: 0x20, count: 128 * 1_024)
         let checksum = try writeSection(
             oversizedDecodedData,
@@ -624,7 +577,7 @@ struct ScanArchiveServiceTests {
         _ = try await service.export(
             snapshot: makeArchiveSnapshot(),
             to: archiveURL,
-            options: ScanArchiveExportOptions()
+            options: ScanArchiveExportOptions(formatVersion: 5)
         )
         let manifest = try readManifest(from: archiveURL)
         let nodesURL = archiveURL.appending(path: manifest.sections.nodes)
@@ -1176,7 +1129,7 @@ struct ScanArchiveServiceTests {
     func testExportRejectsUnsupportedInternalFormatVersions() async throws {
         let service = ScanArchiveService()
 
-        for formatVersion in [3, 6] {
+        for formatVersion in [3, 7] {
             let archiveURL = try makeTemporaryArchiveURL()
 
             do {
@@ -1239,8 +1192,8 @@ struct ScanArchiveServiceTests {
         }
     }
 
-    @Test
-    func testCancelledExportKeepsExistingArchiveAndRemovesTemporaryPackage() async throws {
+    @Test(arguments: [5, 6])
+    func testCancelledExportKeepsExistingArchiveAndRemovesTemporaryPackage(formatVersion: Int) async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
         let originalSnapshot = makeArchiveSnapshot()
@@ -1250,7 +1203,13 @@ struct ScanArchiveServiceTests {
             options: ScanArchiveExportOptions(appVersion: "Original")
         )
 
-        let progressReporter = ScanArchiveProgressReporter()
+        let reportedMessage = OSAllocatedUnfairLock<String?>(initialState: nil)
+        let progressReporter = ScanArchiveProgressReporter { progress in
+            guard progress.phase == .writingNodes else { return }
+            reportedMessage.withLock { $0 = progress.message }
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+        defer { progressReporter.finish() }
         let replacementSnapshot = makeLargeArchiveSnapshot(childCount: 20_000)
         let exportTask = Task {
             try await service.export(
@@ -1258,24 +1217,16 @@ struct ScanArchiveServiceTests {
                 to: archiveURL,
                 options: ScanArchiveExportOptions(
                     appVersion: "Cancelled",
+                    formatVersion: formatVersion,
                     progressReporter: progressReporter
                 )
             )
         }
-        defer {
-            progressReporter.finish()
-            exportTask.cancel()
-        }
 
-        let progress = try await waitForProgressPhase(.writingNodes, from: progressReporter)
-        exportTask.cancel()
-        #expect(progress.message == String(localized: "Writing node records"))
-
-        do {
-            _ = try await exportTask.value
-            Issue.record("Cancelled export should not replace existing archive.")
-        } catch is CancellationError {
+        await #expect(throws: CancellationError.self) {
+            try await exportTask.value
         }
+        #expect(reportedMessage.withLock { $0 } == String(localized: "Writing node records"))
 
         let preview = try await service.previewSnapshot(from: archiveURL)
         #expect(preview.appVersion == "Original")
@@ -1786,7 +1737,7 @@ struct ScanArchiveServiceTests {
         #expect(comparison.summary.grossIncreasedAllocatedSize == 50)
     }
 
-    @Test(arguments: [4, 5])
+    @Test(arguments: [4, 5, 6])
     func testWarningCoverageRoundTripsThroughArchive(formatVersion: Int) async throws {
         let file = makeTestFileNode(id: "/scan/file", name: "file", size: 10)
         let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [file])
@@ -1912,9 +1863,17 @@ struct ScanArchiveServiceTests {
         #expect(lhs.treeStore.rootID == rhs.treeStore.rootID, sourceLocation: sourceLocation)
         #expect(lhs.treeStore.childIDsByID == rhs.treeStore.childIDsByID, sourceLocation: sourceLocation)
         for nodeID in lhsNodeIDs {
-            #expect(
-                lhs.treeStore.node(id: nodeID) == rhs.treeStore.node(id: nodeID), "Node mismatch at \(nodeID)",
-                sourceLocation: sourceLocation)
+            let (lhsNode, rhsNode) = (lhs.treeStore.node(id: nodeID), rhs.treeStore.node(id: nodeID))
+            guard lhsNode?.isSynthetic == true, rhsNode?.isSynthetic == true else {
+                #expect(lhsNode == rhsNode, "Node mismatch at \(nodeID)", sourceLocation: sourceLocation)
+                continue
+            }
+            // Formats before version 6 forget whether a synthetic node's URL names a directory.
+            #expect(lhsNode?.url.path == rhsNode?.url.path, sourceLocation: sourceLocation)
+            #expect(lhsNode?.name == rhsNode?.name, sourceLocation: sourceLocation)
+            #expect(lhsNode?.isDirectory == rhsNode?.isDirectory, sourceLocation: sourceLocation)
+            #expect(lhsNode?.allocatedSize == rhsNode?.allocatedSize, sourceLocation: sourceLocation)
+            #expect(lhsNode?.logicalSize == rhsNode?.logicalSize, sourceLocation: sourceLocation)
         }
         #expect(
             lhs.aggregateStats.totalAllocatedSize == rhs.aggregateStats.totalAllocatedSize,
@@ -1997,28 +1956,6 @@ struct ScanArchiveServiceTests {
         )
         .filter { url in
             url.lastPathComponent.hasPrefix(tempPrefix) && url.lastPathComponent.hasSuffix(".tmp")
-        }
-    }
-
-    private func waitForProgressPhase(
-        _ phase: ScanArchiveProgressPhase,
-        from progressReporter: ScanArchiveProgressReporter
-    ) async throws -> ScanArchiveProgress {
-        try await withThrowingTaskGroup(of: ScanArchiveProgress.self) { group in
-            group.addTask {
-                for await progress in progressReporter.updates where progress.phase == phase {
-                    return progress
-                }
-                throw AsyncWaitError.streamFinished
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(2))
-                throw AsyncWaitError.timedOut
-            }
-
-            defer { group.cancelAll() }
-            guard let progress = try await group.next() else { throw AsyncWaitError.streamFinished }
-            return progress
         }
     }
 
@@ -2372,11 +2309,6 @@ struct ScanArchiveServiceTests {
         let rewrittenData = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         try rewrittenData.write(to: url, options: [.atomic])
     }
-}
-
-private enum AsyncWaitError: Error {
-    case streamFinished
-    case timedOut
 }
 
 private enum ArchiveTreeSection: String {

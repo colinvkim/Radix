@@ -916,7 +916,7 @@ extension PerformanceAuditBenchmarkTests {
         let store = FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: .dictionary(indexByNodeID),
             parentRawIndices: parentIndices,
             childSpans: childSpans,
             childIndices: childIndices,

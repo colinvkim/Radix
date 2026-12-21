@@ -17,7 +17,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
     private static let noParent = UInt32.max
 
     let rootIndex: FileTreeNodeIndex
-    let indexByNodeID: [String: FileTreeNodeIndex]
+    let nodeIDIndex: FileTreeNodeIDIndex
     let parentRawIndices: [UInt32]
     let childSpans: [FileTreeChildSpan]
     let childIndices: [FileTreeNodeIndex]
@@ -63,7 +63,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         }
 
         self.rootIndex = rootIndex
-        self.indexByNodeID = indexByNodeID
+        self.nodeIDIndex = .dictionary(indexByNodeID)
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -118,7 +118,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         }
 
         self.rootIndex = rootIndex
-        self.indexByNodeID = indexByNodeID
+        self.nodeIDIndex = .dictionary(indexByNodeID)
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -128,7 +128,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
     init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        indexByNodeID verifiedIndexByNodeID: [String: FileTreeNodeIndex]? = nil,
+        nodeIDIndex verifiedNodeIDIndex: FileTreeNodeIDIndex? = nil,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -141,10 +141,10 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         precondition(orderedNodeIndices.count == nodes.count, "Verified node order count does not match nodes.")
         precondition(childIndices.count == max(nodes.count - 1, 0), "Verified child index count does not match nodes.")
 
-        let indexByNodeID: [String: FileTreeNodeIndex]
-        if let verifiedIndexByNodeID {
-            precondition(verifiedIndexByNodeID.count == nodes.count, "Verified node index count does not match nodes.")
-            indexByNodeID = verifiedIndexByNodeID
+        let nodeIDIndex: FileTreeNodeIDIndex
+        if let verifiedNodeIDIndex {
+            precondition(verifiedNodeIDIndex.count == nodes.count, "Verified node index count does not match nodes.")
+            nodeIDIndex = verifiedNodeIDIndex
         } else {
             var rebuiltIndexByNodeID: [String: FileTreeNodeIndex] = [:]
             rebuiltIndexByNodeID.reserveCapacity(nodes.count)
@@ -155,11 +155,11 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
                 )
                 precondition(previous == nil, "Verified FileTreeStore contains duplicate node IDs.")
             }
-            indexByNodeID = rebuiltIndexByNodeID
+            nodeIDIndex = .dictionary(rebuiltIndexByNodeID)
         }
 
         self.rootIndex = rootIndex
-        self.indexByNodeID = indexByNodeID
+        self.nodeIDIndex = nodeIDIndex
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -168,14 +168,14 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
 
     private init(
         rootIndex: FileTreeNodeIndex,
-        indexByNodeID: [String: FileTreeNodeIndex],
+        nodeIDIndex: FileTreeNodeIDIndex,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
         orderedNodeIndices: [FileTreeNodeIndex]
     ) {
         self.rootIndex = rootIndex
-        self.indexByNodeID = indexByNodeID
+        self.nodeIDIndex = nodeIDIndex
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -223,7 +223,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
 
         return FileTreeTopologyArena(
             rootIndex: rootIndex,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: updatedChildIndices,
@@ -246,7 +246,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         precondition(updatedOrder.count == orderedNodeIndices.count)
         return FileTreeTopologyArena(
             rootIndex: rootIndex,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: updatedChildIndices,
@@ -635,7 +635,7 @@ nonisolated struct FileTreeStore: Sendable {
         self.init(
             verifiedRootIndex: rootIndex,
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: .dictionary(indexByNodeID),
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -648,7 +648,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        indexByNodeID: [String: FileTreeNodeIndex]? = nil,
+        nodeIDIndex: FileTreeNodeIDIndex? = nil,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -658,7 +658,7 @@ nonisolated struct FileTreeStore: Sendable {
         let topologyArena = FileTreeTopologyArena(
             verifiedRootIndex: rootIndex,
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -679,7 +679,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: inout [FileNodeRecord],
-        indexByNodeID: [String: FileTreeNodeIndex],
+        nodeIDIndex: FileTreeNodeIDIndex,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -688,7 +688,7 @@ nonisolated struct FileTreeStore: Sendable {
         let topologyArena = FileTreeTopologyArena(
             verifiedRootIndex: rootIndex,
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -1032,7 +1032,7 @@ nonisolated struct FileTreeStore: Sendable {
 
     nonisolated func nodeIndex(id: String?) -> FileTreeNodeIndex? {
         guard let id,
-              let index = topologyArena.indexByNodeID[id] else {
+              let index = topologyArena.nodeIDIndex.index(of: id, in: nodeRecords) else {
             return nil
         }
         guard let logicalScope else { return index }
@@ -1040,12 +1040,34 @@ nonisolated struct FileTreeStore: Sendable {
         return index
     }
 
+    /// Every node index is below this. A logical scope keeps its parent's indices,
+    /// so this can exceed `nodeCount`.
+    nonisolated var nodeIndexUpperBound: Int { nodeRecords.count }
+
     nonisolated func node(at index: FileTreeNodeIndex) -> FileNodeRecord? {
         let offset = Int(index.rawValue)
         guard nodeRecords.indices.contains(offset) else { return nil }
         guard let logicalScope else { return nodeRecords[offset] }
         guard logicalScope.membership.contains(index) else { return nil }
         return logicalScope.replacementRecords[index] ?? nodeRecords[offset]
+    }
+
+    /// Reads fields of a record in place. A whole record is expensive to copy, so
+    /// loops over large trees should prefer this to `node(at:)`.
+    @inline(__always)
+    nonisolated func withNode<Value>(
+        at index: FileTreeNodeIndex,
+        _ body: (UnsafePointer<FileNodeRecord>) throws -> Value
+    ) rethrows -> Value? {
+        let offset = Int(index.rawValue)
+        guard nodeRecords.indices.contains(offset) else { return nil }
+        if let logicalScope {
+            guard logicalScope.membership.contains(index) else { return nil }
+            if let replacement = logicalScope.replacementRecords[index] {
+                return try withUnsafePointer(to: replacement, body)
+            }
+        }
+        return try nodeRecords.withUnsafeBufferPointer { try body($0.baseAddress! + offset) }
     }
 
     /// Replaces existing records while preserving node membership and parent links.
@@ -1792,7 +1814,7 @@ nonisolated struct FileTreeStore: Sendable {
         let compactedTopology = FileTreeTopologyArena(
             verifiedRootIndex: compactedRootIndex,
             nodes: compactedNodes,
-            indexByNodeID: compactedIndexByNodeID,
+            nodeIDIndex: .dictionary(compactedIndexByNodeID),
             parentRawIndices: compactedParentRawIndices,
             childSpans: compactedChildSpans,
             childIndices: compactedChildIndices,
@@ -1812,7 +1834,7 @@ nonisolated struct FileTreeStore: Sendable {
         let root = root
         return FileNodeRecord(
             id: root.id,
-            url: root.url,
+            url: root.explicitURL,
             name: root.name,
             isDirectory: root.isDirectory,
             isSymbolicLink: root.isSymbolicLink,
@@ -2296,7 +2318,7 @@ nonisolated struct FileTreeStore: Sendable {
         return FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: indexByNodeID.map(FileTreeNodeIDIndex.dictionary),
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -2479,7 +2501,7 @@ nonisolated struct FileTreeStore: Sendable {
     ) -> FileNodeRecord {
         return FileNodeRecord(
             id: node.id,
-            url: node.url,
+            url: node.explicitURL,
             name: node.name,
             isDirectory: node.isDirectory,
             isSymbolicLink: node.isSymbolicLink,
