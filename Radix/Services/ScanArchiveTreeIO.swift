@@ -35,6 +35,7 @@ extension ScanArchiveService {
         // Write in batches so a large export never holds every frame in memory.
         let batchSize = max(ProcessInfo.processInfo.activeProcessorCount, 1) * 4
 
+        var expansion = ScanArchiveTreeLayout.Expansion()
         var hasher = SHA256()
         func write(_ data: Data) throws {
             hasher.update(data: data)
@@ -56,13 +57,14 @@ extension ScanArchiveService {
             let batchCount = min(batchSize, frameCount - batchStart)
             let frames = try ParallelWork.map(count: batchCount, cancellation: cancellation) { offset in
                 let start = (batchStart + offset) * nodeCountPerFrame
-                return try Self.encodedFrame(
-                    treeStore,
-                    nodeIndices: order[start..<min(start + nodeCountPerFrame, order.count)]
-                )
+                let nodeIndices = order[start..<min(start + nodeCountPerFrame, order.count)]
+                return (nodeCount: nodeIndices.count, encoded: try Self.encodedFrame(treeStore, nodeIndices: nodeIndices))
             }
-            for frame in frames {
-                try write(frame)
+            for (nodeCount, frame) in frames {
+                try expansion.addFrame(
+                    nodeCount: nodeCount, columnByteCount: frame.columnByteCount, pathByteCount: frame.pathByteCount
+                )
+                try write(frame.data)
             }
             reportProgress(min((batchStart + batchCount) * nodeCountPerFrame, order.count))
         }
@@ -100,8 +102,9 @@ extension ScanArchiveService {
     private static func encodedFrame(
         _ treeStore: FileTreeStore,
         nodeIndices: ArraySlice<FileTreeNodeIndex>
-    ) throws -> Data {
+    ) throws -> (data: Data, columnByteCount: Int, pathByteCount: Int) {
         var encoder = ScanArchiveFrameEncoder()
+        var pathByteCount = 0
         var prefixParentIndex: FileTreeNodeIndex?
         var parentPrefix: [UInt8]?
         for nodeIndex in nodeIndices {
@@ -115,6 +118,7 @@ extension ScanArchiveService {
                 parentPrefix = parent.flatMap { $0.isSynthetic ? nil : pathPrefix(forParentID: $0.id) }
                 prefixParentIndex = parentIndex
             }
+            pathByteCount += node.id.utf8.count
             encoder.append(
                 node,
                 childCount: treeStore.childIndices(of: nodeIndex).count,
@@ -123,7 +127,8 @@ extension ScanArchiveService {
             )
         }
         var scratch: [UInt8] = []
-        return try encoder.finish(scratch: &scratch)
+        let columnByteCount = encoder.columnByteCount
+        return (try encoder.finish(scratch: &scratch), columnByteCount, pathByteCount)
     }
 
     fileprivate static func pathPrefix(forParentID id: String) -> [UInt8] {
@@ -143,10 +148,10 @@ extension ScanArchiveService {
         let cancellation = ParallelCancellation()
         return try await withTaskCancellationHandler {
             do {
-                let storedFrames = try Self.storedFrames(at: url, expectedNodeCount: manifest.snapshot.nodeCount)
                 return try readTree(
-                    section: Data(contentsOf: url),
-                    storedFrames: storedFrames,
+                    section: Self.loadTreeSection(
+                        at: url, expectedNodeCount: manifest.snapshot.nodeCount, cancellation: cancellation
+                    ),
                     manifest: manifest,
                     cancellation: cancellation,
                     progressReporter: progressReporter
@@ -163,21 +168,35 @@ extension ScanArchiveService {
         }
     }
 
-    private static func storedFrames(at url: URL, expectedNodeCount: Int) throws -> [ScanArchiveStoredFrame] {
+    /// Loads the section once its headers account for the whole file. Both steps
+    /// use one handle and the length found first, whatever happens to the file.
+    static func loadTreeSection(
+        at url: URL,
+        expectedNodeCount: Int,
+        cancellation: ParallelCancellation
+    ) throws -> Data {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        return try ScanArchiveStoredFrame.frames(
-            sectionByteCount: Int(handle.seekToEnd()),
-            expectedNodeCount: expectedNodeCount
-        ) { range in
+        let byteCount = Int(try handle.seekToEnd())
+        _ = try ScanArchiveStoredFrame.frames(sectionByteCount: byteCount, expectedNodeCount: expectedNodeCount) { range in
+            try cancellation.check()
             try handle.seek(toOffset: UInt64(range.lowerBound))
             return try handle.read(upToCount: range.count) ?? Data()
         }
+
+        try handle.seek(toOffset: 0)
+        var section = Data(capacity: byteCount)
+        while section.count < byteCount {
+            try cancellation.check()
+            let chunk = try handle.read(upToCount: min(byteCount - section.count, 8 * 1_024 * 1_024))
+            guard let chunk, !chunk.isEmpty else { throw ScanArchiveSectionStreamError.truncated }
+            section.append(chunk)
+        }
+        return section
     }
 
     private func readTree(
         section: Data,
-        storedFrames: [ScanArchiveStoredFrame],
         manifest: ScanArchiveDocument,
         cancellation: ParallelCancellation,
         progressReporter: ScanArchiveProgressReporter?
@@ -191,7 +210,7 @@ extension ScanArchiveService {
         let columns = try section.withUnsafeBytes { bytes in
             try ScanArchiveTreeColumns(
                 section: bytes.bindMemory(to: UInt8.self),
-                storedFrames: storedFrames,
+                expectedNodeCount: manifest.snapshot.nodeCount,
                 expectedChecksum: manifest.integrity.nodes,
                 cancellation: cancellation
             )
@@ -321,13 +340,15 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
 
     init(
         section: UnsafeBufferPointer<UInt8>,
-        storedFrames: [ScanArchiveStoredFrame],
+        expectedNodeCount: Int,
         expectedChecksum: String,
         cancellation: ParallelCancellation
     ) throws {
-        // The file may have changed since its headers were read.
-        guard section.count == storedFrames.last?.storedRanges.last?.upperBound else {
-            throw ScanArchiveSectionStreamError.truncated
+        let storedFrames = try ScanArchiveStoredFrame.frames(
+            sectionByteCount: section.count,
+            expectedNodeCount: expectedNodeCount
+        ) { range in
+            Data(UnsafeBufferPointer(rebasing: section[range]))
         }
         var frameStarts: [Int] = []
         var nodeCount = 0
@@ -377,7 +398,8 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         var descendantFileCounts = columns.reader(.descendantFileCounts)
         var nameLengths = columns.reader(.nameLengths)
         var locations = columns.reader(.explicitLocations)
-        let nameByteCount = columns.bytes(.names).count
+        let names = columns.bytes(.names)
+        let nameByteCount = names.count
         var nameEnd = 0
         var explicitLocations: [Int: ExplicitLocation] = [:]
 
@@ -417,7 +439,11 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
             storage.flags[node] = flags
 
             let nameLength: Int = try nameLengths.readInteger()
-            guard nameLength <= nameByteCount - nameEnd else { throw ScanArchiveSectionStreamError.corrupted }
+            // A name may not start inside a character of the previous one.
+            guard nameLength <= nameByteCount - nameEnd,
+                  nameLength == 0 || !UTF8.isContinuation(names[nameEnd]) else {
+                throw ScanArchiveSectionStreamError.corrupted
+            }
             nameEnd += nameLength
             storage.nameEnds[node] = UInt32(nameEnd)
 
@@ -429,6 +455,7 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                 explicitLocations[node] = ExplicitLocation(name: try locations.readString())
             }
         }
+        guard ScanArchiveColumnReader.isValidUTF8(names) else { throw ScanArchiveSectionStreamError.corrupted }
         guard childCounts.isAtEnd, logicalSizes.isAtEnd, allocatedSizes.isAtEnd,
               descendantFileCounts.isAtEnd, nameLengths.isAtEnd, locations.isAtEnd,
               nameEnd == nameByteCount else {

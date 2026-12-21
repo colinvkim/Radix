@@ -176,7 +176,15 @@ struct ScanArchiveTreeFormatTests {
             lastModified: nil, isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false,
             isAutoSummarized: false
         )
-        let children = [synthetic, mismatched]
+        // Containment must recognize the slash before a combining mark.
+        let markName = "\u{301}link"
+        let mismatchedMark = FileNodeRecord(
+            id: "/scan/\(markName)", url: URL(filePath: "/scan/\(markName)", directoryHint: .isDirectory),
+            name: markName, isDirectory: false, isSymbolicLink: true, allocatedSize: 0, logicalSize: 1,
+            descendantFileCount: 0, lastModified: nil, isPackage: false, isAccessible: true, isSelfAccessible: true,
+            isSynthetic: false, isAutoSummarized: false
+        )
+        let children = [synthetic, mismatched, mismatchedMark]
         let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: children)
         let store = FileTreeStore(root: root, childrenByID: [root.id: children])
 
@@ -298,14 +306,83 @@ struct ScanArchiveTreeFormatTests {
         // The stream holds one byte more than the header says.
         var shortened = original
         replacing(&shortened, at: decodedCountOffset, with: decodedCount - 1)
+        // Bytes follow the end marker, one or enough for a whole other stream.
+        let extended = [1, 64].map { extraByteCount in
+            var extended = original
+            extended.insert(contentsOf: Data(count: extraByteCount), at: payloadEnd)
+            replacing(&extended, at: decodedCountOffset + 4, with: storedCount + extraByteCount)
+            return extended
+        }
         // The stream lacks its end marker, although all of its output is there.
         var unfinished = original
         unfinished.remove(at: payloadEnd - 1)
         replacing(&unfinished, at: decodedCountOffset + 4, with: storedCount - 1)
 
-        for tree in [shortened, unfinished] {
+        for tree in [shortened, unfinished] + extended {
             try replaceTree(tree, in: archiveURL)
             await #expect(throws: ScanArchiveError.self) { try await service.importSnapshot(from: archiveURL) }
+        }
+    }
+
+    /// Repairing these bytes would silently rename the files.
+    @Test
+    func testRejectsNamesThatAreNotUTF8() async throws {
+        let names = ["ab\u{E9}", "\u{E9}cd", "ef"]
+        let files = names.map { makeTestFileNode(id: "/scan/\($0)", name: $0, size: 1) }
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: files)
+        let archiveURL = try makeArchiveURL()
+        let store = FileTreeStore(root: root, childrenByID: [root.id: files])
+        _ = try await service.export(snapshot: makeTestSnapshot(root: root, store: store), to: archiveURL, options: .init())
+        let original = try Data(contentsOf: archiveURL.appending(path: "tree.bin"))
+        let stored = Data(("scan" + names.joined()).utf8)
+        let nameRange = try #require(original.range(of: stored))
+
+        var invalid = original
+        invalid[nameRange.upperBound - 1] = 0xFF
+        // Lengths 4, 3, 5, 2 cut the first name inside its last character.
+        var split = original
+        let lengths = try #require(original.range(of: Data([4, 4, 4, 2])))
+        split.replaceSubrange(lengths, with: [4, 3, 5, 2])
+
+        for tree in [invalid, split] {
+            try replaceTree(tree, in: archiveURL)
+            await #expect(throws: ScanArchiveError.self) { try await service.importSnapshot(from: archiveURL) }
+        }
+        try replaceTree(original, in: archiveURL)
+        _ = try await service.importSnapshot(from: archiveURL)
+    }
+
+    @Test
+    func testExportStopsAtTheLimitsOfImport() throws {
+        let limit = ScanArchiveTreeLayout.maximumExpandedByteCount(nodeCount: 30)
+        for isPath in [true, false] {
+            var expansion = ScanArchiveTreeLayout.Expansion()
+            func add(_ byteCount: Int) throws {
+                try expansion.addFrame(
+                    nodeCount: 10, columnByteCount: isPath ? 0 : byteCount, pathByteCount: isPath ? byteCount : 0
+                )
+            }
+            try add(limit / 2)
+            try add(limit / 4)
+            try add(limit - limit / 2 - limit / 4)
+            #expect(throws: ScanArchiveError.self) { try add(4_096 * 10 + 1) }
+        }
+    }
+
+    @Test
+    func testLoadingTreeSectionStopsWhenCancelled() async throws {
+        let archiveURL = try makeArchiveURL()
+        _ = try await service.export(snapshot: makeWideSnapshot(fileCount: 100), to: archiveURL, options: .init())
+        let treeURL = archiveURL.appending(path: "tree.bin")
+        let cancellation = ParallelCancellation()
+        let section = try ScanArchiveService.loadTreeSection(
+            at: treeURL, expectedNodeCount: 101, cancellation: cancellation
+        )
+        #expect(try section == Data(contentsOf: treeURL))
+
+        cancellation.cancel()
+        #expect(throws: CancellationError.self) {
+            try ScanArchiveService.loadTreeSection(at: treeURL, expectedNodeCount: 101, cancellation: cancellation)
         }
     }
 

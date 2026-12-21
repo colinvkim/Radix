@@ -28,6 +28,24 @@ nonisolated enum ScanArchiveTreeLayout {
         1_024 * 1_024 * 1_024 + nodeCount * 4_096
     }
 
+    /// Holds an export to the limits of an import, so that it cannot succeed with
+    /// an archive that would never open again.
+    struct Expansion {
+        private var nodeCount = 0
+        private var columnByteCount = 0
+        private var pathByteCount = 0
+
+        mutating func addFrame(nodeCount: Int, columnByteCount: Int, pathByteCount: Int) throws {
+            self.nodeCount += nodeCount
+            self.columnByteCount += columnByteCount
+            self.pathByteCount += pathByteCount
+            guard max(self.columnByteCount, self.pathByteCount)
+                    <= maximumExpandedByteCount(nodeCount: self.nodeCount) else {
+                throw ScanArchiveError.nodes(localized: "node record is too large")
+            }
+        }
+    }
+
     enum Column: Int, CaseIterable, Sendable {
         /// Three planes of `ScanArchiveNodeFlags` bytes.
         case flags
@@ -187,7 +205,18 @@ nonisolated struct ScanArchiveColumnReader {
     }
 
     mutating func readString() throws -> String {
-        String(decoding: try readBytes(count: readInteger()), as: UTF8.self)
+        let bytes = try readBytes(count: readInteger())
+        guard Self.isValidUTF8(bytes) else { throw ScanArchiveSectionStreamError.corrupted }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Decoding repairs invalid UTF-8, which would silently name another file.
+    static func isValidUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+        var string = String(decoding: bytes, as: UTF8.self)
+        return string.withUTF8 { decoded in
+            decoded.count == bytes.count
+                && (bytes.isEmpty || memcmp(decoded.baseAddress!, bytes.baseAddress!, bytes.count) == 0)
+        }
     }
 }
 
@@ -308,14 +337,15 @@ nonisolated final class ScanArchiveDecodedFrame: @unchecked Sendable {
         storage.deallocate()
     }
 
-    /// Succeeds only when a complete stream decodes to exactly `destinationCount`
-    /// bytes. `compression_decode_buffer` cannot tell that apart from output it cut off.
+    /// Succeeds only when the source is one complete stream that decodes to exactly
+    /// `destinationCount` bytes. `compression_decode_buffer` ignores what it cuts off.
     private static func decompress(
         _ source: UnsafePointer<UInt8>,
         count sourceCount: Int,
         into destination: UnsafeMutablePointer<UInt8>,
         count destinationCount: Int
     ) -> Bool {
+        guard sourceCount > 0 else { return false }
         var stream = compression_stream(
             dst_ptr: destination, dst_size: 0, src_ptr: source, src_size: 0, state: nil
         )
@@ -325,8 +355,16 @@ nonisolated final class ScanArchiveDecodedFrame: @unchecked Sendable {
         stream.dst_ptr = destination
         stream.dst_size = destinationCount
         stream.src_ptr = source
-        stream.src_size = sourceCount
-        // A decoder may fill the destination before it has read the end marker.
+        // The decoder reads ahead, so it does not reveal bytes after the end marker.
+        // Withholding the last byte does: no complete stream can end without it.
+        stream.src_size = sourceCount - 1
+        while stream.src_size > 0 {
+            let (sourceSize, destinationSize) = (stream.src_size, stream.dst_size)
+            guard compression_stream_process(&stream, 0) == COMPRESSION_STATUS_OK else { return false }
+            guard stream.src_size < sourceSize || stream.dst_size < destinationSize else { break }
+        }
+        stream.src_size += 1
+        // The destination may fill up before the decoder has read the end marker.
         while true {
             let (sourceSize, destinationSize) = (stream.src_size, stream.dst_size)
             switch compression_stream_process(&stream, Int32(COMPRESSION_STREAM_FINALIZE.rawValue)) {
@@ -355,6 +393,9 @@ nonisolated struct ScanArchiveFrameEncoder {
 
     private var columns = Array(repeating: ScanArchiveColumnWriter(), count: Column.allCases.count)
     private var flags: [ScanArchiveNodeFlags] = []
+
+    /// The size of the frame's columns before compression.
+    var columnByteCount: Int { columns.reduce(flags.count * 3) { $0 + $1.bytes.count } }
     private var previousDate: UInt64 = 0
     private var previousInode: UInt64 = 0
     private var volume: ScanArchiveVolume?
