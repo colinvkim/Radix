@@ -538,9 +538,11 @@ struct ScanModelTests {
                 docs.id: [docsFile],
                 library.id: [cacheFile],
             ])
+        // A slash followed by a combining mark forms one `Character`.
+        let markWarning = ScanWarning(path: "/root/Documents/\u{301}private", message: "mark", category: .permissionDenied)
         let docsWarning = ScanWarning(path: "/root/Documents/private", message: "docs", category: .permissionDenied)
         let libraryWarning = ScanWarning(path: "/root/Library/private", message: "library", category: .permissionDenied)
-        let snapshot = makeSnapshot(root: root, treeStore: treeStore, warnings: [docsWarning, libraryWarning])
+        let snapshot = makeSnapshot(root: root, treeStore: treeStore, warnings: [docsWarning, markWarning, libraryWarning])
         let docsTarget = ScanTarget(url: docs.url)
 
         let scopedSnapshot = try #require(snapshot.scoped(to: docsTarget))
@@ -554,7 +556,7 @@ struct ScanModelTests {
         #expect(scopedSnapshot.treeStore.node(id: library.id) == nil)
         #expect(scopedSnapshot.aggregateStats.totalAllocatedSize == docs.allocatedSize)
         #expect(scopedSnapshot.aggregateStats.fileCount == 1)
-        #expect(scopedSnapshot.scanWarnings.map(\.path) == [docsWarning.path])
+        #expect(scopedSnapshot.scanWarnings.map(\.path) == [docsWarning.path, markWarning.path])
     }
 
     @Test

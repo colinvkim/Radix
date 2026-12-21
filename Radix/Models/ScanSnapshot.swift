@@ -523,7 +523,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
 
     private nonisolated static func path(_ path: String, isContainedIn rootPath: String) -> Bool {
         guard rootPath != "/" else { return true }
-        return path == rootPath || path.hasPrefix(rootPath + "/")
+        return path == rootPath || FilePathContainment.remainder(of: path, below: rootPath) != nil
     }
 
     private nonisolated func reconcilingVolumeCapacity() -> ScanSnapshot {

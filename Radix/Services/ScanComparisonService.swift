@@ -714,43 +714,16 @@ nonisolated struct ScanComparisonService: Sendable {
     }
 
     static func relativePath(for nodeID: String, rootID: String) -> String? {
-        if let prefixLength = rootPrefixLength(of: nodeID, rootID: rootID) {
-            let path = nodeID.utf8.dropFirst(prefixLength)
-            return path.isEmpty ? nil : String(Substring(path))
-        }
-        guard nodeID != rootID else { return nil }
-
-        if rootID == "/" {
-            let relativePath = nodeID.trimmingPrefix("/")
-            return relativePath.isEmpty ? nil : relativePath
-        }
-
-        let rootPrefix = rootID.hasSuffix("/") ? rootID : rootID + "/"
-        guard nodeID.hasPrefix(rootPrefix) else { return nil }
-        let relativePath = String(nodeID.dropFirst(rootPrefix.count))
-        return relativePath.isEmpty ? nil : relativePath
+        guard let path = FilePathContainment.remainder(of: nodeID, below: rootID), !path.isEmpty else { return nil }
+        return String(path)
     }
 
     /// Whether `relativePath(for:rootID:)` has a value, without building it.
     static func isBelowRoot(_ nodeID: some StringProtocol, rootID: String) -> Bool {
-        if let prefixLength = rootPrefixLength(of: nodeID, rootID: rootID) {
+        if let prefixLength = FilePathContainment.exactPrefixLength(of: nodeID, below: rootID) {
             return nodeID.utf8.count > prefixLength
         }
         return relativePath(for: String(nodeID), rootID: rootID) != nil
-    }
-
-    /// The length of the root and its separator when `nodeID` starts with those
-    /// exact bytes. IDs may still match by canonical equivalence when it doesn't.
-    private static func rootPrefixLength(of nodeID: some StringProtocol, rootID: String) -> Int? {
-        let slash = UInt8(ascii: "/")
-        return nodeID.utf8.withContiguousStorageIfAvailable { path in
-            rootID.utf8.withContiguousStorageIfAvailable { root -> Int? in
-                guard let rootBytes = root.baseAddress, path.count >= root.count,
-                      memcmp(path.baseAddress!, rootBytes, root.count) == 0 else { return nil }
-                if root.last == slash { return root.count }
-                return path.count > root.count && path[root.count] == slash ? root.count + 1 : nil
-            } ?? nil
-        } ?? nil
     }
 
     private static func visibleTopLevelPaths(
@@ -1306,13 +1279,6 @@ nonisolated extension String {
     /// `Character`, so splitting by character would join such a name to its parent.
     var pathComponents: [Substring] {
         utf8.split(separator: UInt8(ascii: "/")).map { Substring($0) }
-    }
-}
-
-private nonisolated extension String {
-    func trimmingPrefix(_ prefix: String) -> String {
-        guard hasPrefix(prefix) else { return self }
-        return String(dropFirst(prefix.count))
     }
 }
 

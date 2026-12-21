@@ -159,7 +159,6 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
             return try ScanComparisonRowComparator.sorted(rows, using: sortOrder, cancellationCheck: cancellationCheck)
         }
 
-        let descendantPrefix = prefix + "/"
         var filteredRows: [ScanComparisonRow] = []
         filteredRows.reserveCapacity(rows.count)
         for (offset, row) in rows.enumerated() {
@@ -167,10 +166,8 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
                 try cancellationCheck()
             }
             guard changeKinds.contains(row.kind) else { continue }
-            // Bytes also match names that start with a combining mark, which joins the slash.
             guard prefix.isEmpty || row.relativePath == prefix
-                    || row.relativePath.utf8.starts(with: descendantPrefix.utf8)
-                    || row.relativePath.hasPrefix(descendantPrefix) else {
+                    || FilePathContainment.remainder(of: row.relativePath, below: prefix) != nil else {
                 continue
             }
             guard !query.isEmpty else {
