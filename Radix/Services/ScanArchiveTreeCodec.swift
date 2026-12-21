@@ -198,19 +198,22 @@ nonisolated struct ScanArchiveStoredFrame: Sendable {
     let storedRanges: [Range<Int>]
     let decodedByteCounts: [Int]
 
-    /// Splits a section into frames without decompressing anything.
-    static func frames(in section: UnsafeBufferPointer<UInt8>, expectedNodeCount: Int) throws -> [Self] {
+    /// Splits a section into frames, reading only the headers through `read`, so
+    /// that a file is known to be plausible before any of it is loaded.
+    static func frames(
+        sectionByteCount: Int,
+        expectedNodeCount: Int,
+        read: (Range<Int>) throws -> Data
+    ) throws -> [Self] {
         let columnCount = ScanArchiveTreeLayout.Column.allCases.count
-        guard section.count >= ScanArchiveTreeLayout.magic.count else {
-            throw ScanArchiveSectionStreamError.truncated
+        func bytes(at offset: Int, count: Int) throws -> Data {
+            guard sectionByteCount - offset >= count else { throw ScanArchiveSectionStreamError.truncated }
+            let data = try read(offset..<offset + count)
+            guard data.count == count else { throw ScanArchiveSectionStreamError.truncated }
+            return data
         }
-        guard section.prefix(ScanArchiveTreeLayout.magic.count).elementsEqual(ScanArchiveTreeLayout.magic) else {
+        guard try bytes(at: 0, count: ScanArchiveTreeLayout.magic.count) == ScanArchiveTreeLayout.magic else {
             throw ScanArchiveSectionStreamError.corrupted
-        }
-
-        func integer(at offset: Int) -> Int {
-            Int(UInt32(littleEndian: UnsafeRawPointer(section.baseAddress!)
-                .loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
         }
 
         var frames: [Self] = []
@@ -218,10 +221,13 @@ nonisolated struct ScanArchiveStoredFrame: Sendable {
         var totalDecodedByteCount = 0
         var offset = ScanArchiveTreeLayout.magic.count
         while totalNodeCount < expectedNodeCount {
-            guard section.count - offset >= ScanArchiveTreeLayout.frameHeaderByteCount else {
-                throw ScanArchiveSectionStreamError.truncated
+            let header = try bytes(at: offset, count: ScanArchiveTreeLayout.frameHeaderByteCount)
+            func integer(at offset: Int) -> Int {
+                header.withUnsafeBytes {
+                    Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)))
+                }
             }
-            let nodeCount = integer(at: offset)
+            let nodeCount = integer(at: 0)
             guard nodeCount > 0, nodeCount <= ScanArchiveTreeLayout.maximumNodeCountPerFrame else {
                 throw ScanArchiveSectionStreamError.corrupted
             }
@@ -231,13 +237,13 @@ nonisolated struct ScanArchiveStoredFrame: Sendable {
             var storedRanges: [Range<Int>] = []
             var decodedByteCounts: [Int] = []
             for column in 0..<columnCount {
-                let decodedByteCount = integer(at: offset + 4 + column * 8)
-                let storedByteCount = integer(at: offset + 8 + column * 8)
+                let decodedByteCount = integer(at: 4 + column * 8)
+                let storedByteCount = integer(at: 8 + column * 8)
                 guard decodedByteCount <= ScanArchiveTreeLayout.maximumColumnByteCount,
                       storedByteCount <= decodedByteCount else {
                     throw ScanArchiveSectionStreamError.corrupted
                 }
-                guard storedByteCount <= section.count - payloadOffset else {
+                guard storedByteCount <= sectionByteCount - payloadOffset else {
                     throw ScanArchiveSectionStreamError.truncated
                 }
                 storedRanges.append(payloadOffset..<payloadOffset + storedByteCount)
@@ -258,7 +264,7 @@ nonisolated struct ScanArchiveStoredFrame: Sendable {
             frames.append(Self(nodeCount: nodeCount, storedRanges: storedRanges, decodedByteCounts: decodedByteCounts))
             offset = payloadOffset
         }
-        guard offset == section.count else { throw ScanArchiveSectionStreamError.trailingData }
+        guard offset == sectionByteCount else { throw ScanArchiveSectionStreamError.trailingData }
         guard totalNodeCount == expectedNodeCount else {
             throw ScanArchiveError.nodes(localized:
                 "node count in manifest: \(expectedNodeCount), actual count: \(totalNodeCount)"

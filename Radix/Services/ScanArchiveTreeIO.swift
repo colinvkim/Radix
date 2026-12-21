@@ -143,8 +143,10 @@ extension ScanArchiveService {
         let cancellation = ParallelCancellation()
         return try await withTaskCancellationHandler {
             do {
+                let storedFrames = try Self.storedFrames(at: url, expectedNodeCount: manifest.snapshot.nodeCount)
                 return try readTree(
                     section: Data(contentsOf: url),
+                    storedFrames: storedFrames,
                     manifest: manifest,
                     cancellation: cancellation,
                     progressReporter: progressReporter
@@ -161,8 +163,21 @@ extension ScanArchiveService {
         }
     }
 
+    private static func storedFrames(at url: URL, expectedNodeCount: Int) throws -> [ScanArchiveStoredFrame] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try ScanArchiveStoredFrame.frames(
+            sectionByteCount: Int(handle.seekToEnd()),
+            expectedNodeCount: expectedNodeCount
+        ) { range in
+            try handle.seek(toOffset: UInt64(range.lowerBound))
+            return try handle.read(upToCount: range.count) ?? Data()
+        }
+    }
+
     private func readTree(
         section: Data,
+        storedFrames: [ScanArchiveStoredFrame],
         manifest: ScanArchiveDocument,
         cancellation: ParallelCancellation,
         progressReporter: ScanArchiveProgressReporter?
@@ -176,7 +191,7 @@ extension ScanArchiveService {
         let columns = try section.withUnsafeBytes { bytes in
             try ScanArchiveTreeColumns(
                 section: bytes.bindMemory(to: UInt8.self),
-                expectedNodeCount: manifest.snapshot.nodeCount,
+                storedFrames: storedFrames,
                 expectedChecksum: manifest.integrity.nodes,
                 cancellation: cancellation
             )
@@ -306,11 +321,14 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
 
     init(
         section: UnsafeBufferPointer<UInt8>,
-        expectedNodeCount: Int,
+        storedFrames: [ScanArchiveStoredFrame],
         expectedChecksum: String,
         cancellation: ParallelCancellation
     ) throws {
-        let storedFrames = try ScanArchiveStoredFrame.frames(in: section, expectedNodeCount: expectedNodeCount)
+        // The file may have changed since its headers were read.
+        guard section.count == storedFrames.last?.storedRanges.last?.upperBound else {
+            throw ScanArchiveSectionStreamError.truncated
+        }
         var frameStarts: [Int] = []
         var nodeCount = 0
         for frame in storedFrames {

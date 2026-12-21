@@ -360,13 +360,41 @@ struct ScanArchiveTreeFormatTests {
             append(min(decodedCount, 3))
         }
         frame.append(contentsOf: [UInt8](repeating: 0, count: 7))
-        let section = [UInt8](ScanArchiveTreeLayout.magic + (0..<128).flatMap { _ in frame })
+        let section = ScanArchiveTreeLayout.magic + (0..<128).flatMap { _ in frame }
 
-        section.withUnsafeBufferPointer { section in
-            #expect(throws: ScanArchiveSectionStreamError.corrupted) {
-                try ScanArchiveStoredFrame.frames(in: section, expectedNodeCount: 128)
+        #expect(throws: ScanArchiveSectionStreamError.corrupted) {
+            try ScanArchiveStoredFrame.frames(sectionByteCount: section.count, expectedNodeCount: 128) {
+                section.subdata(in: $0)
             }
         }
+    }
+
+    /// Only the headers may be read before the file turns out to be implausible.
+    @Test
+    func testRejectsImplausibleSectionWithoutLoadingIt() async throws {
+        let archiveURL = try makeArchiveURL()
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [])
+        let snapshot = makeTestSnapshot(root: root, store: FileTreeStore(root: root))
+        _ = try await service.export(snapshot: snapshot, to: archiveURL, options: .init())
+        let treeURL = archiveURL.appending(path: "tree.bin")
+        let original = try Data(contentsOf: treeURL)
+        var readByteCount = 0
+
+        // The valid frame is followed by a terabyte that belongs to no frame.
+        #expect(throws: ScanArchiveSectionStreamError.trailingData) {
+            try ScanArchiveStoredFrame.frames(sectionByteCount: 1 << 40, expectedNodeCount: 1) { range in
+                readByteCount += range.count
+                return original.subdata(in: range)
+            }
+        }
+        #expect(readByteCount == ScanArchiveTreeLayout.magic.count + ScanArchiveTreeLayout.frameHeaderByteCount)
+
+        // The same through an import, with a sparse file that takes no disk space.
+        try replaceTree(original, in: archiveURL, declaredByteCount: 1 << 36)
+        let handle = try FileHandle(forWritingTo: treeURL)
+        try handle.truncate(atOffset: 1 << 36)
+        try handle.close()
+        await expectNodesError(archiveURL, contains: "trailing")
     }
 
     /// With a matching checksum only the decoder's own bounds checks remain, so
@@ -645,6 +673,7 @@ struct ScanArchiveTreeFormatTests {
         _ tree: Data,
         in archiveURL: URL,
         nodeCount: Int? = nil,
+        declaredByteCount: Int? = nil,
         updatesChecksum: Bool = true
     ) throws {
         try tree.write(to: archiveURL.appending(path: "tree.bin"))
@@ -657,7 +686,7 @@ struct ScanArchiveTreeFormatTests {
             change(&object)
             manifest[key] = object
         }
-        update("sectionByteCounts") { $0["nodes"] = tree.count }
+        update("sectionByteCounts") { $0["nodes"] = declaredByteCount ?? tree.count }
         if updatesChecksum { update("integrity") { $0["nodes"] = checksum(tree) } }
         if let nodeCount { update("snapshot") { $0["nodeCount"] = nodeCount } }
         try JSONSerialization.data(withJSONObject: manifest).write(to: manifestURL)
