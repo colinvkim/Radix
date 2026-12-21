@@ -20,6 +20,57 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows.map(\.relativePath) == ["\u{301}a"])
     }
 
+    /// Listing a folder that was summarized before is not a storage change.
+    @Test(arguments: ["folder", "\u{301}folder"], ["file", "\u{301}file"])
+    func testExpandedFolderIsNotCountedTwice(folderName: String, fileName: String) async throws {
+        let folderID = "/root/\(folderName)"
+        let summarized = FileNodeRecord(
+            id: folderID, url: URL(filePath: folderID, directoryHint: .isDirectory), name: folderName,
+            isDirectory: true, isSymbolicLink: false, allocatedSize: 100, logicalSize: 100, descendantFileCount: 1,
+            lastModified: nil, isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false,
+            isAutoSummarized: true
+        )
+        let file = makeTestFileNode(id: "\(folderID)/\(fileName)", name: fileName, size: 100)
+        let expanded = makeTestDirectoryNode(id: folderID, name: folderName, children: [file])
+        let beforeRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [summarized])
+        let afterRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [expanded])
+
+        let comparison = try await ScanComparisonService().compare(
+            before: makeTestSnapshot(
+                root: beforeRoot, store: FileTreeStore(root: beforeRoot, childrenByID: ["/root": [summarized]])
+            ),
+            after: makeTestSnapshot(
+                root: afterRoot,
+                store: FileTreeStore(root: afterRoot, childrenByID: ["/root": [expanded], folderID: [file]])
+            )
+        )
+
+        #expect(comparison.rows.isEmpty)
+        #expect(comparison.summary.allocatedDelta == 0)
+    }
+
+    @Test
+    func testCombiningMarkNameStaysInsideItsFolder() async throws {
+        let existing = makeTestFileNode(id: "/root/folder/kept", name: "kept", size: 1)
+        let added = makeTestFileNode(id: "/root/folder/\u{301}new", name: "\u{301}new", size: 5)
+        func snapshot(_ files: [FileNodeRecord]) -> ScanSnapshot {
+            let folder = makeTestDirectoryNode(id: "/root/folder", name: "folder", children: files)
+            let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder])
+            return makeTestSnapshot(
+                root: root, store: FileTreeStore(root: root, childrenByID: ["/root": [folder], folder.id: files])
+            )
+        }
+
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot([existing]), after: snapshot([existing, added])
+        )
+
+        #expect(comparison.changeTree.rootPaths == ["folder"])
+        let query = ScanComparisonRowQuery(searchText: "", sortOrder: [], pathPrefix: "folder")
+        let rows = try query.applying(to: comparison.rows, cancellationCheck: {})
+        #expect(rows.map(\.relativePath) == ["folder/\u{301}new"])
+    }
+
     /// Large trees are matched in parallel pieces, by position where possible.
     /// Here every clone group also credits a different member in the later scan.
     @Test(arguments: ["/root", "/elsewhere/copy"])

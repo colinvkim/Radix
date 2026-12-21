@@ -167,7 +167,10 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
                 try cancellationCheck()
             }
             guard changeKinds.contains(row.kind) else { continue }
-            guard prefix.isEmpty || row.relativePath == prefix || row.relativePath.hasPrefix(descendantPrefix) else {
+            // Bytes also match names that start with a combining mark, which joins the slash.
+            guard prefix.isEmpty || row.relativePath == prefix
+                    || row.relativePath.utf8.starts(with: descendantPrefix.utf8)
+                    || row.relativePath.hasPrefix(descendantPrefix) else {
                 continue
             }
             guard !query.isEmpty else {

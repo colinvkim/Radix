@@ -1072,7 +1072,7 @@ nonisolated struct ScanComparisonService: Sendable {
         for row in rows {
             try Task.checkCancellation()
             accumulators[0].include(row, isDirect: false)
-            let components = row.relativePath.split(separator: "/", omittingEmptySubsequences: true)
+            let components = row.relativePath.pathComponents
             var parentIndex = 0
             var parentPath: String?
             for (index, component) in components.enumerated() {
@@ -1189,7 +1189,7 @@ nonisolated struct ScanComparisonService: Sendable {
             if nodes.count == 1 { return false }
 
             var nodeIndex = 0
-            for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            for component in path.pathComponents {
                 guard let childIndex = nodes[nodeIndex].children[component] else {
                     return false
                 }
@@ -1205,7 +1205,7 @@ nonisolated struct ScanComparisonService: Sendable {
         }
 
         private mutating func insert(_ path: String) {
-            let components = path.split(separator: "/", omittingEmptySubsequences: true)
+            let components = path.pathComponents
             guard !components.isEmpty else {
                 nodes[0].isTerminal = true
                 return
@@ -1271,12 +1271,12 @@ nonisolated struct ScanComparisonService: Sendable {
 
         func includeAncestors(of relativePath: String) {
             var searchStart = relativePath.startIndex
-            while let slashIndex = relativePath[searchStart...].firstIndex(of: "/") {
+            while let slashIndex = relativePath.utf8[searchStart...].firstIndex(of: UInt8(ascii: "/")) {
                 let ancestorPath = String(relativePath[..<slashIndex])
                 if !ancestorPath.isEmpty {
                     candidatePaths.insert(ancestorPath)
                 }
-                searchStart = relativePath.index(after: slashIndex)
+                searchStart = relativePath.utf8.index(after: slashIndex)
             }
         }
 
@@ -1298,6 +1298,14 @@ nonisolated struct ScanComparisonService: Sendable {
     ) -> Bool {
         guard node.isDirectory, !hasIndexedChildren else { return false }
         return node.isAutoSummarized || node.isPackage || !node.isAccessible
+    }
+}
+
+nonisolated extension String {
+    /// The parts between slashes. A slash followed by a combining mark forms one
+    /// `Character`, so splitting by character would join such a name to its parent.
+    var pathComponents: [Substring] {
+        utf8.split(separator: UInt8(ascii: "/")).map { Substring($0) }
     }
 }
 
