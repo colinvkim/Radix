@@ -147,13 +147,19 @@ struct IncrementalScanServiceTests {
             isSynthetic: false,
             isAutoSummarized: false
         ))
+        let baseline = ScanSnapshot(
+            target: target, treeStore: tree, startedAt: Date(), finishedAt: Date(), scanWarnings: [], isComplete: true
+        )
         for (event, reason) in zip(history.events.dropFirst(), [
             IncrementalRescanFallbackReason.kernelDroppedEvents, .eventIDsWrapped,
             .watchedRootChanged, .userDroppedEvents, .eventOutsideTarget,
         ]) {
-            let isolatedHistory = FileSystemEventHistory(since: history.since, through: history.through, events: [event])
-            let plan = IncrementalRescanPlanner().plan(history: isolatedHistory, target: target, treeStore: tree)
-            #expect(plan == .fullScan(reason: reason))
+            let rescan = try IncrementalRescan(
+                engine: ScanEngine(), baseline: baseline, checkpoint: history.since, options: ScanOptions(),
+                filesOpenForWriting: { _ in [] }, reportProgress: { _ in }
+            )
+            guard case .needsFullScan(reason, _) = try await rescan.run(events: [event], relistingDirectoryPaths: [])
+            else { Issue.record("\(event) should need a full scan: \(reason)"); continue }
         }
     }
 
@@ -267,7 +273,7 @@ struct IncrementalScanServiceTests {
         try assertEquivalent(result.snapshot, fresh)
     }
 
-    @Test(arguments: [FileSystemEventFlags.mustScanSubdirectories, .itemCreated])
+    @Test(arguments: [FileSystemEventFlags.itemRenamed, .itemCreated])
     func testSubtreeRescanKeepsPathsBelowPrivate(flags: FileSystemEventFlags) async throws {
         let rootURL = URL(filePath: "/private/tmp/radix-private-\(UUID().uuidString)", directoryHint: .isDirectory)
         let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)
@@ -310,26 +316,8 @@ struct IncrementalScanServiceTests {
         #expect(adjusted.autoSummarizeMinDepthForSummarization == 2)
     }
 
-    @Test(arguments: [(relists: 1, expectedMaximum: 8), (relists: 4, expectedMaximum: 4), (relists: 32, expectedMaximum: 1)])
-    func testShallowRelistClassificationBudgetAccountsForConcurrentRelists(budget: (relists: Int, expectedMaximum: Int)) {
-        var options = ScanOptions()
-        options.directoryTraversalWorkerLimit = 4
-        options.directoryClassificationWorkerLimit = 8
-
-        let limit = ScanEngine.shallowRelistClassificationWorkerLimit(
-            for: options,
-            relistWorkerLimit: budget.relists
-        )
-
-        #expect(limit >= 1)
-        #expect(limit <= budget.expectedMaximum)
-        if budget.relists == 1 {
-            #expect(limit == 8)
-        }
-    }
-
     @Test
-    func testIncompleteRootRelistPreservesExplicitFolderBehavior() async throws {
+    func testIncompleteRootListingPreservesExplicitFolderBehavior() async throws {
         let target = ScanTarget(url: URL(filePath: "/", directoryHint: .isDirectory), kind: .folder)
         let systemURL = URL(filePath: "/System", directoryHint: .isDirectory)
         let volumesURL = URL(filePath: "/System/Volumes", directoryHint: .isDirectory)
@@ -370,7 +358,7 @@ struct IncrementalScanServiceTests {
             )
         )
 
-        #expect(result.executionModes == [.incremental])
+        #expect(result.executionModes == [.incremental, .fullFallback(.directoryRelistFailed)])
         #expect(visits.count(for: target.url) == 3)
         #expect(result.snapshot.target == target)
         #expect(result.snapshot.volumeCapacity == nil)
@@ -697,7 +685,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test
-    func testPlannerFallbackPreservesExactReason() async throws {
+    func testFallbackPreservesExactReason() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         try Data([0x1]).write(to: rootURL.appending(path: "stable.dat"))
@@ -723,7 +711,7 @@ struct IncrementalScanServiceTests {
             from: service.rescan(target: target, options: options, from: baseline)
         )
 
-        #expect(result.executionModes == [.fullFallback(.userDroppedEvents)])
+        #expect(result.executionModes == [.incremental, .fullFallback(.userDroppedEvents)])
         #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
     }
 
@@ -755,7 +743,7 @@ struct IncrementalScanServiceTests {
         let result = try await incrementalScanResult(
             from: service.rescan(target: target, options: ScanOptions(), from: baseline)
         )
-        #expect(result.executionModes == [otherFolderChanged ? .incremental : .incrementalNoChanges])
+        #expect(result.executionModes == [.incremental] + (otherFolderChanged ? [] : [.incrementalNoChanges]))
         #expect(result.snapshot.treeStore.node(id: lateURL.path) == nil)
 
         let marked = try #require(result.snapshot.treeStore.node(id: markedURL.path))
@@ -777,12 +765,14 @@ struct IncrementalScanServiceTests {
             at: changedURL.deletingLastPathComponent(), withIntermediateDirectories: true
         )
         try Data([0x1]).write(to: changedURL)
+        let fileID = try UInt64(FileManager.default.attributesOfItem(atPath: changedURL.path)[.systemFileNumber] as! Int)
 
         let service = IncrementalScanService(eventHistoryProvider: IncrementalHistoryStub(
             checkpoints: [checkpoint(10), checkpoint(20)],
             events: [FileSystemEventRecord(
                 path: changedURL.path, eventID: 15,
-                flags: [.itemModified, .itemIsFile, .itemCloned, .itemIsHardLink]
+                flags: [.itemModified, .itemIsFile, .itemCloned, .itemIsHardLink],
+                fileID: fileID
             )]
         ))
         let target = ScanTarget(url: rootURL)
@@ -793,7 +783,7 @@ struct IncrementalScanServiceTests {
             from: service.rescan(target: target, options: options, from: baseline)
         )
 
-        #expect(result.executionModes == [.incrementalNoChanges])
+        #expect(result.executionModes == [.incremental, .incrementalNoChanges])
         #expect(result.snapshot.treeStore.contentID == baseline.treeStore.contentID)
     }
 
@@ -862,7 +852,7 @@ struct IncrementalScanServiceTests {
 
         try assertEquivalent(incremental, full)
         #expect(incremental.incrementalCheckpoint?.eventID == 20)
-        #expect(incrementalResult.progressMetrics.last?.directoriesVisited == 1)
+        #expect(incrementalResult.progressMetrics.map(\.directoriesVisited).max() == 1)
         #expect(incrementalResult.progressMetrics.last?.progressFraction ?? 0 > 0)
     }
 
@@ -1022,7 +1012,6 @@ struct IncrementalScanServiceTests {
             ).scan(target: target, options: options)
         )
         try Data(repeating: 0x3, count: 8_192).write(to: leafURLs[0])
-        try Data(repeating: 0x4, count: 4_096).write(to: untouchedLeafURL)
         let service = IncrementalScanService(
             engine: ScanEngine(forcedBulkFailure: .init(batchCount: 1, errorCode: EIO)),
             eventHistoryProvider: IncrementalHistoryStub(
@@ -1125,7 +1114,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test
-    func testIncompleteRelistRejectsChangedRecoveryRoot() async throws {
+    func testIncompleteRelistReadsReplacedFolder() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let changedURL = rootURL.appending(path: "Changed", directoryHint: .isDirectory)
@@ -1184,8 +1173,8 @@ struct IncrementalScanServiceTests {
             from: service.rescan(target: target, options: options, from: baseline)
         )
 
-        #expect(result.executionModes == [.incremental, .fullFallback(.directoryRelistFailed)])
-        #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
+        #expect(result.executionModes == [.incremental])
+        #expect(result.snapshot.incrementalCheckpoint?.eventID == 20)
         #expect(result.snapshot.treeStore.node(id: oldLeafURL.path) == nil)
         #expect(result.snapshot.treeStore.node(id: newLeafURL.path)?.logicalSize == 1)
         #expect(
@@ -1195,7 +1184,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test
-    func testShallowRelistPreservesAutoSummaryThresholdSemantics() async throws {
+    func testGrownFolderStaysExpandedUntilNextFullScan() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let parentURL = rootURL.appending(path: "Parent", directoryHint: .isDirectory)
@@ -1233,8 +1222,10 @@ struct IncrementalScanServiceTests {
             from: ScanEngine().scan(target: target, options: options)
         )
 
-        try assertEquivalent(incremental, full)
-        #expect(incremental.treeStore.node(id: candidateURL.path)?.isAutoSummarized == true)
+        #expect(incremental.treeStore.node(id: createdURL.path) != nil)
+        #expect(incremental.treeStore.node(id: candidateURL.path)?.isAutoSummarized == false)
+        #expect(full.treeStore.node(id: candidateURL.path)?.isAutoSummarized == true)
+        #expect(incremental.root.allocatedSize == full.root.allocatedSize)
         #expect(incremental.incrementalCheckpoint?.eventID == 20)
     }
 
@@ -1313,28 +1304,21 @@ struct IncrementalScanServiceTests {
             let result = try await incrementalScanResult(
                 from: service.rescan(target: target, options: options, from: baseline)
             )
-            let expected: ScanExecutionMode = route == "incremental" ? .incremental : .fullFallback(.userDroppedEvents)
-            #expect(result.executionModes == [expected])
+            #expect(result.executionModes == [.incremental]
+                + (route == "incremental" ? [] : [.fullFallback(.userDroppedEvents)]))
             refreshed = result.snapshot
             #expect(refreshed.incrementalCheckpoint != nil)
         }
         #expect(refreshed.treeStore.node(id: expanded.appending(path: "new").path) != nil)
         #expect(refreshed.treeStore.node(id: nested.appending(path: "one").path) != nil)
         #expect(refreshed.treeStore.node(id: newDense.path)?.isAutoSummarized == true)
-        #expect(refreshed.treeStore.node(id: ordinary.path)?.isAutoSummarized == true)
-        #expect(refreshed.treeStore.children(of: ordinary.path).isEmpty)
         if route == "incremental" {
+            // Quick rescans leave it to the next full scan to group a folder that grew.
+            #expect(refreshed.treeStore.node(id: ordinary.appending(path: "new").path) != nil)
             #expect(refreshed.treeStore.node(id: late.appending(path: "first").path) != nil)
-            let second = late.appending(path: "second")
-            try Data([2]).write(to: second)
-            let next = IncrementalScanService(eventHistoryProvider: IncrementalHistoryStub(
-                checkpoints: [checkpoint(30)],
-                events: [FileSystemEventRecord(path: second.path, eventID: 25, flags: [.itemCreated, .itemIsFile])]
-            ))
-            let updated = try await finishedIncrementalSnapshot(
-                from: next.rescan(target: target, options: options, from: refreshed)
-            )
-            #expect(updated.treeStore.node(id: late.path)?.isAutoSummarized == true)
+        } else {
+            #expect(refreshed.treeStore.node(id: ordinary.path)?.isAutoSummarized == true)
+            #expect(refreshed.treeStore.children(of: ordinary.path).isEmpty)
         }
     }
 
@@ -1507,7 +1491,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test
-    func testMultipleSubtreeRescansReportCumulativeItemCounts() async throws {
+    func testProgressCountsFoldersRead() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let directoryURLs = ["First", "Second"].map {
@@ -1545,14 +1529,16 @@ struct IncrementalScanServiceTests {
         let result = try await incrementalScanResult(
             from: service.rescan(target: target, options: options, from: baseline)
         )
-        let fileCounts = result.progressMetrics.map(\.filesVisited)
-        let directoryCounts = result.progressMetrics.map(\.directoriesVisited)
+        let readingProgress = result.progressMetrics.filter { !$0.isFinalizing }
+        let directoryCounts = readingProgress.map(\.directoriesVisited)
 
         #expect(result.executionModes == [.incremental])
-        #expect(fileCounts == fileCounts.sorted())
         #expect(directoryCounts == directoryCounts.sorted())
-        #expect(fileCounts.last ?? 0 >= 8)
+        #expect(readingProgress.map(\.progressFraction) == readingProgress.map(\.progressFraction).sorted())
         #expect(directoryCounts.last ?? 0 >= 2)
+        // The count stays on screen while the tree is updated.
+        #expect(result.progressMetrics.last?.isFinalizing == true)
+        #expect(result.progressMetrics.last?.directoriesVisited == directoryCounts.last)
     }
 
     @Test
@@ -1606,7 +1592,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test
-    func testForcedRelistFallsBackWhenSourceParentIdentityChanges() async throws {
+    func testForcedRelistReadsReplacedSourceParent() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let destinationURL = try makeIncrementalTemporaryDirectory()
@@ -1638,14 +1624,14 @@ struct IncrementalScanServiceTests {
             )
         )
 
-        #expect(result.executionModes == [.incremental, .fullFallback(.directoryRelistFailed)])
+        #expect(result.executionModes == [.incremental])
         #expect(result.snapshot.treeStore.node(id: sourceParent.appending(path: "old.dat").path) == nil)
         #expect(result.snapshot.treeStore.node(id: replacementURL.path) != nil)
-        #expect(result.snapshot.incrementalCheckpoint?.eventID == 30)
+        #expect(result.snapshot.incrementalCheckpoint?.eventID == 20)
     }
 
     @Test
-    func testForcedRelistFallsBackForExistingSharedAllocationWithoutEvents() async throws {
+    func testForcedRelistFallsBackWhenHardLinkLeavesTheScan() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let destinationURL = try makeIncrementalTemporaryDirectory()
@@ -1681,12 +1667,12 @@ struct IncrementalScanServiceTests {
             from: ScanEngine().scan(target: target, options: options)
         )
 
-        #expect(result.executionModes == [.fullFallback(.sharedAllocationTopologyChanged)])
+        #expect(result.executionModes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
         try assertEquivalent(result.snapshot, full)
     }
 
     @Test
-    func testForcedRelistFallsBackForNewSharedAllocationWithoutEvents() async throws {
+    func testForcedRelistFollowsNewHardLinkWithoutEvents() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let sourceParent = rootURL.appending(path: "Source", directoryHint: .isDirectory)
@@ -1719,7 +1705,7 @@ struct IncrementalScanServiceTests {
             from: ScanEngine().scan(target: target, options: options)
         )
 
-        #expect(result.executionModes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
+        #expect(result.executionModes == [.incremental])
         try assertEquivalent(result.snapshot, full)
     }
 
@@ -1747,14 +1733,14 @@ struct IncrementalScanServiceTests {
         )
         let rescanned = result.snapshot
 
-        #expect(result.executionModes == [.incrementalNoChanges])
+        #expect(result.executionModes == [.incremental, .incrementalNoChanges])
         #expect(rescanned.incrementalCheckpoint?.eventID == 40)
         #expect(rescanned.treeStore.contentID == baseline.treeStore.contentID)
         #expect(rescanned.id != baseline.id)
     }
 
     @Test
-    func testSubtreeDisappearingAfterHistoryPlanningFallsBackToFullScan() async throws {
+    func testFolderDisappearingAfterHistoryRequestIsLeftOut() async throws {
         let rootURL = try makeIncrementalTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
         let changedURL = rootURL.appending(path: "Changed", directoryHint: .isDirectory)
@@ -1786,9 +1772,9 @@ struct IncrementalScanServiceTests {
         )
         let rescanned = result.snapshot
 
-        #expect(result.executionModes == [.incremental, .fullFallback(.subtreeRescanFailed)])
+        #expect(result.executionModes == [.incremental])
         #expect(rescanned.treeStore.node(id: changedURL.path) == nil)
-        #expect(rescanned.incrementalCheckpoint?.eventID == 30)
+        #expect(rescanned.incrementalCheckpoint?.eventID == 20)
         #expect(provider.historyRequestCount == 1)
     }
 

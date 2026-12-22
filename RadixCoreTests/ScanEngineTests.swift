@@ -3110,17 +3110,7 @@ struct ScanEngineTests {
         }
         let originalMetadata = try loader.metadata(for: original)
         let packageBytes = originalMetadata.dataAllocatedSize + forkBytes
-        let ownerScan = try await finishedSnapshot(target: ScanTarget(url: owner), options: ScanOptions())
-        let otherScan = try await finishedSnapshot(target: ScanTarget(url: other), options: ScanOptions())
-        let combinedRoot = makeTestDirectoryNode(id: root.path, name: root.lastPathComponent, children: [
-            ownerScan.root, otherScan.root,
-        ])
-        let combined = try FileTreeStore.combining(
-            root: combinedRoot, childSubtrees: [
-                try #require(FileTreeStore.SubtreeSource(store: ownerScan.treeStore, rootedAt: owner.path)),
-                try #require(FileTreeStore.SubtreeSource(store: otherScan.treeStore, rootedAt: other.path)),
-            ], cancellationCheck: {}
-        )
+        let combined = try await finishedSnapshot(target: ScanTarget(url: root), options: ScanOptions()).treeStore
         #expect(combined.root.allocatedSize == originalMetadata.allocatedSize + forkBytes)
         #expect(combined.node(id: package.path)?.allocatedSize == forkBytes)
         #expect(combined.childIDs(of: package.path).isEmpty)

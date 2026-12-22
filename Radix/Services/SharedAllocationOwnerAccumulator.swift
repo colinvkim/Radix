@@ -30,10 +30,11 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
         let cloneAllocatedSize: Int64
     }
 
-    // Even a zero-byte hard link can grow through a hidden alias after the scan.
-    // Keep the paths only in package/auto-summary partials, never in the scan-wide accumulator.
-    private(set) var summarizedMemberPaths: Set<String> = []
-    /// How many of the paths above belong to each hard-linked file. Also only in partials.
+    /// Whether this holds claims from inside a package or auto-summary, rather than those
+    /// of the whole scan.
+    private(set) var hasSummarizedMembers = false
+    /// How many of the summarized paths belong to each hard-linked file. Even an empty one
+    /// can grow through another path after the scan.
     private(set) var summarizedHardLinks: [FileIdentity: HardLinkPaths] = [:]
     private var hardLinkWinnerByIdentity: [FileIdentity: SharedAllocationClaim] = [:]
     private var standaloneCloneWinnerByIdentity: [CloneIdentity: CloneWinner] = [:]
@@ -89,7 +90,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
     nonisolated var cloneIdentities: some Collection<CloneIdentity> { standaloneCloneWinnerByIdentity.keys }
 
     nonisolated mutating func recordSummarizedMember(_ claim: SharedAllocationClaim) {
-        summarizedMemberPaths.insert(claim.path)
+        hasSummarizedMembers = true
         if let identity = claim.hardLinkIdentity {
             summarizedHardLinks[identity, default: HardLinkPaths(linkCount: 0)]
                 .add(HardLinkPaths(linkCount: claim.linkCount, knownPathCount: 1))
@@ -98,7 +99,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
     }
 
     nonisolated mutating func mergeSummaryPartial(_ other: Self) {
-        summarizedMemberPaths.formUnion(other.summarizedMemberPaths)
+        hasSummarizedMembers = hasSummarizedMembers || other.hasSummarizedMembers
         summarizedHardLinks.merge(other.summarizedHardLinks) { paths, others in
             var paths = paths
             paths.add(others)

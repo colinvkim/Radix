@@ -341,25 +341,6 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
 }
 
 nonisolated struct FileTreeStore: Sendable {
-    nonisolated struct SubtreeSource: Sendable {
-        let root: FileNodeRecord
-        fileprivate let store: FileTreeStore?
-
-        nonisolated init(node: FileNodeRecord) {
-            self.root = node
-            self.store = nil
-        }
-
-        nonisolated init?(
-            store: FileTreeStore,
-            rootedAt nodeID: String
-        ) {
-            guard let root = store.node(id: nodeID) else { return nil }
-            self.root = root
-            self.store = store
-        }
-    }
-
     struct NodeMembership: Sendable {
         private var words: [UInt64]
 
@@ -756,78 +737,6 @@ nonisolated struct FileTreeStore: Sendable {
         self.aggregateStats = aggregateStats
         self.summarizedAllocations = summarizedAllocations
         self.logicalScope = logicalScope
-    }
-
-    nonisolated static func combining(
-        root: FileNodeRecord,
-        childSubtrees: [SubtreeSource],
-        cancellationCheck: () throws -> Void
-    ) throws -> FileTreeStore {
-        guard !childSubtrees.isEmpty else { return FileTreeStore(root: root) }
-
-        var nodes = [root]
-        var indexByNodeID = [root.id: FileTreeNodeIndex(rawValue: 0)]
-        var parentRawIndices = [UInt32.max]
-        var orderedNodeIndices = [FileTreeNodeIndex(rawValue: 0)]
-        var statsAccumulator = ScanAggregateStats.Accumulator()
-        var allocations = SharedAllocationDeduplicator.Rebalancer()
-        statsAccumulator.include(root, hasMaterializedChildren: true)
-        allocations.include(root, at: FileTreeNodeIndex(rawValue: 0))
-
-        typealias TraversalEntry = (
-            sourceOrdinal: Int,
-            sourceIndex: FileTreeNodeIndex?,
-            parentRawIndex: UInt32
-        )
-        var stack: [TraversalEntry] = []
-        stack.reserveCapacity(childSubtrees.count)
-        for ordinal in childSubtrees.indices.reversed() {
-            let source = childSubtrees[ordinal]
-            let sourceIndex = source.store?.nodeIndex(id: source.root.id)
-            stack.append((ordinal, sourceIndex, 0))
-        }
-
-        while let entry = stack.popLast() {
-            if nodes.count.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let source = childSubtrees[entry.sourceOrdinal]
-            let node: FileNodeRecord
-            let children: ArraySlice<FileTreeNodeIndex>
-            if let sourceIndex = entry.sourceIndex, let store = source.store {
-                guard let storedNode = store.node(at: sourceIndex) else { continue }
-                node = storedNode
-                children = store.childIndices(of: sourceIndex)
-            } else {
-                node = source.root
-                children = []
-            }
-
-            let nodeIndex = FileTreeNodeIndex(rawValue: UInt32(nodes.count))
-            guard indexByNodeID.updateValue(nodeIndex, forKey: node.id) == nil else {
-                throw StoreError.replacementIDCollision(node.id)
-            }
-            nodes.append(node)
-            parentRawIndices.append(entry.parentRawIndex)
-            orderedNodeIndices.append(nodeIndex)
-            statsAccumulator.include(node, hasMaterializedChildren: !children.isEmpty)
-            allocations.include(node, at: nodeIndex, summaries: source.store?.summarizedAllocations ?? [:])
-
-            for childIndex in children.reversed() {
-                stack.append((entry.sourceOrdinal, childIndex, nodeIndex.rawValue))
-            }
-        }
-
-        let combinedStore = try finalizedCompactedStore(
-            nodes: &nodes,
-            nodeIDIndex: .dictionary(indexByNodeID),
-            parentRawIndices: parentRawIndices,
-            orderedNodeIndices: &orderedNodeIndices,
-            affectedNodeIndices: [],
-            statsAccumulator: &statsAccumulator,
-            cancellationCheck: cancellationCheck
-        )
-        return try allocations.rebalancedStore(combinedStore, cancellationCheck: cancellationCheck)
     }
 
     nonisolated static func sortedChildren(_ children: [FileNodeRecord]) -> [FileNodeRecord] {
@@ -1499,8 +1408,6 @@ nonisolated struct FileTreeStore: Sendable {
 
     nonisolated func subtreeContainsSharedAllocationMetadata(
         rootedAt nodeID: String,
-        changedFrom baseline: FileTreeStore? = nil,
-        skipping preservedSubtreeIDs: Set<String> = [],
         cancellationCheck: () throws -> Void
     ) throws -> Bool {
         guard let rootIndex = nodeIndex(id: nodeID) else { return false }
@@ -1513,23 +1420,10 @@ nonisolated struct FileTreeStore: Sendable {
             visitedCount += 1
             guard let node = node(at: nodeIndex) else { continue }
             if node.isDirectory {
-                guard !preservedSubtreeIDs.contains(node.id) else { continue }
-                if let summary = summarizedAllocations[node.id] {
-                    guard let previous = baseline?.summarizedAllocations[node.id],
-                          summary.claims.summarizedMemberPaths.isSubset(of: previous.claims.summarizedMemberPaths) else {
-                        return true
-                    }
-                }
+                if summarizedAllocations[node.id] != nil { return true }
                 stack.append(contentsOf: childIndices(of: nodeIndex))
             } else if !node.isSymbolicLink, !node.isSynthetic, node.cloneIdentity != nil || node.linkCount > 1 {
-                guard let previous = baseline?.node(id: node.id),
-                      previous.fileIdentity == node.fileIdentity,
-                      previous.linkCount == node.linkCount,
-                      previous.cloneIdentity == node.cloneIdentity,
-                      previous.unduplicatedAllocatedSize == node.unduplicatedAllocatedSize,
-                      previous.dataAllocatedSize == node.dataAllocatedSize,
-                      previous.logicalSize == node.logicalSize,
-                      previous.lastModified == node.lastModified else { return true }
+                return true
             }
         }
         return false
@@ -2059,8 +1953,6 @@ nonisolated struct FileTreeStore: Sendable {
         )
         return try allocations.rebalancedStore(compactedStore, cancellationCheck: cancellationCheck)
     }
-
-    nonisolated var isUnscoped: Bool { logicalScope == nil }
 
     /// Applies many folder updates in one pass, including updates to folders inside
     /// other updated folders. Shared storage is assigned again across the whole tree.

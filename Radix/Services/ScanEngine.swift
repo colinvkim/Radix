@@ -939,38 +939,6 @@ nonisolated final class ScanEngine: Sendable {
         ScanConcurrencyPolicy.directoryTraversalWorkerLimit(for: options)
     }
 
-    static func shallowRelistClassificationWorkerLimit(
-        for options: ScanOptions,
-        relistWorkerLimit: Int
-    ) -> Int {
-        ScanConcurrencyPolicy.effectiveDirectoryClassificationWorkerLimit(
-            traversalWorkerLimit: relistWorkerLimit,
-            classificationWorkerLimit: ScanConcurrencyPolicy.directoryClassificationWorkerLimit(
-                for: options
-            )
-        )
-    }
-
-    static func requiresDeepScanForAutoSummary(
-        at directoryURL: URL,
-        scanTarget: ScanTarget,
-        options: ScanOptions
-    ) -> Bool {
-        guard options.autoSummarizeDirectories,
-              let depth = relativeDepth(of: directoryURL, under: scanTarget.url) else {
-            return false
-        }
-        let minimumDepth = options.autoSummarizeMinDepthForSummarization
-            ?? AtomicDirectoryThresholds.minDepthForSummarization
-        return canProbeForAutoSummary(
-            depth: depth,
-            minimumDepth: minimumDepth,
-            isNodeDependencyLayout: AtomicDirectorySummarizer.isNodeDependencyLayoutDirectory(
-                at: directoryURL
-            )
-        )
-    }
-
     static func subtreeScanOptions(
         _ options: ScanOptions,
         at subtreeURL: URL,

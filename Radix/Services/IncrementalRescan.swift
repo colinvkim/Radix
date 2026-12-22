@@ -1,9 +1,8 @@
 import Foundation
 
-/// Brings the scan of a whole disk up to date by reading only the folders that
-/// changed since. Whenever the result could differ from that of a full scan, it
-/// asks for one instead.
-nonisolated struct VolumeRescan: Sendable {
+/// Brings a scan up to date by reading only the folders that changed since. Whenever
+/// the result could differ from that of a full scan, it asks for one instead.
+nonisolated struct IncrementalRescan: Sendable {
     typealias OpenFileProvider = @Sendable (ParallelCancellation) throws -> Set<String>
 
     enum Outcome: Sendable {
@@ -14,7 +13,7 @@ nonisolated struct VolumeRescan: Sendable {
 
     enum Progress: Sendable {
         case reading(path: String, completed: Int, total: Int)
-        case updatingTree
+        case updatingTree(readFolderCount: Int)
     }
 
     private enum FolderState: Sendable {
@@ -47,6 +46,8 @@ nonisolated struct VolumeRescan: Sendable {
 
     private let tree: FileTreeStore
     private let target: ScanTarget
+    /// Where the target really is. `/tmp` leads to `/private/tmp`, for one.
+    private let physicalTargetPath: String
     private let exclusionMatcher: ScanExclusionMatcher
     private let boundaryPolicy: ScanEngine.ScanVolumeBoundaryPolicy
     private let mountPaths: Set<String>
@@ -59,14 +60,15 @@ nonisolated struct VolumeRescan: Sendable {
         options: ScanOptions,
         filesOpenForWriting: @escaping OpenFileProvider,
         reportProgress: @escaping @Sendable (Progress) -> Void
-    ) {
+    ) throws {
         self.engine = engine
         self.baseline = baseline
         self.checkpoint = checkpoint
         self.filesOpenForWriting = filesOpenForWriting
         self.reportProgress = reportProgress
-        tree = baseline.treeStore
+        tree = try baseline.treeStore.materialized { try Task.checkCancellation() }
         target = baseline.target
+        physicalTargetPath = Self.physicalPath(of: baseline.target.id) ?? baseline.target.id
         boundaryPolicy = ScanEngine.volumeBoundaryPolicy(
             for: baseline.target, rootIdentity: baseline.root.fileIdentity
         )
@@ -108,7 +110,11 @@ nonisolated struct VolumeRescan: Sendable {
     ) async throws -> Outcome? {
         var sharedFiles = SharedFiles()
         var pending = try changedFolders(events: events, sharedFiles: &sharedFiles)
-        for path in try relistingDirectoryPaths + foldersOfUnloggedChanges() {
+        let relistedPaths = relistingDirectoryPaths.filter {
+            $0 == target.id || FilePathContainment.remainder(of: $0, below: target.id) != nil
+                && !isExcluded($0, isFolder: true)
+        }
+        for path in try relistedPaths + foldersOfUnloggedChanges() {
             let index = folder(atOrAbove: path)
             pending[index] = pending[index] ?? false
         }
@@ -160,7 +166,7 @@ nonisolated struct VolumeRescan: Sendable {
                 }
             }
         }
-        reportProgress(.updatingTree)
+        reportProgress(.updatingTree(readFolderCount: states.count))
         let updated = try tree.applying(updates, cancellation: cancellation)
         try sharedFiles.checkAllPathsAreKnown(in: updated, replacing: tree, cancellation: cancellation)
         return .updated(updated, warnings: warnings(after: states))
@@ -188,7 +194,8 @@ nonisolated struct VolumeRescan: Sendable {
                 sharedFiles.record(volume.identity(ofFile: fileID))
                 linkedFileFlags[fileID, default: []].formUnion(event.flags)
                 if let path = volume.path(ofFile: fileID).map(scanPath(for:)),
-                   FilePathContainment.remainder(of: path, below: target.id) != nil {
+                   FilePathContainment.remainder(of: path, below: target.id) != nil,
+                   !isExcluded(path, isFolder: false) {
                     let index = folder(atOrAbove: Self.parentPath(of: path))
                     folders[index] = folders[index] ?? false
                 }
@@ -197,7 +204,8 @@ nonisolated struct VolumeRescan: Sendable {
                 continue
             }
             guard event.path != target.id else {
-                guard !event.flags.contains(.mustScanSubdirectories) else {
+                // Changes made under another name are logged elsewhere.
+                guard !event.flags.contains(.itemRenamed) else {
                     throw FullScanRequired(reason: .changedScanRoot)
                 }
                 folders[rootIndex] = folders[rootIndex] ?? false
@@ -207,16 +215,18 @@ nonisolated struct VolumeRescan: Sendable {
                 throw FullScanRequired(reason: .eventOutsideTarget)
             }
             // A folder that moved away and back can have changed under its other name.
-            let covers = event.flags.contains(.mustScanSubdirectories)
-                || event.flags.isSuperset(of: [.itemRenamed, .itemIsDirectory])
+            let covers = event.flags.isSuperset(of: [.itemRenamed, .itemIsDirectory])
             if let index = tree.nodeIndex(id: event.path), isFolder(index) {
                 folders[index] = covers || folders[index] == true
             }
             let parent = Self.parentPath(of: event.path)
-            guard visitedParents.insert(parent).inserted,
-                  !exclusionMatcher.excludesKnownNormalizedPathOrAncestor(
-                      parent, below: target.id, isDirectory: true, includeHiddenFiles: options.includeHiddenFiles
-                  ) else { continue }
+            guard !visitedParents.contains(parent) else { continue }
+            // Only its name can matter to the folder that an excluded item is in.
+            let isFolder = event.flags.contains(.itemIsDirectory)
+            if event.flags.isDisjoint(with: [.itemCreated, .itemRemoved, .itemRenamed]),
+               isExcluded(event.path, isFolder: isFolder) { continue }
+            visitedParents.insert(parent)
+            guard !isExcluded(parent, isFolder: true) else { continue }
             let index = folder(atOrAbove: parent)
             folders[index] = folders[index] ?? false
         }
@@ -296,6 +306,12 @@ nonisolated struct VolumeRescan: Sendable {
         return Array(changedFolders)
     }
 
+    private func isExcluded(_ path: String, isFolder: Bool) -> Bool {
+        exclusionMatcher.excludesKnownNormalizedPathOrAncestor(
+            path, below: target.id, isDirectory: isFolder, includeHiddenFiles: options.includeHiddenFiles
+        )
+    }
+
     /// The folder at `path`, or else the closest one above it that the tree contains.
     private func folder(atOrAbove path: String) -> FileTreeNodeIndex {
         var path = path
@@ -354,11 +370,26 @@ nonisolated struct VolumeRescan: Sendable {
     }
 
     private func scanPath(for path: String) -> String {
-        guard target.id == "/",
-              let relativePath = FilePathContainment.remainder(of: path, below: Self.dataVolumePath) else {
+        guard target.id == "/" else {
+            guard physicalTargetPath != target.id,
+                  let relativePath = FilePathContainment.remainder(of: path, below: physicalTargetPath) else {
+                return path
+            }
+            return target.id + "/" + relativePath
+        }
+        guard let relativePath = FilePathContainment.remainder(of: path, below: Self.dataVolumePath) else {
             return path
         }
         return TrashSafetyPolicy.startupVolumePath(forDataVolumePath: String(relativePath)) ?? path
+    }
+
+    private static func physicalPath(of path: String) -> String? {
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
+        return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
     }
 
     private static func parentPath(of path: String) -> String {
@@ -545,8 +576,8 @@ nonisolated struct VolumeRescan: Sendable {
             if Self.isGone(url.path) { return nil }
             throw FullScanRequired(reason: .subtreeRescanFailed, diagnostic: String(describing: error))
         }
-        try Task.checkCancellation()
-        throw FullScanRequired(reason: .subtreeResultUnavailable)
+        // Only a cancelled scan ends without a result.
+        throw CancellationError()
     }
 
     // MARK: - Hard links and clones
@@ -761,7 +792,7 @@ private nonisolated struct VolumeFiles {
     init?(target: ScanTarget) {
         let path = target.id == "/" ? "/System/Volumes/Data" : target.id
         var fileSystem = statfs()
-        guard lstat(path, &status) == 0, statfs(path, &fileSystem) == 0 else { return nil }
+        guard stat(path, &status) == 0, statfs(path, &fileSystem) == 0 else { return nil }
         fileSystemID = fileSystem.f_fsid
     }
 
