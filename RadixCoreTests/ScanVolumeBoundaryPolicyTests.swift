@@ -371,7 +371,7 @@ struct ScanVolumeBoundaryPolicyTests {
     }
 }
 
-private struct RAMDiskVolume {
+struct RAMDiskVolume {
     private let device: String
 
     init(mountedAt mountURL: URL) async throws {

@@ -1814,23 +1814,11 @@ struct IncrementalScanServiceTests {
         _ rawEvents: [(String, Int, UInt64)],
         on collector: FSEventHistoryCollector
     ) throws {
-        let ownedPaths = try rawEvents.map { try #require(strdup($0.0)) }
-        defer { ownedPaths.forEach { free($0) } }
-        let paths = ownedPaths.map { UnsafePointer($0) }
-        let flags = rawEvents.map { UInt32($0.1) }
-        let ids = rawEvents.map(\.2)
-        paths.withUnsafeBufferPointer { paths in
-            flags.withUnsafeBufferPointer { flags in
-                ids.withUnsafeBufferPointer { ids in
-                    collector.receive(
-                        eventCount: rawEvents.count,
-                        relativePaths: paths.baseAddress!,
-                        rawFlags: flags.baseAddress!,
-                        eventIDs: ids.baseAddress!
-                    )
-                }
-            }
-        }
+        collector.receive(
+            eventCount: rawEvents.count,
+            rawFlags: rawEvents.map { UInt32($0.1) },
+            eventIDs: rawEvents.map(\.2)
+        ) { (rawEvents[$0].0, nil) }
     }
 
     private func assertEquivalent(

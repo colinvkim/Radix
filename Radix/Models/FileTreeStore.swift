@@ -2060,6 +2060,8 @@ nonisolated struct FileTreeStore: Sendable {
         return try allocations.rebalancedStore(compactedStore, cancellationCheck: cancellationCheck)
     }
 
+    nonisolated var isUnscoped: Bool { logicalScope == nil }
+
     /// Applies many folder updates in one pass, including updates to folders inside
     /// other updated folders. Shared storage is assigned again across the whole tree.
     nonisolated func applying(

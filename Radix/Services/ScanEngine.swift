@@ -935,6 +935,17 @@ nonisolated final class ScanEngine: Sendable {
         volumeFileSystemTypeProvider(url)?.lowercased() == "apfs"
     }
 
+    /// Whether a full scan may show a folder with these contents as a single item.
+    static func qualifiesForAutoSummary(_ folder: FileNodeRecord, in target: ScanTarget, options: ScanOptions) -> Bool {
+        let fileCount = folder.descendantFileCount
+        return options.autoSummarizeDirectories
+            && folder.isDirectory && !folder.isPackage && !folder.isAutoSummarized
+            && fileCount >= max(options.autoSummarizeMinFileCount ?? AtomicDirectoryThresholds.minFileCount, 1)
+            && folder.logicalSize / Int64(fileCount)
+                <= options.autoSummarizeMaxAverageFileSize ?? AtomicDirectoryThresholds.maxAverageFileSize
+            && requiresDeepScanForAutoSummary(at: folder.url, scanTarget: target, options: options)
+    }
+
     static func shallowRelistWorkerLimit(for options: ScanOptions) -> Int {
         ScanConcurrencyPolicy.directoryTraversalWorkerLimit(for: options)
     }

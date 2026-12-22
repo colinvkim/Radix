@@ -286,7 +286,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         }
 
         var tree = baseline.treeStore
-        var warnings = baseline.scanWarnings.filter { $0.path != target.id }
+        var warnings = baseline.scanWarnings
         switch try await rescan.run(events: history.events, relistingDirectoryPaths: relistingDirectoryPaths) {
         case .unchanged:
             continuation.yield(.executionMode(.incrementalNoChanges))
@@ -308,6 +308,8 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         let capacity = try? ScanMetadataLoader()
             .currentMetadata(for: target.url, includeVolumeDetails: true)
             .volumeCapacity
+        // Unlike this warning, one about the root itself still holds unless the root was read.
+        warnings.removeAll { $0.path == target.id && !$0.affectsCoverage }
         if let overlappingBytes = VolumeCapacityAccounting.overlappingAllocatedBytes(in: tree, capacity: capacity) {
             warnings.append(ScanWarningFactory.makeAllocationOverlapWarning(
                 for: target.url, overlappingBytes: overlappingBytes
@@ -839,6 +841,9 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             return .ineligible(.changedScanOptions)
         }
         if target.kind == .volume {
+            guard baseline.treeStore.isUnscoped else {
+                return .ineligible(.incompleteBaseline)
+            }
             // Elsewhere, capacity accounting adds a synthetic remainder that must come
             // from the same moment as the rest of the tree.
             guard engine.supportsVolumeRescan(of: target.url) else {

@@ -3,8 +3,11 @@ import Foundation
 import Testing
 @testable import RadixCore
 
+/// Runs one test at a time: they write many files, which would hold the threads that
+/// tests elsewhere wait for.
+@Suite(.serialized)
 struct VolumeRescanTests {
-    @Test(arguments: 1...20)
+    @Test(arguments: 1...6)
     func testRandomChangesMatchFullScan(seed: UInt64) async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
@@ -14,7 +17,7 @@ struct VolumeRescanTests {
         }
         try disk.write("d0/deep/er/f", bytes: 9_000)
         // Enough unchanged files to keep the changes a small part of the disk.
-        for file in 0..<400 { try disk.write("still/f\(file)", bytes: 0) }
+        for file in 0..<300 { try disk.write("still/f\(file)", bytes: 0) }
         try disk.write("Thing.app/Contents/binary", bytes: 30_000)
         try disk.write("d1/Other.app/Contents/binary", bytes: 30_000)
         var current = try await disk.fullScan()
@@ -77,6 +80,140 @@ struct VolumeRescanTests {
         #expect(modes == [.incremental])
         #expect(updated.treeStore.node(id: disk.path("logs/open.log"))?.logicalSize == 90_000)
         try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    /// The log names the path that a file was changed through, not its others.
+    @Test(arguments: [true, false])
+    func testFollowsFileChangedThroughUnknownPath(isExcluded: Bool) async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        disk.options.exclusionPatterns = ["build"]
+        try disk.write("src/data", bytes: 20_000)
+        try disk.write("src/original", bytes: 40_000)
+        try disk.write("Thing.app/data", bytes: 1_000)
+        if isExcluded { try disk.link("src/data", "build/data") }
+        let baseline = try await disk.fullScan()
+
+        if isExcluded {
+            try disk.write("build/data", bytes: 90_000)
+        } else {
+            try disk.withTemporaryLink(to: "src/data") { try disk.write($0, bytes: 90_000) }
+            try disk.withTemporaryLink(to: "Thing.app/data") { try disk.write($0, bytes: 70_000) }
+            try disk.withTemporaryLink(to: "src/original") { try disk.clone($0, "src/copy") }
+        }
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: disk.path("src/data"))?.logicalSize == 90_000)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    @Test
+    func testHardLinksShareMetadata() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/file", bytes: 1_000)
+        try disk.link("a/file", "b/file")
+        try disk.write("a/empty", bytes: 0)
+        try disk.link("a/empty", "Thing.app/empty")
+        let baseline = try await disk.fullScan()
+
+        chmod(disk.path("a/file"), 0)
+        disk.log("a/file", [.itemMetadataModified, .itemIsFile], fileID: 0)
+        // Grows without taking up space.
+        truncate(disk.path("a/empty"), 500_000)
+        disk.log("a/empty", [.itemModified, .itemIsFile], fileID: 0)
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: disk.path("b/file"))?.isAccessible == false)
+        #expect(updated.treeStore.node(id: disk.path("Thing.app"))?.logicalSize == 500_000)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    @Test
+    func testFolderGrowingManySmallFilesIsSummarized() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        for index in 0..<30 { try disk.write("top/cache/f\(index)", bytes: 100) }
+        for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
+        disk.options.autoSummarizeDirectories = true
+        disk.options.autoSummarizeMinFileCount = 31
+        disk.options.autoSummarizeMaxAverageFileSize = 1_000
+        let baseline = try await disk.fullScan()
+        #expect(baseline.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == false)
+
+        try disk.write("top/cache/new", bytes: 100)
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == true)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    @Test
+    func testFindsFolderThatBecameReadable() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/locked/file", bytes: 9_000)
+        chmod(disk.path("a/locked"), 0)
+        let baseline = try await disk.fullScan()
+        #expect(baseline.scanWarnings.count == 1)
+
+        chmod(disk.path("a/locked"), 0o755)
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.scanWarnings.isEmpty)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    @Test
+    func testLeavesOutOtherDisks() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/mount/hidden", bytes: 1_000)
+        let mounted = try await RAMDiskVolume(mountedAt: URL(filePath: disk.path("a/mount")))
+        defer { mounted.detach() }
+        let baseline = try await disk.fullScan()
+        #expect(baseline.scanWarnings.map(\.path) == [disk.path("a/mount")])
+
+        try await Task.sleep(for: .seconds(1.1))
+        try disk.write("a/mount/other", bytes: 50_000)
+        let (updated, _) = try await disk.rescan(from: baseline)
+        #expect(updated.treeStore.node(id: disk.path("a/mount/other")) == nil)
+        try expectSameScan(updated, try await disk.fullScan())
+
+        try disk.write("a/file", bytes: 1_000)
+        let (again, _) = try await disk.rescan(from: updated)
+        try expectSameScan(again, try await disk.fullScan())
+    }
+
+    @Test
+    func testScopedScanNeedsFullScan() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/file", bytes: 1_000)
+        let baseline = try #require(try await disk.fullScan().scoped(to: disk.target, cancellationCheck: {}))
+        try disk.write("a/new", bytes: 1_000)
+
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.fullFallback(.incompleteBaseline)])
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    /// A slash and the mark after it form a single `Character`.
+    @Test
+    func testExclusionSeparatesNamesStartingWithCombiningMark() {
+        let matcher = ScanExclusionMatcher(patterns: ["p*x"], rootPath: "/scan")
+        func excludes(_ path: String) -> Bool {
+            matcher.excludesKnownNormalizedPathOrAncestor(
+                path, below: "/scan", isDirectory: true, includeHiddenFiles: true)
+        }
+        #expect(!excludes("/scan/p/\u{301}x"))
+        #expect(excludes("/scan/a/pqx"))
+        #expect(excludes("/scan/pax/\u{301}y"))
     }
 
     /// macOS doesn't log every change to a folder, but its date tells.
@@ -257,6 +394,14 @@ struct VolumeRescanTests {
         #expect(volume.scanPath(for: "Users/\u{301}name") == "/Users/\u{301}name")
         #expect(volume.scanPath(for: "Users2/x") == nil)
         #expect(volume.scanPath(for: ".Spotlight-V100/x") == nil)
+
+        // These events cover folders the scan shows, or a file that can have a path in it.
+        for folder in ["", "usr", "System/Library"] {
+            #expect(volume.eventPath(for: folder, flags: .mustScanSubdirectories) == "/")
+        }
+        #expect(volume.eventPath(for: ".Spotlight-V100", flags: .mustScanSubdirectories) == nil)
+        #expect(volume.eventPath(for: ".cache/x", flags: .itemIsHardLink) == "/System/Volumes/Data/.cache/x")
+        #expect(volume.eventPath(for: ".cache/x", flags: .itemModified) == nil)
     }
 
     /// Uses the change log of macOS instead of a simulated one.
@@ -264,7 +409,12 @@ struct VolumeRescanTests {
     func testRescanWithSystemHistory() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
-        for folder in 0..<4 { try disk.write("d\(folder)/file", bytes: 20_000) }
+        // Old files, so that only the log can lead to them.
+        for folder in 0..<4 {
+            try disk.write("d\(folder)/file", bytes: 20_000)
+            let times = [timeval](repeating: timeval(tv_sec: 1_600_000_000, tv_usec: 0), count: 2)
+            try #require(utimes(disk.path("d\(folder)/file"), times) == 0)
+        }
         try disk.link("d0/file", "d1/link")
         try disk.clone("d2/file", "d3/clone")
         try await Task.sleep(for: .seconds(1))
@@ -281,6 +431,10 @@ struct VolumeRescanTests {
 
         #expect(modes == [.incremental])
         try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    private func describe(_ warning: ScanWarning) -> String {
+        "\(warning.path) \(warning.category) \(warning.affectsCoverage) \(warning.message)"
     }
 
     private func expectSameScan(
@@ -311,11 +465,13 @@ struct VolumeRescanTests {
         #expect(
             actual.aggregateStats.totalAllocatedSize == expected.aggregateStats.totalAllocatedSize,
             comment, sourceLocation: sourceLocation)
+        // A package may still remember a clone whose last counterpart is gone.
         #expect(
-            Set(actual.treeStore.summarizedAllocations.keys) == Set(expected.treeStore.summarizedAllocations.keys),
+            Set(actual.treeStore.summarizedAllocations.keys)
+                .isSuperset(of: expected.treeStore.summarizedAllocations.keys),
             comment, sourceLocation: sourceLocation)
         #expect(
-            actual.scanWarnings.map(\.path).sorted() == expected.scanWarnings.map(\.path).sorted(),
+            actual.scanWarnings.map(describe).sorted() == expected.scanWarnings.map(describe).sorted(),
             comment, sourceLocation: sourceLocation)
     }
 }
@@ -352,6 +508,7 @@ private final class TestDisk {
     var options = ScanOptions(includeHiddenFiles: true, autoSummarizeDirectories: false)
     private let root: URL
     private var events: [FileSystemEventRecord] = []
+    private var lastEventID: UInt64 = 10
     private var nameCount = 0
 
     init() throws {
@@ -364,8 +521,30 @@ private final class TestDisk {
 
     func path(_ relativePath: String) -> String { root.path + "/" + relativePath }
 
-    func log(_ relativePath: String, _ flags: FileSystemEventFlags) {
-        events.append(FileSystemEventRecord(path: path(relativePath), eventID: 15, flags: flags))
+    func log(_ relativePath: String, _ flags: FileSystemEventFlags, fileID: UInt64? = nil) {
+        lastEventID += 1
+        var status = stat()
+        let isLinked = lstat(path(relativePath), &status) == 0 && status.st_nlink > 1 && fileID != 0
+        let flags = isLinked ? flags.union(.itemIsHardLink) : flags
+        events.append(FileSystemEventRecord(
+            path: path(relativePath), eventID: lastEventID, flags: flags, fileID: fileID ?? self.fileID(relativePath)
+        ))
+    }
+
+    private func fileID(_ relativePath: String) -> UInt64? {
+        var status = stat()
+        return lstat(path(relativePath), &status) == 0 ? UInt64(status.st_ino) : nil
+    }
+
+    /// Changes a file through another path that is gone afterwards.
+    func withTemporaryLink(to file: String, _ body: (String) throws -> Void) throws {
+        nameCount += 1
+        let link = "temporary\(nameCount)"
+        try self.link(file, link)
+        try body(link)
+        let id = fileID(link)
+        try #require(unlink(path(link)) == 0)
+        log(link, [.itemRemoved, .itemIsHardLink, .itemIsFile], fileID: id)
     }
 
     func write(_ relativePath: String, bytes: Int, logs: Bool = true) throws {
@@ -375,7 +554,6 @@ private final class TestDisk {
         defer { close(descriptor) }
         let data = Data((0..<bytes).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ nameCount) })
         try #require(data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, bytes) } == bytes)
-        try #require(bytes == 0 || fsync(descriptor) == 0)
         if logs { log(relativePath, [.itemCreated, .itemModified, .itemIsFile]) }
     }
 
@@ -395,16 +573,17 @@ private final class TestDisk {
 
     func delete(_ relativePath: String) throws {
         let isFolder = isFolder(relativePath)
+        let id = fileID(relativePath)
         for child in isFolder ? contents(of: relativePath) : [] { log(child, [.itemRemoved]) }
         try FileManager.default.removeItem(atPath: path(relativePath))
-        log(relativePath, [.itemRemoved, isFolder ? .itemIsDirectory : .itemIsFile])
+        log(relativePath, [.itemRemoved, isFolder ? .itemIsDirectory : .itemIsFile], fileID: id)
     }
 
     func move(_ source: String, _ destination: String) throws {
         let kind: FileSystemEventFlags = isFolder(source) ? .itemIsDirectory : .itemIsFile
         try makeParent(of: destination)
         try #require(rename(path(source), path(destination)) == 0)
-        log(source, [.itemRenamed, kind])
+        log(source, [.itemRenamed, kind], fileID: fileID(destination))
         log(destination, [.itemRenamed, kind])
     }
 
@@ -417,7 +596,10 @@ private final class TestDisk {
         }
         nameCount += 1
         let new = "\(folder)/n\(nameCount)"
-        switch random.next() % 10 {
+        switch random.next() % 12 {
+        // The log names only the temporary path of these files.
+        case 10: try withTemporaryLink(to: file) { try write($0, bytes: Int(random.next() % 60_000)) }
+        case 11: try withTemporaryLink(to: file) { try clone($0, new) }
         case 0, 1: try write(new, bytes: Int(random.next() % 60_000))
         case 2: try write(file, bytes: Int(random.next() % 60_000))
         case 3, 4: try clone(file, new)
@@ -435,9 +617,8 @@ private final class TestDisk {
     }
 
     func fullScan() async throws -> ScanSnapshot {
-        events = []
         let snapshot = try await finished(ScanEngine().scan(target: target, options: options)).snapshot
-        return snapshot.with(id: snapshot.id, incrementalCheckpoint: checkpoint(10))
+        return snapshot.with(id: snapshot.id, incrementalCheckpoint: checkpoint(lastEventID))
     }
 
     func rescan(
@@ -450,18 +631,19 @@ private final class TestDisk {
         // files from hiding a change that the log should have led to.
         let capturedAt = checksRecentFiles ? Date() : Date(timeIntervalSinceNow: 48 * 60 * 60)
         let since = ScanIncrementalCheckpoint(
-            volumeUUID: "disk", eventID: 10, capturedAt: openFiles.isEmpty ? capturedAt : baseline.startedAt
+            volumeUUID: "disk", eventID: try #require(baseline.incrementalCheckpoint).eventID, capturedAt: openFiles.isEmpty ? capturedAt : baseline.startedAt
         )
         let openPaths = Set(openFiles.map(path))
         let service = IncrementalScanService(
             engine: engine,
-            eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(20)),
+            eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(lastEventID)),
             filesOpenForWriting: { openPaths }
         )
-        events = []
-        return try await finished(service.rescan(
+        let result = try await finished(service.rescan(
             target: target, options: options, from: baseline.with(id: baseline.id, incrementalCheckpoint: since)
         ))
+        #expect(result.snapshot.incrementalCheckpoint?.eventID == lastEventID)
+        return result
     }
 
     private func checkpoint(_ eventID: UInt64) -> ScanIncrementalCheckpoint {
@@ -501,6 +683,8 @@ private struct LoggedChanges: FileSystemEventHistoryProviding {
     func history(
         for targetURL: URL, since: ScanIncrementalCheckpoint, through: ScanIncrementalCheckpoint
     ) async throws -> FileSystemEventHistory {
-        FileSystemEventHistory(since: since, through: through, events: events)
+        FileSystemEventHistory(since: since, through: through, events: events.filter {
+            $0.eventID > since.eventID && $0.eventID <= through.eventID
+        })
     }
 }

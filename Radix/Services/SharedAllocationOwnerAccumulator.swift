@@ -90,7 +90,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
 
     nonisolated mutating func recordSummarizedMember(_ claim: SharedAllocationClaim) {
         summarizedMemberPaths.insert(claim.path)
-        if claim.allocatedSize > 0, let identity = claim.hardLinkIdentity {
+        if let identity = claim.hardLinkIdentity {
             summarizedHardLinks[identity, default: HardLinkPaths(linkCount: 0)]
                 .add(HardLinkPaths(linkCount: claim.linkCount, knownPathCount: 1))
         }

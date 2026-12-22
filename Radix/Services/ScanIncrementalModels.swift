@@ -77,6 +77,10 @@ nonisolated struct FileSystemEventFlags: OptionSet, Codable, Hashable, Sendable 
         return nil
     }
 
+    var concernsLinkedFile: Bool {
+        !isDisjoint(with: [.itemIsHardLink, .itemIsLastHardLink, .itemCloned])
+    }
+
     var invalidatesHistory: Bool {
         !isDisjoint(with: [.userDropped, .kernelDropped, .eventIDsWrapped, .rootChanged])
     }
@@ -88,6 +92,8 @@ nonisolated struct FileSystemEventRecord: Codable, Hashable, Sendable {
     let path: String
     let eventID: UInt64
     let flags: FileSystemEventFlags
+    /// The inode number, which still identifies the file once this path is gone.
+    var fileID: UInt64?
 }
 
 nonisolated struct FileSystemEventHistory: Sendable {
