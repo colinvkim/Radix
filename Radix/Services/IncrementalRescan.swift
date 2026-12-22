@@ -112,6 +112,7 @@ nonisolated struct IncrementalRescan: Sendable {
         var pending = try changedFolders(events: events, sharedFiles: &sharedFiles)
         let relistedPaths = relistingDirectoryPaths.filter {
             $0 == target.id || FilePathContainment.remainder(of: $0, below: target.id) != nil
+                && !isExcluded($0, isFolder: true)
         }
         for path in try relistedPaths + foldersOfUnloggedChanges() {
             let index = folder(atOrAbove: path)
@@ -182,11 +183,6 @@ nonisolated struct IncrementalRescan: Sendable {
         var folders: [FileTreeNodeIndex: Bool] = [:]
         var visitedParents = Set<String>()
         var linkedFileFlags: [UInt64: FileSystemEventFlags] = [:]
-        func isExcluded(_ folder: String) -> Bool {
-            exclusionMatcher.excludesKnownNormalizedPathOrAncestor(
-                folder, below: target.id, isDirectory: true, includeHiddenFiles: options.includeHiddenFiles
-            )
-        }
         for (offset, event) in events.enumerated() {
             if offset.isMultiple(of: 1_024) { try cancellation.check() }
             if let reason = event.flags.historyFallbackReason { throw FullScanRequired(reason: reason) }
@@ -199,7 +195,7 @@ nonisolated struct IncrementalRescan: Sendable {
                 linkedFileFlags[fileID, default: []].formUnion(event.flags)
                 if let path = volume.path(ofFile: fileID).map(scanPath(for:)),
                    FilePathContainment.remainder(of: path, below: target.id) != nil,
-                   !isExcluded(Self.parentPath(of: path)) {
+                   !isExcluded(path, isFolder: false) {
                     let index = folder(atOrAbove: Self.parentPath(of: path))
                     folders[index] = folders[index] ?? false
                 }
@@ -208,7 +204,8 @@ nonisolated struct IncrementalRescan: Sendable {
                 continue
             }
             guard event.path != target.id else {
-                guard !event.flags.contains(.mustScanSubdirectories) else {
+                // Changes made under another name are logged elsewhere.
+                guard !event.flags.contains(.itemRenamed) else {
                     throw FullScanRequired(reason: .changedScanRoot)
                 }
                 folders[rootIndex] = folders[rootIndex] ?? false
@@ -218,13 +215,18 @@ nonisolated struct IncrementalRescan: Sendable {
                 throw FullScanRequired(reason: .eventOutsideTarget)
             }
             // A folder that moved away and back can have changed under its other name.
-            let covers = event.flags.contains(.mustScanSubdirectories)
-                || event.flags.isSuperset(of: [.itemRenamed, .itemIsDirectory])
+            let covers = event.flags.isSuperset(of: [.itemRenamed, .itemIsDirectory])
             if let index = tree.nodeIndex(id: event.path), isFolder(index) {
                 folders[index] = covers || folders[index] == true
             }
             let parent = Self.parentPath(of: event.path)
-            guard visitedParents.insert(parent).inserted, !isExcluded(parent) else { continue }
+            guard !visitedParents.contains(parent) else { continue }
+            // Only its name can matter to the folder that an excluded item is in.
+            let isFolder = event.flags.contains(.itemIsDirectory)
+            if event.flags.isDisjoint(with: [.itemCreated, .itemRemoved, .itemRenamed]),
+               isExcluded(event.path, isFolder: isFolder) { continue }
+            visitedParents.insert(parent)
+            guard !isExcluded(parent, isFolder: true) else { continue }
             let index = folder(atOrAbove: parent)
             folders[index] = folders[index] ?? false
         }
@@ -302,6 +304,12 @@ nonisolated struct IncrementalRescan: Sendable {
         }
         for paths in outdated { changedFolders.formUnion(paths) }
         return Array(changedFolders)
+    }
+
+    private func isExcluded(_ path: String, isFolder: Bool) -> Bool {
+        exclusionMatcher.excludesKnownNormalizedPathOrAncestor(
+            path, below: target.id, isDirectory: isFolder, includeHiddenFiles: options.includeHiddenFiles
+        )
     }
 
     /// The folder at `path`, or else the closest one above it that the tree contains.

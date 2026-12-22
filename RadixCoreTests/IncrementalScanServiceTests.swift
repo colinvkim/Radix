@@ -273,7 +273,7 @@ struct IncrementalScanServiceTests {
         try assertEquivalent(result.snapshot, fresh)
     }
 
-    @Test(arguments: [FileSystemEventFlags.mustScanSubdirectories, .itemCreated])
+    @Test(arguments: [FileSystemEventFlags.itemRenamed, .itemCreated])
     func testSubtreeRescanKeepsPathsBelowPrivate(flags: FileSystemEventFlags) async throws {
         let rootURL = URL(filePath: "/private/tmp/radix-private-\(UUID().uuidString)", directoryHint: .isDirectory)
         let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)

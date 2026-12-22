@@ -296,12 +296,65 @@ struct IncrementalRescanTests {
     func testRelistingElsewhereReadsNothing() async throws {
         let disk = try TestDisk(kind: .folder)
         defer { disk.remove() }
+        disk.options.exclusionPatterns = ["build"]
         try disk.write("a/file", bytes: 1_000)
+        try disk.write("build/file", bytes: 1_000)
         let baseline = try await disk.fullScan()
 
-        let elsewhere = ["/", "/private/tmp", disk.target.id + "2/a"]
+        let elsewhere = ["/", "/private/tmp", disk.target.id + "2/a", disk.path("build")]
         #expect(try await disk.rescan(from: baseline, relisting: elsewhere).modes == [.incremental, .incrementalNoChanges])
         #expect(try await disk.rescan(from: baseline, relisting: [disk.path("a")]).modes == [.incremental])
+    }
+
+    /// Changes made under the other name are logged elsewhere.
+    @Test
+    func testRenamedScanFolderNeedsFullScan() async throws {
+        let disk = try TestDisk(kind: .folder)
+        defer { disk.remove() }
+        try disk.write("a/b/file", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+        try disk.write("a/b/new", bytes: 50_000, logs: false)
+        disk.log("", [.itemRenamed, .itemIsDirectory])
+
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental, .fullFallback(.changedScanRoot)])
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    /// It doesn't tell which linked files are among the changes.
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testMergedEventNeedsFullScan(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
+        defer { disk.remove() }
+        for index in 0..<20 { try disk.write("top/store/f\(index)", bytes: 5_000) }
+        for index in 0..<40 { try disk.write("still/f\(index)", bytes: 0) }
+        try disk.link("top/store/f3", "working/.alias")
+        disk.options = ScanOptions(includeHiddenFiles: false)
+        disk.options.autoSummarizeMinFileCount = 20
+        disk.options.autoSummarizeMaxAverageFileSize = 100_000
+        let baseline = try await disk.fullScan()
+        #expect(baseline.treeStore.node(id: disk.path("top/store"))?.isAutoSummarized == true)
+        try disk.write("working/.alias", bytes: 90_000, logs: false)
+        disk.log("working", [.mustScanSubdirectories, .itemIsDirectory])
+
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental, .fullFallback(.eventHistoryUnavailable)])
+        #expect(updated.treeStore.node(id: disk.path("top/store"))?.logicalSize == 185_000)
+    }
+
+    @Test
+    func testChangeToExcludedFileReadsNothing() async throws {
+        let disk = try TestDisk(kind: .folder)
+        defer { disk.remove() }
+        disk.options.includeHiddenFiles = false
+        for index in 0..<50 { try disk.write("f\(index)", bytes: 0) }
+        try disk.write(".DS_Store", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+        try disk.write(".DS_Store", bytes: 2_000)
+
+        #expect(try await disk.rescan(from: baseline).modes == [.incremental, .incrementalNoChanges])
     }
 
     @Test
@@ -456,7 +509,7 @@ struct IncrementalRescanTests {
         let baseline = try await disk.fullScan()
         try disk.write("cache/new", bytes: 50_000, logs: false)
         try disk.write("other", bytes: 9_000)
-        disk.log("cache", [.mustScanSubdirectories, .itemIsDirectory])
+        disk.log("cache", [.itemRenamed, .itemIsDirectory])
 
         let (updated, modes) = try await disk.rescan(from: baseline)
 
@@ -795,7 +848,9 @@ private final class TestDisk {
 
     func remove() { try? FileManager.default.removeItem(at: root) }
 
-    func path(_ relativePath: String) -> String { root.path + "/" + relativePath }
+    func path(_ relativePath: String) -> String {
+        relativePath.isEmpty ? root.path : root.path + "/" + relativePath
+    }
 
     func log(_ relativePath: String, _ flags: FileSystemEventFlags, fileID: UInt64? = nil) {
         lastEventID += 1
@@ -924,7 +979,8 @@ private final class TestDisk {
         let since = ScanIncrementalCheckpoint(
             volumeUUID: "disk", eventID: try #require(baseline.incrementalCheckpoint).eventID, capturedAt: openFiles.isEmpty ? capturedAt : baseline.startedAt
         )
-        let openPaths = Set(openFiles.map(path))
+        // macOS reports where a file really is.
+        let openPaths = Set(openFiles.map { target.kind == .folder ? "/private" + path($0) : path($0) })
         let service = IncrementalScanService(
             engine: engine,
             eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(through)),

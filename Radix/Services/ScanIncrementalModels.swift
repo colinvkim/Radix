@@ -74,6 +74,8 @@ nonisolated struct FileSystemEventFlags: OptionSet, Codable, Hashable, Sendable 
         if contains(.eventIDsWrapped) { return .eventIDsWrapped }
         if contains(.rootChanged) { return .watchedRootChanged }
         if !isDisjoint(with: [.volumeMounted, .volumeUnmounted]) { return .nestedVolumeChanged }
+        // One event for many changes doesn't tell which linked files are among them.
+        if contains(.mustScanSubdirectories) { return .eventHistoryUnavailable }
         return nil
     }
 
