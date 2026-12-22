@@ -11,6 +11,7 @@ nonisolated enum UnloggedFileChanges {
         let processCount = proc_listallpids(&processIDs, Int32(processIDs.count * MemoryLayout<pid_t>.stride))
         var paths = Set<String>()
         for processID in processIDs.prefix(max(Int(processCount), 0)) {
+            try cancellation.check()
             for descriptor in fileDescriptors(of: processID) where descriptor.proc_fdtype == PROX_FDTYPE_VNODE {
                 try cancellation.check()
                 var file = vnode_fdinfowithpath()

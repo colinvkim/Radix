@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import RadixCore
 
@@ -31,6 +32,38 @@ struct VolumeRescanTests {
                 modes == [.incremental] || modes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)],
                 "seed \(seed)")
             try expectSameScan(updated, expected, "seed \(seed)")
+            current = updated
+        }
+    }
+
+    /// Folders come and go while they are read. The log tells the next rescan about it.
+    @Test(arguments: 1...6)
+    func testNextRescanCorrectsChangesDuringRescan(seed: UInt64) async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        var random = SplitMix(state: seed)
+        for folder in 0..<8 {
+            for file in 0..<6 { try disk.write("d\(folder)/f\(file)", bytes: Int(random.next() % 40_000)) }
+        }
+        for file in 0..<300 { try disk.write("still/f\(file)", bytes: 0, logs: false) }
+        try disk.write("d1/Other.app/Contents/binary", bytes: 30_000)
+        var current = try await disk.fullScan()
+
+        for _ in 0..<6 {
+            for _ in 0..<4 { try disk.changeSomething(using: &random) }
+            var concurrent = SplitMix(state: random.next())
+            current = try await disk.rescan(from: current, whileRunning: { disk in
+                for _ in 0..<4 {
+                    usleep(UInt32(concurrent.next() % 1_500))
+                    if concurrent.next() % 3 == 0 {
+                        try disk.hideForAMoment("d\(concurrent.next() % 8)", using: &concurrent)
+                    } else {
+                        try disk.changeSomething(using: &concurrent)
+                    }
+                }
+            }).snapshot
+            let (updated, _) = try await disk.rescan(from: current)
+            try expectSameScan(updated, try await disk.fullScan(), "seed \(seed)")
             current = updated
         }
     }
@@ -367,8 +400,8 @@ struct VolumeRescanTests {
     }
 
     /// The log then names only the excluded path.
-    @Test
-    func testWriteThroughExcludedLinkToFileHiddenInSummary() async throws {
+    @Test(arguments: [false, true])
+    func testWriteThroughExcludedLinkToFileHiddenInSummary(rescansBetween: Bool) async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
         for index in 0..<20 { try disk.write("top/store/f\(index)", bytes: 5_000) }
@@ -377,10 +410,11 @@ struct VolumeRescanTests {
         disk.options.autoSummarizeDirectories = true
         disk.options.autoSummarizeMinFileCount = 20
         disk.options.autoSummarizeMaxAverageFileSize = 100_000
-        let baseline = try await disk.fullScan()
+        var baseline = try await disk.fullScan()
         #expect(baseline.treeStore.node(id: disk.path("top/store"))?.isAutoSummarized == true)
 
         try disk.link("top/store/f3", "build/f3")
+        if rescansBetween { baseline = try await disk.rescan(from: baseline).snapshot }
         try disk.write("build/f3", bytes: 90_000)
         let (updated, _) = try await disk.rescan(from: baseline)
 
@@ -430,6 +464,61 @@ struct VolumeRescanTests {
         #expect(!FileManager.default.fileExists(atPath: gone))
         #expect(updated.treeStore.node(id: gone) == nil)
         #expect(updated.treeStore.node(id: disk.path("a/new")) != nil)
+    }
+
+    /// What was read before a folder disappeared for a moment must not count as read.
+    @Test
+    func testFolderHiddenForAMomentIsReadAgain() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        for index in 0..<30 { try disk.write("a/cache/f\(index)", bytes: 100) }
+        for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
+        disk.options.autoSummarizeDirectories = true
+        disk.options.autoSummarizeMinFileCount = 31
+        let baseline = try await disk.fullScan()
+        try disk.write("a/cache/new", bytes: 100)
+        let (parent, cache, away) = (disk.path("a"), disk.path("a/cache"), disk.path("away"))
+        let readCount = OSAllocatedUnfairLock(initialState: 0)
+        // The first read finds enough files for a summary, which leads to a second one.
+        let engine = ScanEngine(directoryContents: { url, keys, options, check in
+            if url.path == cache, readCount.withLock({ $0 += 1; return $0 }) == 2 { rename(cache, away) }
+            if url.path == parent { rename(away, cache) }
+            return try ScanEngine.defaultDirectoryContents(
+                url: url, keys: keys, options: options, cancellationCheck: check).urls
+        }, volumeFileSystemTypeProvider: { _ in "apfs" })
+
+        let (updated, modes) = try await disk.rescan(from: baseline, engine: engine)
+
+        #expect(modes == [.incremental])
+        #expect(readCount.withLock { $0 } > 2)
+        #expect(updated.treeStore.node(id: cache)?.isAutoSummarized == true)
+        #expect(updated.treeStore.node(id: cache)?.descendantFileCount == 31)
+    }
+
+    /// Reading its parent found another folder in its place, which is gone by now as well.
+    @Test
+    func testReplacedFolderVanishingLaterIsLeftOut() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/cache/file", bytes: 1_000)
+        try disk.link("a/cache/file", "other/file")
+        let baseline = try await disk.fullScan()
+        try disk.move("a/cache", "moved")
+        try disk.write("a/cache/new", bytes: 1_000, logs: false)
+        let cache = disk.path("a/cache")
+        let readCount = OSAllocatedUnfairLock(initialState: 0)
+        let engine = ScanEngine(directoryContents: { url, keys, options, check in
+            if url.path == cache, readCount.withLock({ $0 += 1; return $0 }) == 2 {
+                try? FileManager.default.removeItem(atPath: cache)
+            }
+            return try ScanEngine.defaultDirectoryContents(
+                url: url, keys: keys, options: options, cancellationCheck: check).urls
+        }, volumeFileSystemTypeProvider: { _ in "apfs" })
+
+        let (updated, modes) = try await disk.rescan(from: baseline, engine: engine)
+
+        #expect(modes == [.incremental])
+        #expect((updated.treeStore.node(id: cache) != nil) == FileManager.default.fileExists(atPath: cache))
     }
 
     /// Folders that can't be read in bulk give their files another kind of identity.
@@ -707,7 +796,8 @@ private final class TestDisk {
     func log(_ relativePath: String, _ flags: FileSystemEventFlags, fileID: UInt64? = nil) {
         lastEventID += 1
         var status = stat()
-        let isLinked = lstat(path(relativePath), &status) == 0 && status.st_nlink > 1 && fileID != 0
+        let isLinked = lstat(path(relativePath), &status) == 0
+            && status.st_mode & S_IFMT == S_IFREG && status.st_nlink > 1 && fileID != 0
         let flags = isLinked ? flags.union(.itemIsHardLink) : flags
         events.append(FileSystemEventRecord(
             path: path(relativePath), eventID: lastEventID, flags: flags, fileID: fileID ?? self.fileID(relativePath)
@@ -732,12 +822,13 @@ private final class TestDisk {
 
     func write(_ relativePath: String, bytes: Int, logs: Bool = true) throws {
         try makeParent(of: relativePath)
+        let isNew = access(path(relativePath), F_OK) != 0
         let descriptor = open(path(relativePath), O_WRONLY | O_CREAT | O_TRUNC, 0o644)
         try #require(descriptor >= 0)
         defer { close(descriptor) }
         let data = Data((0..<bytes).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ nameCount) })
         try #require(data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, bytes) } == bytes)
-        if logs { log(relativePath, [.itemCreated, .itemModified, .itemIsFile]) }
+        if logs { log(relativePath, isNew ? [.itemCreated, .itemModified, .itemIsFile] : [.itemModified, .itemIsFile]) }
     }
 
     func clone(_ source: String, _ destination: String) throws {
@@ -768,6 +859,13 @@ private final class TestDisk {
         try #require(rename(path(source), path(destination)) == 0)
         log(source, [.itemRenamed, kind], fileID: fileID(destination))
         log(destination, [.itemRenamed, kind])
+    }
+
+    func hideForAMoment(_ folder: String, using random: inout SplitMix) throws {
+        guard isFolder(folder) else { return }
+        try move(folder, "hidden")
+        usleep(UInt32(random.next() % 1_000))
+        try move("hidden", folder)
     }
 
     func changeSomething(using random: inout SplitMix) throws {
@@ -808,8 +906,10 @@ private final class TestDisk {
         from baseline: ScanSnapshot,
         openFiles: [String] = [],
         checksRecentFiles: Bool = false,
-        engine: ScanEngine = ScanEngine()
+        engine: ScanEngine = ScanEngine(),
+        whileRunning change: ((TestDisk) throws -> Void)? = nil
     ) async throws -> (snapshot: ScanSnapshot, modes: [ScanExecutionMode]) {
+        let through = lastEventID
         // Every file here was written moments ago. A later date keeps the check of recent
         // files from hiding a change that the log should have led to.
         let capturedAt = checksRecentFiles ? Date() : Date(timeIntervalSinceNow: 48 * 60 * 60)
@@ -819,13 +919,17 @@ private final class TestDisk {
         let openPaths = Set(openFiles.map(path))
         let service = IncrementalScanService(
             engine: engine,
-            eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(lastEventID)),
+            eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(through)),
             filesOpenForWriting: { _ in openPaths }
         )
-        let result = try await finished(service.rescan(
+        let events = service.rescan(
             target: target, options: options, from: baseline.with(id: baseline.id, incrementalCheckpoint: since)
-        ))
-        #expect(result.snapshot.incrementalCheckpoint?.eventID == lastEventID)
+        )
+        nonisolated(unsafe) let work = { [self] in try change?(self) }
+        let changes = Task.detached { try work() }
+        let result = try await finished(events)
+        try await changes.value
+        #expect(result.snapshot.incrementalCheckpoint?.eventID == through)
         return result
     }
 

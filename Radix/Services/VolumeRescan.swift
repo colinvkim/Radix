@@ -108,10 +108,15 @@ nonisolated struct VolumeRescan: Sendable {
         }
         for index in unreadableFoldersNowReadable() { pending[index] = pending[index] ?? false }
         for index in try foldersSharing(&sharedFiles) { pending[index] = pending[index] ?? false }
-        guard !pending.isEmpty else { return .unchanged }
+        guard !pending.isEmpty else {
+            try sharedFiles.checkAllPathsAreKnown(in: tree, replacing: tree, cancellation: cancellation)
+            return .unchanged
+        }
 
         var states: [FileTreeNodeIndex: FolderState] = [:]
         var updated = tree
+        // Folders that were gone when they were read, and whether to read everything below.
+        var hiddenFolders: [FileTreeNodeIndex: Bool] = [:]
         var roundCount = 0, itemCount = 0
         while !pending.isEmpty {
             pending = pending.filter { !isInsideRescannedFolder($0.key, pending: pending, states: states) }
@@ -120,32 +125,39 @@ nonisolated struct VolumeRescan: Sendable {
             guard roundCount <= Self.maximumRoundCount, itemCount < workLimit else {
                 throw FullScanRequired(reason: .incrementalWorkTooBroad)
             }
-            let refreshed = try await refresh(pending, completedCount: states.count)
+            let requested = pending
+            let refreshed = try await refresh(requested, completedCount: states.count)
             pending = [:]
-            var hiddenFolders: [FileTreeNodeIndex] = []
+            var newlyHidden: [FileTreeNodeIndex: Set<FileTreeNodeIndex>] = [:]
             for (index, state) in refreshed {
                 states[index] = state
                 try sharedFiles.record(state, replacing: index, in: tree, cancellation: cancellation)
                 switch state {
-                case .missing:
-                    hiddenFolders.append(index)
-                case .otherVolume:
+                case .missing, .otherVolume:
                     // A disk that was mounted since covers what the tree shows here.
-                    if !isKnownBoundary(index) { hiddenFolders.append(index) }
-                case .current(_, _, let changedFolders):
+                    if case .otherVolume = state, isKnownBoundary(index) { continue }
+                    states[index] = nil
+                    hiddenFolders[index] = requested[index] == true
+                    if let parent = tree.parentIndex(of: index) { newlyHidden[parent, default: []].insert(index) }
+                case .current(let update, _, let changedFolders):
                     for folder in changedFolders { pending[folder] = false }
+                    guard !hiddenFolders.isEmpty, case .listing(_, let children) = update else { continue }
+                    for case .existing(let child) in children {
+                        // It is back, and what led to it still applies.
+                        if let includesContents = hiddenFolders.removeValue(forKey: child) {
+                            pending[child] = includesContents
+                        }
+                    }
                 }
             }
-            for index in hiddenFolders {
-                guard let parent = tree.parentIndex(of: index) else { continue }
-                // The parent's listing decides what became of it, unless it came too early.
+            // The parent's listing decides what became of a hidden folder, unless it came too early.
+            // One that is hidden itself leads back here if it returns.
+            for (parent, folders) in newlyHidden where hiddenFolders[parent] == nil {
                 if case .current(.listing(_, let children), _, _) = states[parent],
-                   children.contains(where: { if case .existing(index) = $0 { true } else { false } }) {
-                    states[parent] = nil
-                }
-                pending[parent] = false
+                   shows(children, anyOf: folders) { states[parent] = nil }
+                pending[parent] = pending[parent] ?? false
             }
-            for index in try foldersSharing(&sharedFiles) { pending[index] = false }
+            for index in try foldersSharing(&sharedFiles) { pending[index] = pending[index] ?? false }
             // What was read with everything below must not hold back the update.
             pending = pending.filter {
                 states[$0.key] == nil && !isInsideRescannedFolder($0.key, pending: [:], states: states)
@@ -162,6 +174,17 @@ nonisolated struct VolumeRescan: Sendable {
 
         try sharedFiles.checkAllPathsAreKnown(in: updated, replacing: tree, cancellation: cancellation)
         return .updated(updated, warnings: warnings(after: states))
+    }
+
+    private func shows(_ children: [FileTreeFolderUpdate.Child], anyOf folders: Set<FileTreeNodeIndex>) -> Bool {
+        let paths = Set(folders.compactMap { tree.node(at: $0)?.id })
+        return children.contains { child in
+            switch child {
+            case .existing(let index): folders.contains(index)
+            case .subtree(let store): paths.contains(store.rootID)
+            case .node(let node): paths.contains(node.id)
+            }
+        }
     }
 
     // MARK: - Finding changed folders
@@ -218,12 +241,12 @@ nonisolated struct VolumeRescan: Sendable {
             let index = folder(atOrAbove: parent)
             folders[index] = folders[index] ?? false
         }
-        // macOS doesn't log the path of a file that gained a link, so changes through the
-        // new one lead nowhere if the tree has no trace of the file.
+        // macOS doesn't log the path of a file that gained a link, so later changes through
+        // the new one lead nowhere if the tree has no trace of the file.
         if let volume {
             for (fileID, flags) in linkedFileFlags
-            where flags.isSuperset(of: [.itemIsHardLink, .itemCreated, .itemModified])
-                && volume.hasOtherPaths(fileID, olderThan: checkpoint.capturedAt) {
+            where flags.isSuperset(of: [.itemIsHardLink, .itemCreated])
+                && volume.mayHaveOtherPaths(fileID, olderThan: checkpoint.capturedAt) {
                 sharedFiles.requireTrace(of: volume.identity(ofFile: fileID))
             }
         }
@@ -544,6 +567,11 @@ nonisolated struct VolumeRescan: Sendable {
         return .current(.subtree(snapshot.treeStore), warnings: snapshot.scanWarnings)
     }
 
+    private static func isGone(_ path: String) -> Bool {
+        var status = stat()
+        return lstat(path, &status) != 0 && (errno == ENOENT || errno == ENOTDIR)
+    }
+
     /// `nil` when the folder is gone. Temporary ones come and go at any time.
     private func rescannedSnapshot(of url: URL) async throws -> ScanSnapshot? {
         // It would show the date of the firmlink's target, unlike a full scan. These folders
@@ -558,11 +586,11 @@ nonisolated struct VolumeRescan: Sendable {
                 preservingBehaviorOf: target,
                 materialization: .init(preserving: baseline)
             ) {
-                if case .finished(let snapshot) = event { return snapshot }
+                // One that vanished while it was read looks empty.
+                if case .finished(let snapshot) = event { return Self.isGone(url.path) ? nil : snapshot }
             }
         } catch let error where !(error is CancellationError) {
-            var status = stat()
-            if lstat(url.path, &status) != 0, errno == ENOENT || errno == ENOTDIR { return nil }
+            if Self.isGone(url.path) { return nil }
             throw FullScanRequired(reason: .subtreeRescanFailed, diagnostic: String(describing: error))
         }
         try Task.checkCancellation()
@@ -790,10 +818,12 @@ private nonisolated struct VolumeFiles {
     }
 
     /// Whether an old file has more paths than the one that can be looked up.
-    func hasOtherPaths(_ fileID: UInt64, olderThan date: Date) -> Bool {
+    func mayHaveOtherPaths(_ fileID: UInt64, olderThan date: Date) -> Bool {
         var status = stat()
-        guard let path = path(ofFile: fileID), lstat(path, &status) == 0 else { return false }
-        return status.st_nlink > 1 && TimeInterval(status.st_birthtimespec.tv_sec) < date.timeIntervalSince1970
+        guard let path = path(ofFile: fileID) else { return errno != ENOENT && errno != ESTALE }
+        guard lstat(path, &status) == 0 else { return true }
+        return status.st_mode & S_IFMT == S_IFREG && status.st_nlink > 1
+            && TimeInterval(status.st_birthtimespec.tv_sec) < date.timeIntervalSince1970
     }
 
     /// One of its paths, or `nil` when it no longer exists.
