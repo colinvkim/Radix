@@ -752,7 +752,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
 
         let liveIdentity: FileIdentity
         do {
-            guard let identity = try ScanMetadataLoader().metadata(for: target.url).fileIdentity else {
+            guard let identity = try ScanMetadataLoader().currentMetadata(for: target.url).fileIdentity else {
                 return .ineligible(.targetIdentityUnavailable)
             }
             liveIdentity = identity

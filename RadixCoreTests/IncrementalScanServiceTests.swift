@@ -421,6 +421,42 @@ struct IncrementalScanServiceTests {
         #expect(result.snapshot.aggregateStats.fileCount == 0)
     }
 
+    /// A `URL` keeps the values of its first read, and the tree keeps the `URL`.
+    @Test
+    func testRescanReadsCurrentFolderDate() async throws {
+        let rootURL = try makeIncrementalTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: false)
+        let target = ScanTarget(url: rootURL)
+        let options = ScanOptions(autoSummarizeDirectories: false)
+        func service(event: UInt64) -> IncrementalScanService {
+            IncrementalScanService(eventHistoryProvider: IncrementalHistoryStub(
+                checkpoints: [checkpoint(event + 1)],
+                events: [FileSystemEventRecord(
+                    path: target.id + "/folder/new\(event)", eventID: event, flags: [.itemCreated, .itemIsFile]
+                )]
+            ))
+        }
+        var current = try await finishedIncrementalSnapshot(
+            from: service(event: 1).scan(target: target, options: options)
+        )
+
+        for event: UInt64 in [3, 5] {
+            try await Task.sleep(for: .milliseconds(20))
+            try Data([1]).write(to: folderURL.appending(path: "new\(event)"))
+            current = try await finishedIncrementalSnapshot(
+                from: service(event: event).rescan(target: target, options: options, from: current)
+            )
+            let expected = try await finishedIncrementalSnapshot(
+                from: ScanEngine().scan(target: ScanTarget(url: URL(filePath: rootURL.path)), options: options)
+            )
+            #expect(
+                current.treeStore.node(id: target.id + "/folder")?.lastModified
+                    == expected.treeStore.node(id: target.id + "/folder")?.lastModified)
+        }
+    }
+
     @MainActor
     @Test
     func testFullScanCapturesCheckpointOffMainThread() async throws {

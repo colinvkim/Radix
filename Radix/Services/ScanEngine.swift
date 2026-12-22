@@ -881,7 +881,7 @@ nonisolated final class ScanEngine: Sendable {
         let metadataLoader = ScanMetadataLoader(
             linkCountCapabilityCache: linkCountCapabilityCache
         )
-        let directoryMetadata = try metadataLoader.metadata(for: directoryURL)
+        let directoryMetadata = try metadataLoader.currentMetadata(for: directoryURL)
         guard shouldTraverseDirectory(metadata: directoryMetadata, options: options) else {
             throw ScanEngineError.missingRootNode
         }
@@ -1134,7 +1134,9 @@ nonisolated final class ScanEngine: Sendable {
             linkCountCapabilityCache: linkCountCapabilityCache
         )
         let preservesExpansion = baseline?.expandedDirectoryMatcher()
-        let rootMetadata = try scanMetadataLoader.metadata(for: target.url, includeVolumeDetails: target.kind == .volume)
+        let rootMetadata = try scanMetadataLoader.currentMetadata(
+            for: target.url, includeVolumeDetails: target.kind == .volume
+        )
         guard !rootMetadata.isDataless else {
             throw ScanEngineError.cloudOnlyRoot
         }

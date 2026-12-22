@@ -191,7 +191,7 @@ final class ScanCoordinator: ObservableObject {
 
     @concurrent
     nonisolated static func liveVolumeCapacity(for url: URL) async -> VolumeCapacityRefresh {
-        let capacity = (try? ScanMetadataLoader().metadata(for: url, includeVolumeDetails: true))?.volumeCapacity
+        let capacity = (try? ScanMetadataLoader().currentMetadata(for: url, includeVolumeDetails: true))?.volumeCapacity
         let fileSystemType = ScanEngine.defaultVolumeFileSystemType(for: url)
         return VolumeCapacityRefresh(
             capacity: capacity,
