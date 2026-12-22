@@ -11,8 +11,8 @@ import Foundation
 /// Standalone clone claims are reduced without retaining per-file identities.
 /// Callers must therefore record each standalone filesystem entry once and
 /// merge only accumulators whose standalone entries are disjoint.
-nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
-    struct HardLinkPaths: Sendable {
+nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
+    struct HardLinkPaths: Equatable, Sendable {
         var linkCount: UInt64
         var knownPathCount = 0
 
@@ -24,7 +24,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
         }
     }
 
-    private struct CloneWinner: Sendable {
+    private struct CloneWinner: Equatable, Sendable {
         let ownerNodeID: String
         let path: String
         let cloneAllocatedSize: Int64
@@ -87,7 +87,9 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
         hardLinkWinnerByIdentity.isEmpty && standaloneCloneWinnerByIdentity.isEmpty
     }
 
-    nonisolated var cloneIdentities: some Collection<CloneIdentity> { standaloneCloneWinnerByIdentity.keys }
+    nonisolated var cloneIdentities: Set<CloneIdentity> {
+        Set(standaloneCloneWinnerByIdentity.keys).union(hardLinkWinnerByIdentity.values.lazy.compactMap(\.cloneIdentity))
+    }
 
     nonisolated mutating func recordSummarizedMember(_ claim: SharedAllocationClaim) {
         hasSummarizedMembers = true

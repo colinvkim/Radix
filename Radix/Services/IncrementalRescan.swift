@@ -778,41 +778,54 @@ nonisolated struct IncrementalRescan: Sendable {
     /// Folders with another path to a changed file, including those that hide it.
     private func foldersSharing(_ files: inout SharedFiles) throws -> Set<FileTreeNodeIndex> {
         let (hardLinks, clones) = files.takeUnresolved()
-        let looksUpCloneSources = files.looksUpCloneSources
         guard !hardLinks.isEmpty || !clones.isEmpty else { return [] }
         // A file starts out with its own number as clone ID, so its first clone leads to it.
         // Later ones are found by number, because the log names the source of each clone.
-        let files = hardLinks.union(clones.map { FileIdentity(device: $0.device, inode: $0.cloneID) })
+        let identities = hardLinks.union(clones.map { FileIdentity(device: $0.device, inode: $0.cloneID) })
         let paths = try tree.nodeIndices(cancellation: cancellation) { node in
             guard !node.pointee.isDirectory else { return false }
             // A file with one path so far can have gained another.
-            return node.pointee.fileIdentity.map { files.contains($0.comparable) } == true
+            return node.pointee.fileIdentity.map { identities.contains($0.comparable) } == true
                 || node.pointee.cloneIdentity.map(clones.contains) == true
         }
         var folders = Set(paths.compactMap { tree.parentIndex(of: $0) })
         for (id, summary) in tree.summarizedAllocations
-        where summary.claims.summarizedHardLinks.keys.contains(where: { hardLinks.contains($0.comparable) }) {
+        where summary.claims.summarizedHardLinks.keys.contains(where: { identities.contains($0.comparable) }) {
             if let index = tree.nodeIndex(id: id) { folders.insert(index) }
         }
-        if looksUpCloneSources { folders.formUnion(foldersHidingSources(of: clones)) }
+        if files.looksUpCloneSources { folders.formUnion(foldersHidingSources(of: clones, in: &files)) }
         return folders
     }
 
     /// Packages and summaries with a file that was cloned for the first time. They have no
     /// trace of it yet, so its size would count twice.
-    private func foldersHidingSources(of clones: Set<CloneIdentity>) -> [FileTreeNodeIndex] {
+    private func foldersHidingSources(
+        of clones: Set<CloneIdentity>, in files: inout SharedFiles
+    ) -> Set<FileTreeNodeIndex> {
         var clones = clones
         for summary in tree.summarizedAllocations.values where !clones.isEmpty {
             clones.subtract(summary.claims.cloneIdentities)
         }
         guard !clones.isEmpty, let volume = VolumeFiles(target: target) else { return [] }
-        return clones.compactMap { clone in
-            guard let path = volume.path(ofFile: clone.cloneID).map(scanPath(for:)),
-                  FilePathContainment.remainder(of: path, below: target.id) != nil,
-                  !isExcluded(path, isFolder: false) else { return nil }
-            let folder = folder(atOrAbove: Self.parentPath(of: path))
-            return isOpaque(folder) ? folder : nil
+        var folders = Set<FileTreeNodeIndex>()
+        for clone in clones {
+            guard let source = volume.path(ofFile: clone.cloneID) else { continue }
+            let path = scanPath(for: source)
+            if FilePathContainment.remainder(of: path, below: target.id) != nil, !isExcluded(path, isFolder: false) {
+                let folder = folder(atOrAbove: Self.parentPath(of: path))
+                if isOpaque(folder) {
+                    folders.insert(folder)
+                    continue
+                }
+            }
+            // Another of its paths may be the hidden one.
+            if volume.linkCount(ofFileAt: source) > 1 {
+                let identity = volume.identity(ofFile: clone.cloneID)
+                files.record(identity)
+                files.requireTrace(of: identity)
+            }
         }
+        return folders
     }
 
     // MARK: - Warnings
@@ -873,6 +886,11 @@ private nonisolated struct VolumeFiles {
         guard lstat(path, &status) == 0 else { return true }
         return status.st_mode & S_IFMT == S_IFREG && status.st_nlink > 1
             && TimeInterval(status.st_birthtimespec.tv_sec) < date.timeIntervalSince1970
+    }
+
+    func linkCount(ofFileAt path: String) -> Int {
+        var status = stat()
+        return lstat(path, &status) == 0 ? Int(status.st_nlink) : 0
     }
 
     /// One of its paths, or `nil` when it no longer exists.

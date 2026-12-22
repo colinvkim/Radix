@@ -367,6 +367,29 @@ struct ScanModelTests {
         #expect(updated.treeStore.children(of: root.id).map(\.id) == [file.id])
     }
 
+    @Test(arguments: [100_000_000, 400_000_000])
+    func testFolderRescanUpdatesOverlapWarning(usedCapacity: Int64) {
+        let target = ScanTarget(url: URL(filePath: "/disk", directoryHint: .isDirectory), kind: .volume)
+        let file = makeNode(
+            id: "/disk/file", isDirectory: false, isSynthetic: false, isAccessible: true, allocatedSize: 300_000_000)
+        let root = makeTestDirectoryNode(id: target.id, name: "disk", children: [file])
+        let coverage = ScanWarning(path: target.id, message: "Unreadable", category: .permissionDenied)
+        let outdated = ScanWarningFactory.makeAllocationOverlapWarning(for: target.url, overlappingBytes: 1)
+        let updated = ScanSnapshot(
+            target: target, treeStore: FileTreeStore(root: root, childrenByID: [root.id: [file]]),
+            startedAt: .now, finishedAt: .now, scanWarnings: [coverage, outdated], isComplete: true
+        ).updatedAfterSubtreeRescan(
+            finishedAt: .now,
+            volumeCapacity: VolumeCapacitySnapshot(
+                totalCapacity: 1_000_000_000, availableCapacity: 1_000_000_000 - usedCapacity),
+            reconcilesVolumeCapacity: true
+        )
+
+        let current = ScanWarningFactory.makeAllocationOverlapWarning(for: target.url, overlappingBytes: 200_000_000)
+        #expect(updated.scanWarnings.map(\.message)
+            == [coverage.message] + (usedCapacity < 300_000_000 ? [current.message] : []))
+    }
+
     @Test
     func testSnapshotRemovingNodeRemovesSubtreeAndRebuildsAncestors() throws {
         let removedLeaf = makeNode(

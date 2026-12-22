@@ -462,7 +462,9 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             startedAt: startedAt,
             treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
-            scanWarnings: scanWarnings,
+            scanWarnings: VolumeCapacityAccounting.updatedWarnings(
+                scanWarnings, in: updatedStore, target: target, capacity: updatedCapacity
+            ),
             isComplete: isComplete,
             scanOptions: scanOptions,
             volumeCapacity: updatedCapacity,

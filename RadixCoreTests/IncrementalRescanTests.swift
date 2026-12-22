@@ -46,22 +46,16 @@ struct IncrementalRescanTests {
             for file in 0..<6 { try disk.write("d\(folder)/f\(file)", bytes: Int(random.next() % 40_000)) }
         }
         try disk.write("d1/Other.app/Contents/binary", bytes: 30_000)
+        try disk.write("d0/Inner.app/Contents/binary", bytes: 30_000)
         for file in 0..<300 { try disk.write("still/f\(file)", bytes: 0) }
         var current = try await disk.fullScan()
 
         var fallbackCount = 0
         for _ in 0..<12 {
             for _ in 0..<Int(random.next() % 5 + 1) { try disk.changeSomething(in: "d0", using: &random) }
-            let folder = ScanTarget(scannedFolder: URL(filePath: disk.path("d0"), directoryHint: .isDirectory))
-            let contents = try await finished(ScanEngine().scan(
-                target: folder, options: disk.options, preservingBehaviorOf: disk.target
-            )).snapshot
             let updated: ScanSnapshot
             do {
-                updated = try #require(try await ScanSnapshotTransformService().replacingNodeForSubtreeRescan(
-                    in: current, id: folder.id, with: contents.treeStore, additionalWarnings: contents.scanWarnings,
-                    volumeCapacity: nil, reconcilesVolumeCapacity: false
-                ))
+                updated = try await disk.rescanFolder("d0", from: current)
             } catch ScanSnapshotTransformError.needsRescanOfOtherFolders {
                 // The other path of a linked file can be hidden in a package.
                 let rescan = try await disk.rescan(from: current)
@@ -75,6 +69,46 @@ struct IncrementalRescanTests {
             current = updated
         }
         #expect(fallbackCount < 6, "seed \(seed)")
+    }
+
+    @Test
+    func testRescannedFolderFindsSourceOfLinkedClone() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/original", bytes: 90_000)
+        try disk.write("b/Files.app/file", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+        try disk.clone("a/original", "b/Files.app/one")
+        try disk.link("b/Files.app/one", "b/Files.app/two")
+
+        try expectSameScan(try await disk.rescanFolder("b", from: baseline), try await disk.fullScan())
+    }
+
+    /// Looking up a file by number gives only one of its paths, which may not be part of the scan.
+    @Test(arguments: [true, false], [true, false])
+    func testRescannedFolderFindsHiddenSourceWithPathElsewhere(isKnownLink: Bool, looksUpOtherPath: Bool) async throws {
+        let disk = try TestDisk()
+        let elsewhere = try TestDisk()
+        defer { disk.remove(); elsewhere.remove() }
+        try disk.write("a/file", bytes: 1_000)
+        try disk.write("b/Files.app/source", bytes: 90_000)
+        func link() throws {
+            try #require(Darwin.link(disk.path("b/Files.app/source"), elsewhere.path("link")) == 0)
+        }
+        if isKnownLink { try link() }
+        let baseline = try await disk.fullScan()
+        if !isKnownLink { try link() }
+        try disk.clone("b/Files.app/source", "a/clone")
+        // The last path that was used is the one that a lookup gives.
+        var status = stat()
+        try #require(lstat(looksUpOtherPath ? elsewhere.path("link") : disk.path("b/Files.app/source"), &status) == 0)
+
+        do {
+            let updated = try await disk.rescanFolder("a", from: baseline)
+            try expectSameScan(updated, try await disk.fullScan())
+        } catch ScanSnapshotTransformError.needsRescanOfOtherFolders {
+            #expect(!isKnownLink)
+        }
     }
 
     /// These have no clones, and exFAT has no hard links either.
@@ -1004,6 +1038,18 @@ private final class TestDisk {
                 try move(folder, "moved\(nameCount)")
             }
         }
+    }
+
+    /// Reads one folder and puts it in the tree, as when rescanning it in the app.
+    func rescanFolder(_ relativePath: String, from baseline: ScanSnapshot) async throws -> ScanSnapshot {
+        let folder = ScanTarget(scannedFolder: URL(filePath: path(relativePath), directoryHint: .isDirectory))
+        let contents = try await finished(ScanEngine().scan(
+            target: folder, options: options, preservingBehaviorOf: target
+        )).snapshot
+        return try #require(try await ScanSnapshotTransformService().replacingNodeForSubtreeRescan(
+            in: baseline, id: folder.id, with: contents.treeStore, additionalWarnings: contents.scanWarnings,
+            volumeCapacity: nil, reconcilesVolumeCapacity: false
+        ))
     }
 
     /// Changes only what one folder contains, though it can share files with the others.

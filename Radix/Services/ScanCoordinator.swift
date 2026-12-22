@@ -744,8 +744,8 @@ final class ScanCoordinator: ObservableObject {
         context: OperationContext
     ) async {
         let rescanID = context.id
+        var contents: ScanSnapshot?
         do {
-            var replacement: ScanSnapshot?
             for try await event in stream {
                 guard activeScanID == rescanID else { return }
                 switch event {
@@ -754,14 +754,14 @@ final class ScanCoordinator: ObservableObject {
                     metrics.progressFraction = min(metrics.progressFraction * 0.95, 0.95)
                     handleProgress(metrics, operationID: rescanID)
                 case .finished(let snapshot):
-                    replacement = snapshot
+                    contents = snapshot
                 case .executionMode, .warning:
                     break
                 }
             }
 
             try Task.checkCancellation()
-            guard currentOperationContext == context, let replacement else {
+            guard currentOperationContext == context, let replacement = contents else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -845,6 +845,7 @@ final class ScanCoordinator: ObservableObject {
             } else {
                 await continueFolderRescanAsWholeRescan(
                     baseline: baseline,
+                    contents: contents,
                     rescanID: rescanID
                 )
             }
@@ -880,6 +881,8 @@ final class ScanCoordinator: ObservableObject {
                     newNode.allocatedSize,
                     unduplicated: newNode.unduplicatedAllocatedSize, data: newNode.dataAllocatedSize)
             guard comparableNode == newNode,
+                  // The size of a package depends on which of its files share space.
+                  baseline.treeStore.summarizedAllocations[id] == replacement.treeStore.summarizedAllocations[id],
                   oldNode.fileIdentity?.birthTime == newNode.fileIdentity?.birthTime,
                   oldNode.fileIdentity?.trashResourceIdentifier == newNode.fileIdentity?.trashResourceIdentifier else {
                 return false
@@ -902,6 +905,7 @@ final class ScanCoordinator: ObservableObject {
     /// Reads what changed anywhere in the scan, or everything if that isn't enough either.
     private func continueFolderRescanAsWholeRescan(
         baseline: ScanSnapshot,
+        contents: ScanSnapshot?,
         rescanID: UUID
     ) async {
         guard activeScanID == rescanID,
@@ -917,7 +921,17 @@ final class ScanCoordinator: ObservableObject {
         scanMetrics = ScanMetrics()
         resetProgressThrottling()
         do {
-            let rescan = scanService.rescan(target: baseline.target, options: options, from: baseline)
+            // The change log may not know yet about changes that were found in the folder.
+            let folderPaths = await Task.detached(priority: .userInitiated) {
+                guard let tree = contents?.treeStore else { return [String]() }
+                return tree.indexedNodeIndices().compactMap { index in
+                    tree.node(at: index).flatMap { $0.isDirectory && !$0.isSymbolicLink ? $0.id : nil }
+                }
+            }.value
+            guard activeScanID == rescanID else { return }
+            let rescan = scanService.rescan(
+                target: baseline.target, options: options, from: baseline, relistingDirectoryPaths: folderPaths
+            )
             guard let snapshot = try await finishedSnapshot(of: rescan, operationID: rescanID) else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return

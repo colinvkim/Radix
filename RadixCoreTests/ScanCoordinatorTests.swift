@@ -578,6 +578,8 @@ struct ScanCoordinatorTests {
         #expect(request.target == rootTarget)
         #expect(request.options == options)
         #expect(request.baselineID == baseline.id)
+        // The change log may not know yet about changes that were found.
+        #expect(request.relistedPaths == [folderTarget.id])
         #expect(coordinator.folderRescanState == FolderRescanState(
             nodeName: rootTarget.displayName, origin: .manualFolder(nodeID: folderTarget.id)
         ))
@@ -1118,6 +1120,41 @@ struct ScanCoordinatorTests {
             #expect(updated.node(id: path) == expected.node(id: path))
         }
         #expect(coordinator.scanCompletionNotice == (isBackground ? nil : .folderUpdated(name: "a")))
+    }
+
+    /// Its size and date stay the same, but its files take up half the space.
+    @Test
+    func testBackgroundRefreshNoticesFilesLinkedInsidePackage() async throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let folder = rootURL.appending(path: "folder", directoryHint: .isDirectory)
+        let package = folder.appending(path: "Files.app", directoryHint: .isDirectory)
+        let resources = package.appending(path: "Contents", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        let one = resources.appending(path: "one"), two = resources.appending(path: "two")
+        for file in [one, two] { try Data(repeating: 1, count: 100_000).write(to: file) }
+        let service = IncrementalScanService()
+        var scanned: ScanSnapshot?
+        for try await event in service.scan(target: ScanTarget(url: rootURL), options: ScanOptions()) {
+            if case .finished(let snapshot) = event { scanned = snapshot }
+        }
+        let coordinator = ScanCoordinator(scanService: service)
+        defer { coordinator.stopScan() }
+        coordinator.restoreCompletedSnapshot(try #require(scanned))
+        var results: [FolderRescanResult] = []
+        coordinator.onFolderRescanFinished = { results.append($1) }
+        for change in [false, true] {
+            if change {
+                try FileManager.default.removeItem(at: two)
+                try FileManager.default.linkItem(at: one, to: two)
+            }
+            let count = results.count
+            try #require(coordinator.refreshFolderInBackground(id: folder.path))
+            try await waitUntil("folder refreshed") { results.count > count }
+        }
+        #expect(results == [.updated, .updated])
+        let size = try #require(coordinator.snapshot?.treeStore.node(id: package.path)?.allocatedSize)
+        #expect(size < 150_000)
     }
 
     @Test
@@ -3387,6 +3424,7 @@ private struct ControlledRescanRequest {
     let target: ScanTarget
     let options: ScanOptions
     let baselineID: UUID
+    let relistedPaths: [String]
 }
 
 private final class RescanRecordingService: ScanEventStreaming, @unchecked Sendable {
@@ -3435,7 +3473,8 @@ private final class RescanRecordingService: ScanEventStreaming, @unchecked Senda
             ControlledRescanRequest(
                 target: target,
                 options: options,
-                baselineID: baseline.id
+                baselineID: baseline.id,
+                relistedPaths: relistingDirectoryPaths
             )
         )
         lock.unlock()
@@ -3709,7 +3748,8 @@ private final class ControlledScanService: ScanEventStreaming, @unchecked Sendab
             ControlledRescanRequest(
                 target: target,
                 options: options,
-                baselineID: baseline.id
+                baselineID: baseline.id,
+                relistedPaths: relistingDirectoryPaths
             )
         )
         lock.unlock()

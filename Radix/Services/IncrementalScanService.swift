@@ -226,13 +226,9 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             capacity = try? ScanMetadataLoader()
                 .currentMetadata(for: target.url, includeVolumeDetails: true)
                 .volumeCapacity
-            // Unlike this warning, one about the root itself still holds unless the root was read.
-            warnings.removeAll { $0.path == target.id && !$0.affectsCoverage }
-            if let overlappingBytes = VolumeCapacityAccounting.overlappingAllocatedBytes(in: tree, capacity: capacity) {
-                warnings.append(ScanWarningFactory.makeAllocationOverlapWarning(
-                    for: target.url, overlappingBytes: overlappingBytes
-                ))
-            }
+            warnings = VolumeCapacityAccounting.updatedWarnings(
+                warnings, in: tree, target: target, capacity: capacity
+            )
         }
         continuation.yield(.finished(ScanSnapshot(
             target: target,
