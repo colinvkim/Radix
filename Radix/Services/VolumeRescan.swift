@@ -85,7 +85,12 @@ nonisolated struct VolumeRescan: Sendable {
     func run(events: [FileSystemEventRecord], relistingDirectoryPaths: [String]) async throws -> Outcome {
         try await withTaskCancellationHandler {
             do {
-                return try await update(events: events, relistingDirectoryPaths: relistingDirectoryPaths)
+                for _ in 0..<2 {
+                    if let outcome = try await update(
+                        events: events, relistingDirectoryPaths: relistingDirectoryPaths
+                    ) { return outcome }
+                }
+                return .needsFullScan(.changedSubtreeUnavailable, diagnostic: "Folders moved while they were read.")
             } catch let error as FullScanRequired {
                 return .needsFullScan(error.reason, diagnostic: error.diagnostic)
             } catch let error as FileTreeNodeIDTable.DuplicateID {
@@ -96,10 +101,11 @@ nonisolated struct VolumeRescan: Sendable {
         }
     }
 
+    /// `nil` when a folder was gone for a moment, so that it has to start over.
     private func update(
         events: [FileSystemEventRecord],
         relistingDirectoryPaths: [String]
-    ) async throws -> Outcome {
+    ) async throws -> Outcome? {
         var sharedFiles = SharedFiles()
         var pending = try changedFolders(events: events, sharedFiles: &sharedFiles)
         for path in try relistingDirectoryPaths + foldersOfUnloggedChanges() {
@@ -114,21 +120,19 @@ nonisolated struct VolumeRescan: Sendable {
         }
 
         var states: [FileTreeNodeIndex: FolderState] = [:]
-        var updated = tree
-        // Folders that were gone when they were read, and whether to read everything below.
-        var hiddenFolders: [FileTreeNodeIndex: Bool] = [:]
         var roundCount = 0, itemCount = 0
-        while !pending.isEmpty {
-            pending = pending.filter { !isInsideRescannedFolder($0.key, pending: pending, states: states) }
+        while true {
+            pending = pending.filter {
+                states[$0.key] == nil && !isInsideRescannedFolder($0.key, pending: pending, states: states)
+            }
+            guard !pending.isEmpty else { break }
             roundCount += 1
             itemCount += try self.itemCount(of: pending)
             guard roundCount <= Self.maximumRoundCount, itemCount < workLimit else {
                 throw FullScanRequired(reason: .incrementalWorkTooBroad)
             }
-            let requested = pending
-            let refreshed = try await refresh(requested, completedCount: states.count)
+            let refreshed = try await refresh(pending, completedCount: states.count)
             pending = [:]
-            var newlyHidden: [FileTreeNodeIndex: Set<FileTreeNodeIndex>] = [:]
             for (index, state) in refreshed {
                 states[index] = state
                 try sharedFiles.record(state, replacing: index, in: tree, cancellation: cancellation)
@@ -136,55 +140,30 @@ nonisolated struct VolumeRescan: Sendable {
                 case .missing, .otherVolume:
                     // A disk that was mounted since covers what the tree shows here.
                     if case .otherVolume = state, isKnownBoundary(index) { continue }
-                    states[index] = nil
-                    hiddenFolders[index] = requested[index] == true
-                    if let parent = tree.parentIndex(of: index) { newlyHidden[parent, default: []].insert(index) }
-                case .current(let update, _, let changedFolders):
+                    // The parent's listing decides what became of it.
+                    if let parent = tree.parentIndex(of: index) { pending[parent] = false }
+                case .current(_, _, let changedFolders):
                     for folder in changedFolders { pending[folder] = false }
-                    guard !hiddenFolders.isEmpty, case .listing(_, let children) = update else { continue }
-                    for case .existing(let child) in children {
-                        // It is back, and what led to it still applies.
-                        if let includesContents = hiddenFolders.removeValue(forKey: child) {
-                            pending[child] = includesContents
-                        }
-                    }
                 }
             }
-            // The parent's listing decides what became of a hidden folder, unless it came too early.
-            // One that is hidden itself leads back here if it returns.
-            for (parent, folders) in newlyHidden where hiddenFolders[parent] == nil {
-                if case .current(.listing(_, let children), _, _) = states[parent],
-                   shows(children, anyOf: folders) { states[parent] = nil }
-                pending[parent] = pending[parent] ?? false
-            }
-            for index in try foldersSharing(&sharedFiles) { pending[index] = pending[index] ?? false }
-            // What was read with everything below must not hold back the update.
-            pending = pending.filter {
-                states[$0.key] == nil && !isInsideRescannedFolder($0.key, pending: [:], states: states)
-            }
-            guard pending.isEmpty else { continue }
-
-            reportProgress(.updatingTree)
-            var updates: [FileTreeNodeIndex: FileTreeFolderUpdate] = [:]
-            for case (let index, .current(let update, _, _)) in states { updates[index] = update }
-            updated = try tree.applying(updates, cancellation: cancellation)
-            for index in foldersToSummarize(in: updated, after: states)
-            where !isInsideRescannedFolder(index, pending: [:], states: states) { pending[index] = true }
+            for index in try foldersSharing(&sharedFiles) { pending[index] = false }
         }
 
+        var updates: [FileTreeNodeIndex: FileTreeFolderUpdate] = [:]
+        for case (let index, .current(let update, _, _)) in states {
+            updates[index] = update
+            guard case .listing(_, let children) = update else { continue }
+            for case .existing(let child) in children {
+                switch states[child] {
+                case .missing, .otherVolume: return nil
+                case .current, nil: continue
+                }
+            }
+        }
+        reportProgress(.updatingTree)
+        let updated = try tree.applying(updates, cancellation: cancellation)
         try sharedFiles.checkAllPathsAreKnown(in: updated, replacing: tree, cancellation: cancellation)
         return .updated(updated, warnings: warnings(after: states))
-    }
-
-    private func shows(_ children: [FileTreeFolderUpdate.Child], anyOf folders: Set<FileTreeNodeIndex>) -> Bool {
-        let paths = Set(folders.compactMap { tree.node(at: $0)?.id })
-        return children.contains { child in
-            switch child {
-            case .existing(let index): folders.contains(index)
-            case .subtree(let store): paths.contains(store.rootID)
-            case .node(let node): paths.contains(node.id)
-            }
-        }
     }
 
     // MARK: - Finding changed folders
@@ -268,33 +247,6 @@ nonisolated struct VolumeRescan: Sendable {
             // It may be hidden in a package or summary.
             return folder(atOrAbove: warning.path)
         }
-    }
-
-    /// Folders that grew into what a full scan shows as a single item.
-    private func foldersToSummarize(
-        in updated: FileTreeStore,
-        after states: [FileTreeNodeIndex: FolderState]
-    ) -> [FileTreeNodeIndex] {
-        guard options.autoSummarizeDirectories else { return [] }
-        var visited = Set<FileTreeNodeIndex>()
-        var folders: [FileTreeNodeIndex] = []
-        for index in states.keys {
-            var cursor: FileTreeNodeIndex? = index
-            while let index = cursor, visited.insert(index).inserted {
-                cursor = tree.parentIndex(of: index)
-                if case .current(.subtree, _, _) = states[index] { continue }
-                guard cursor != nil, let id = tree.node(at: index)?.id, let current = updated.nodeIndex(id: id),
-                      case let eligibility = ScanEngine.autoSummaryEligibility(
-                          current, in: updated, scanTarget: target, options: options
-                      ), eligibility != .none,
-                      // The last full scan decided against it if it qualified the same way.
-                      eligibility.rawValue > ScanEngine.autoSummaryEligibility(
-                          index, in: tree, scanTarget: target, options: options
-                      ).rawValue else { continue }
-                folders.append(index)
-            }
-        }
-        return folders
     }
 
     private func foldersOfUnloggedChanges() throws -> [String] {

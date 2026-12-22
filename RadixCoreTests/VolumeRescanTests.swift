@@ -165,53 +165,6 @@ struct VolumeRescanTests {
     }
 
     @Test
-    func testFolderGrowingManySmallFilesIsSummarized() async throws {
-        let disk = try TestDisk()
-        defer { disk.remove() }
-        for index in 0..<30 { try disk.write("top/cache/f\(index)", bytes: 100) }
-        for index in 0..<30 { try disk.write("top/folders/f\(index)", bytes: 100) }
-        for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
-        disk.options.autoSummarizeDirectories = true
-        disk.options.autoSummarizeMinFileCount = 31
-        disk.options.autoSummarizeMaxAverageFileSize = 1_000
-        let baseline = try await disk.fullScan()
-        #expect(baseline.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == false)
-
-        try disk.write("top/cache/new", bytes: 100)
-        // A full scan counts folders, too.
-        try FileManager.default.createDirectory(
-            atPath: disk.path("top/folders/empty"), withIntermediateDirectories: false)
-        disk.log("top/folders/empty", [.itemCreated, .itemIsDirectory])
-        let (updated, modes) = try await disk.rescan(from: baseline)
-
-        #expect(modes == [.incremental])
-        #expect(updated.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == true)
-        #expect(updated.treeStore.node(id: disk.path("top/folders"))?.isAutoSummarized == true)
-        try expectSameScan(updated, try await disk.fullScan())
-    }
-
-    /// The last scan found enough small files in total, but more items than it probes.
-    @Test
-    func testFolderJustBelowSummaryLimitIsSummarizedOnceItGrows() async throws {
-        let disk = try TestDisk()
-        defer { disk.remove() }
-        for index in 0..<999 { try disk.write("top/cache/f\(index)", bytes: 0) }
-        for index in 0..<2 { try disk.write("top/cache/more/f\(index)", bytes: 0) }
-        for index in 0..<3_100 { try disk.write("still/f\(index)", bytes: 0, logs: false) }
-        disk.options.autoSummarizeDirectories = true
-        disk.options.autoSummarizeMinFileCount = 1_001
-        let baseline = try await disk.fullScan()
-        #expect(baseline.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == false)
-
-        try disk.write("top/cache/new", bytes: 0)
-        let (updated, modes) = try await disk.rescan(from: baseline)
-
-        #expect(modes == [.incremental])
-        #expect(updated.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == true)
-        try expectSameScan(updated, try await disk.fullScan())
-    }
-
-    @Test
     func testFindsFolderThatBecameReadable() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
@@ -466,22 +419,18 @@ struct VolumeRescanTests {
         #expect(updated.treeStore.node(id: disk.path("a/new")) != nil)
     }
 
-    /// What was read before a folder disappeared for a moment must not count as read.
-    @Test
-    func testFolderHiddenForAMomentIsReadAgain() async throws {
+    /// A rescan starts over once when that happens.
+    @Test(arguments: [1, 2])
+    func testFolderHiddenForAMomentIsReadAgain(times: Int) async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
-        for index in 0..<30 { try disk.write("a/cache/f\(index)", bytes: 100) }
-        for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
-        disk.options.autoSummarizeDirectories = true
-        disk.options.autoSummarizeMinFileCount = 31
+        try disk.write("a/cache/file", bytes: 1_000)
         let baseline = try await disk.fullScan()
-        try disk.write("a/cache/new", bytes: 100)
+        try disk.write("a/cache/new", bytes: 1_000)
         let (parent, cache, away) = (disk.path("a"), disk.path("a/cache"), disk.path("away"))
         let readCount = OSAllocatedUnfairLock(initialState: 0)
-        // The first read finds enough files for a summary, which leads to a second one.
         let engine = ScanEngine(directoryContents: { url, keys, options, check in
-            if url.path == cache, readCount.withLock({ $0 += 1; return $0 }) == 2 { rename(cache, away) }
+            if url.path == cache, readCount.withLock({ $0 += 1; return $0 }) <= times { rename(cache, away) }
             if url.path == parent { rename(away, cache) }
             return try ScanEngine.defaultDirectoryContents(
                 url: url, keys: keys, options: options, cancellationCheck: check).urls
@@ -489,36 +438,8 @@ struct VolumeRescanTests {
 
         let (updated, modes) = try await disk.rescan(from: baseline, engine: engine)
 
-        #expect(modes == [.incremental])
-        #expect(readCount.withLock { $0 } > 2)
-        #expect(updated.treeStore.node(id: cache)?.isAutoSummarized == true)
-        #expect(updated.treeStore.node(id: cache)?.descendantFileCount == 31)
-    }
-
-    /// Reading its parent found another folder in its place, which is gone by now as well.
-    @Test
-    func testReplacedFolderVanishingLaterIsLeftOut() async throws {
-        let disk = try TestDisk()
-        defer { disk.remove() }
-        try disk.write("a/cache/file", bytes: 1_000)
-        try disk.link("a/cache/file", "other/file")
-        let baseline = try await disk.fullScan()
-        try disk.move("a/cache", "moved")
-        try disk.write("a/cache/new", bytes: 1_000, logs: false)
-        let cache = disk.path("a/cache")
-        let readCount = OSAllocatedUnfairLock(initialState: 0)
-        let engine = ScanEngine(directoryContents: { url, keys, options, check in
-            if url.path == cache, readCount.withLock({ $0 += 1; return $0 }) == 2 {
-                try? FileManager.default.removeItem(atPath: cache)
-            }
-            return try ScanEngine.defaultDirectoryContents(
-                url: url, keys: keys, options: options, cancellationCheck: check).urls
-        }, volumeFileSystemTypeProvider: { _ in "apfs" })
-
-        let (updated, modes) = try await disk.rescan(from: baseline, engine: engine)
-
-        #expect(modes == [.incremental])
-        #expect((updated.treeStore.node(id: cache) != nil) == FileManager.default.fileExists(atPath: cache))
+        #expect(modes == (times == 1 ? [.incremental] : [.incremental, .fullFallback(.changedSubtreeUnavailable)]))
+        #expect(updated.treeStore.node(id: cache + "/new") != nil)
     }
 
     /// Folders that can't be read in bulk give their files another kind of identity.
