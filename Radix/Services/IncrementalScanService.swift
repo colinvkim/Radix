@@ -339,7 +339,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             )
             do {
                 for try await event in engine.scan(
-                    target: ScanTarget(url: node.url, kind: .folder),
+                    target: ScanTarget(scannedFolder: node.url, kind: .folder),
                     options: adjustedSubtreeOptions,
                     preservingBehaviorOf: target,
                     materialization: .init(preserving: baseline)
@@ -653,7 +653,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             scanTarget: scanTarget
         )
         for try await event in engine.scan(
-            target: ScanTarget(url: url, kind: .folder),
+            target: ScanTarget(scannedFolder: url, kind: .folder),
             options: adjustedOptions,
             preservingBehaviorOf: scanTarget,
             materialization: .init(preserving: baseline)

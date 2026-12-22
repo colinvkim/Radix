@@ -34,6 +34,17 @@ nonisolated struct ScanTarget: Identifiable, Hashable, Sendable {
         self.kind = kind
     }
 
+    /// Targets a folder already in a scanned tree. Its path is its node ID there, so it
+    /// must stay as it is: normalizing would turn `/private/var` into `/var`.
+    nonisolated init(scannedFolder url: URL, kind: ScanTargetKind? = nil) {
+        self.init(
+            id: url.path,
+            url: url,
+            displayName: ScanTarget.displayName(for: url),
+            kind: kind ?? ScanTarget.inferredKind(for: url)
+        )
+    }
+
     private nonisolated static func normalizedURL(from url: URL) -> URL {
         let standardizedURL = url.standardizedFileURL
         let path = standardizedURL.path

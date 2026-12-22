@@ -267,6 +267,49 @@ struct IncrementalScanServiceTests {
         try assertEquivalent(result.snapshot, fresh)
     }
 
+    @Test(arguments: [FileSystemEventFlags.mustScanSubdirectories, .itemCreated])
+    func testSubtreeRescanKeepsPathsBelowPrivate(flags: FileSystemEventFlags) async throws {
+        let rootURL = URL(filePath: "/private/tmp/radix-private-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        try Data([1]).write(to: folderURL.appending(path: "kept.dat"))
+        let target = ScanTarget(id: rootURL.path, url: rootURL, displayName: "private", kind: .folder)
+        let options = ScanOptions()
+        let newURL = folderURL.appending(path: "new", directoryHint: .isDirectory)
+        let provider = IncrementalHistoryStub(
+            checkpoints: (1...3).map { ScanIncrementalCheckpoint(volumeUUID: "volume", eventID: $0) },
+            events: [FileSystemEventRecord(
+                path: flags == .itemCreated ? newURL.path : folderURL.path,
+                eventID: 2, flags: flags.union(.itemIsDirectory)
+            )]
+        )
+        let service = IncrementalScanService(eventHistoryProvider: provider)
+        let baseline = try await finishedIncrementalSnapshot(from: service.scan(target: target, options: options))
+        try FileManager.default.createDirectory(at: newURL, withIntermediateDirectories: false)
+        try Data([2]).write(to: newURL.appending(path: "added.dat"))
+
+        let result = try await incrementalScanResult(from: service.rescan(target: target, options: options, from: baseline))
+        let fresh = try await finishedIncrementalSnapshot(from: ScanEngine().scan(target: target, options: options))
+
+        #expect(result.executionModes == [.incremental])
+        #expect(result.snapshot.treeStore.node(id: newURL.path + "/added.dat") != nil)
+        try assertEquivalent(result.snapshot, fresh)
+    }
+
+    @Test
+    func testSubtreeScanOptionsCountDepthBelowPrivate() {
+        let target = ScanTarget(url: URL(filePath: "/", directoryHint: .isDirectory), kind: .volume)
+        var options = ScanOptions()
+        options.autoSummarizeMinDepthForSummarization = 5
+
+        let adjusted = ScanEngine.subtreeScanOptions(
+            options, at: URL(filePath: "/private/var/log", directoryHint: .isDirectory), scanTarget: target
+        )
+
+        #expect(adjusted.autoSummarizeMinDepthForSummarization == 2)
+    }
+
     @Test(arguments: [(relists: 1, expectedMaximum: 8), (relists: 4, expectedMaximum: 4), (relists: 32, expectedMaximum: 1)])
     func testShallowRelistClassificationBudgetAccountsForConcurrentRelists(budget: (relists: Int, expectedMaximum: Int)) {
         var options = ScanOptions()

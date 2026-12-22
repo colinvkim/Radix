@@ -736,6 +736,58 @@ struct ScanCoordinatorTests {
         }
     }
 
+    /// A scan of `/` keeps `/private/...` paths, which Foundation would shorten to `/...`.
+    @Test(arguments: [false, true])
+    func testRescanningAndExpandingKeepPathsBelowPrivate(expands: Bool) async throws {
+        let rootURL = URL(filePath: "/private/tmp/radix-private-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let folderURL = rootURL.appending(path: "folder", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        for index in 0..<20 {
+            try Data(repeating: 1, count: 32).write(to: folderURL.appending(path: "file-\(index).txt"))
+        }
+        let target = ScanTarget(id: rootURL.path, url: rootURL, displayName: "private", kind: .folder)
+        var options = ScanOptions()
+        if expands {
+            options.autoSummarizeMinFileCount = 20
+            options.autoSummarizeMaxAverageFileSize = 256
+            options.autoSummarizeMinDepthForSummarization = 1
+        }
+        let baseline = try await completedScan(of: target, options: options)
+        let folder = try #require(baseline.treeStore.node(id: folderURL.path))
+        #expect(folder.isAutoSummarized == expands)
+        let coordinator = ScanCoordinator(scanService: IncrementalScanService())
+        defer { coordinator.stopScan() }
+        coordinator.restoreCompletedSnapshot(baseline)
+        let addedURL = folderURL.appending(path: "added.txt")
+        try Data(repeating: 2, count: 32).write(to: addedURL)
+
+        if expands {
+            var expansion: ScanExpansionResult?
+            coordinator.expandSummarizedNode(folder, options: ScanOptions(autoSummarizeDirectories: false)) {
+                expansion = $0
+            }
+            try await waitUntil("expansion completes") { expansion != nil }
+        } else {
+            var result: FolderRescanResult?
+            coordinator.onFolderRescanFinished = { _, completion in result = completion }
+            try #require(coordinator.rescanFolder(id: folder.id))
+            try await waitUntil("folder rescan completes") { result != nil }
+        }
+
+        let updated = try #require(coordinator.snapshot?.treeStore)
+        #expect(updated.childIDs(of: rootURL.path) == [folderURL.path])
+        #expect(updated.children(of: folderURL.path).count == 21)
+        #expect(updated.node(id: addedURL.path) != nil)
+    }
+
+    private func completedScan(of target: ScanTarget, options: ScanOptions) async throws -> ScanSnapshot {
+        for try await event in ScanEngine().scan(target: target, options: options) {
+            if case .finished(let snapshot) = event { return snapshot }
+        }
+        throw CancellationError()
+    }
+
     @Test(arguments: [false, true])
     func testManualRescanPreemptsBackgroundRefresh(startFullScan: Bool) async throws {
         let service = ControlledScanService()

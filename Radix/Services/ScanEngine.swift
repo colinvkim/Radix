@@ -981,8 +981,9 @@ nonisolated final class ScanEngine: Sendable {
         of directoryURL: URL,
         under rootURL: URL
     ) -> Int? {
-        let rootComponents = rootURL.standardizedFileURL.pathComponents
-        let directoryComponents = directoryURL.standardizedFileURL.pathComponents
+        // Standardizing would drop `/private` and count one level too few below `/`.
+        let rootComponents = rootURL.pathComponents
+        let directoryComponents = directoryURL.pathComponents
         guard directoryComponents.count >= rootComponents.count,
               directoryComponents.prefix(rootComponents.count).elementsEqual(rootComponents) else {
             return nil

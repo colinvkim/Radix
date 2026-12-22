@@ -894,7 +894,7 @@ final class AppModel: ObservableObject {
 
     func expandSummarizedNode(_ node: FileNodeRecord, completion: @escaping () -> Void) {
         preemptAutomaticFolderRefresh()
-        let target = ScanTarget(url: node.url)
+        let target = ScanTarget(scannedFolder: node.url)
         let options = scanOptions(
             for: target,
             autoSummarizeDirectories: false,
