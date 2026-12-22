@@ -13,7 +13,7 @@ nonisolated struct IncrementalRescan: Sendable {
 
     enum Progress: Sendable {
         case reading(path: String, completed: Int, total: Int)
-        case updatingTree
+        case updatingTree(readFolderCount: Int)
     }
 
     private enum FolderState: Sendable {
@@ -166,7 +166,7 @@ nonisolated struct IncrementalRescan: Sendable {
                 }
             }
         }
-        reportProgress(.updatingTree)
+        reportProgress(.updatingTree(readFolderCount: states.count))
         let updated = try tree.applying(updates, cancellation: cancellation)
         try sharedFiles.checkAllPathsAreKnown(in: updated, replacing: tree, cancellation: cancellation)
         return .updated(updated, warnings: warnings(after: states))

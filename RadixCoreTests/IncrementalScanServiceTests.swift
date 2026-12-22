@@ -1536,6 +1536,9 @@ struct IncrementalScanServiceTests {
         #expect(directoryCounts == directoryCounts.sorted())
         #expect(readingProgress.map(\.progressFraction) == readingProgress.map(\.progressFraction).sorted())
         #expect(directoryCounts.last ?? 0 >= 2)
+        // The count stays on screen while the tree is updated.
+        #expect(result.progressMetrics.last?.isFinalizing == true)
+        #expect(result.progressMetrics.last?.directoriesVisited == directoryCounts.last)
     }
 
     @Test

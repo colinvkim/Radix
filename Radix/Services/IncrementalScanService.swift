@@ -190,7 +190,8 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
                 metrics.directoriesVisited = completed
                 // Updating the tree takes about as long as reading the folders.
                 metrics.progressFraction = Double(completed) / Double(max(total, 1)) * 0.5
-            case .updatingTree:
+            case .updatingTree(let readFolderCount):
+                metrics.directoriesVisited = readFolderCount
                 metrics.currentPath = String(
                     localized: "Summarizing results…",
                     comment: "Progress text shown while a scan is finalizing."
