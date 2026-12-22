@@ -136,6 +136,7 @@ struct VolumeRescanTests {
         let disk = try TestDisk()
         defer { disk.remove() }
         for index in 0..<30 { try disk.write("top/cache/f\(index)", bytes: 100) }
+        for index in 0..<30 { try disk.write("top/folders/f\(index)", bytes: 100) }
         for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
         disk.options.autoSummarizeDirectories = true
         disk.options.autoSummarizeMinFileCount = 31
@@ -144,10 +145,15 @@ struct VolumeRescanTests {
         #expect(baseline.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == false)
 
         try disk.write("top/cache/new", bytes: 100)
+        // A full scan counts folders, too.
+        try FileManager.default.createDirectory(
+            atPath: disk.path("top/folders/empty"), withIntermediateDirectories: false)
+        disk.log("top/folders/empty", [.itemCreated, .itemIsDirectory])
         let (updated, modes) = try await disk.rescan(from: baseline)
 
         #expect(modes == [.incremental])
         #expect(updated.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == true)
+        #expect(updated.treeStore.node(id: disk.path("top/folders"))?.isAutoSummarized == true)
         try expectSameScan(updated, try await disk.fullScan())
     }
 
@@ -155,12 +161,16 @@ struct VolumeRescanTests {
     func testFindsFolderThatBecameReadable() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
-        try disk.write("a/locked/file", bytes: 9_000)
-        chmod(disk.path("a/locked"), 0)
+        let locked = ["a/locked", "Thing.app/Contents/locked"]
+        try disk.write("Thing.app/file", bytes: 1_000)
+        for folder in locked {
+            try disk.write(folder + "/file", bytes: 9_000)
+            chmod(disk.path(folder), 0)
+        }
         let baseline = try await disk.fullScan()
-        #expect(baseline.scanWarnings.count == 1)
+        #expect(baseline.scanWarnings.count == 2)
 
-        chmod(disk.path("a/locked"), 0o755)
+        for folder in locked { chmod(disk.path(folder), 0o755) }
         let (updated, modes) = try await disk.rescan(from: baseline)
 
         #expect(modes == [.incremental])
@@ -168,14 +178,24 @@ struct VolumeRescanTests {
         try expectSameScan(updated, try await disk.fullScan())
     }
 
-    @Test
+    @Test(.enabled(
+        if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
+        "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."))
     func testLeavesOutOtherDisks() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
         try disk.write("a/mount/hidden", bytes: 1_000)
+        let uncovered = try await disk.fullScan()
         let mounted = try await RAMDiskVolume(mountedAt: URL(filePath: disk.path("a/mount")))
         defer { mounted.detach() }
+
+        disk.log("a/mount", [.itemMetadataModified, .itemIsDirectory])
+        let (covered, _) = try await disk.rescan(from: uncovered)
+        #expect(covered.treeStore.node(id: disk.path("a/mount/hidden")) == nil)
+        try expectSameScan(covered, try await disk.fullScan())
+
         let baseline = try await disk.fullScan()
+        #expect(try await disk.rescan(from: baseline).modes == [.incremental, .incrementalNoChanges])
         #expect(baseline.scanWarnings.map(\.path) == [disk.path("a/mount")])
 
         try await Task.sleep(for: .seconds(1.1))
@@ -275,7 +295,7 @@ struct VolumeRescanTests {
     /// A summarized folder keeps no record of a file with a single path, so its size
     /// would count twice once another path appears elsewhere.
     @Test
-    func testLinkToFileHiddenInSummaryNeedsFullScan() async throws {
+    func testLinkToFileHiddenInSummary() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
         for index in 0..<20 { try disk.write("top/store/f\(index)", bytes: 5_000) }
@@ -288,7 +308,9 @@ struct VolumeRescanTests {
         try disk.link("top/store/f3", "used/f3")
         let (updated, modes) = try await disk.rescan(from: baseline)
 
-        #expect(modes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
+        // It depends on which path of the file macOS reports.
+        #expect(
+            modes == [.incremental] || modes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
         try expectSameScan(updated, try await disk.fullScan())
 
         // Now that the summary knows of the link, a change to it can be followed.
@@ -300,7 +322,7 @@ struct VolumeRescanTests {
 
     /// Neither path is visible in the tree.
     @Test
-    func testLinkBetweenPackagesNeedsFullScan() async throws {
+    func testLinkBetweenPackages() async throws {
         let disk = try TestDisk()
         defer { disk.remove() }
         try disk.write("A.app/binary", bytes: 50_000)
@@ -309,7 +331,9 @@ struct VolumeRescanTests {
 
         try disk.link("A.app/binary", "B.app/link")
         let (updated, modes) = try await disk.rescan(from: baseline)
-        #expect(modes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
+        // It depends on which path of the file macOS reports.
+        #expect(
+            modes == [.incremental] || modes == [.incremental, .fullFallback(.sharedAllocationTopologyChanged)])
         try expectSameScan(updated, try await disk.fullScan())
 
         // Now both packages know of the link.
@@ -393,6 +417,11 @@ struct VolumeRescanTests {
         #expect(volume.scanPath(for: "Users") == "/Users")
         #expect(volume.scanPath(for: "Users/\u{301}name") == "/Users/\u{301}name")
         #expect(volume.scanPath(for: "Users2/x") == nil)
+        // Paths in the log arrive as strings that don't store UTF-8.
+        for name in ["日本語", "é", "e\u{301}", "\u{301}x"] {
+            let path = CFStringCreateWithFileSystemRepresentation(nil, "Users/" + name) as String
+            #expect(volume.scanPath(for: path).map { Array($0.utf8) } == Array(("/Users/" + name).utf8))
+        }
         #expect(volume.scanPath(for: ".Spotlight-V100/x") == nil)
 
         // These events cover folders the scan shows, or a file that can have a path in it.
@@ -417,13 +446,15 @@ struct VolumeRescanTests {
         }
         try disk.link("d0/file", "d1/link")
         try disk.clone("d2/file", "d3/clone")
+        try disk.write("日本語 é/file", bytes: 1_000)
         try await Task.sleep(for: .seconds(1))
-        let service = IncrementalScanService(filesOpenForWriting: { [] })
+        let service = IncrementalScanService(filesOpenForWriting: { _ in [] })
         let baseline = try await finished(service.scan(target: disk.target, options: disk.options)).snapshot
 
         try disk.delete("d2/file")
         try disk.write("d1/link", bytes: 60_000)
         try disk.move("d3", "moved")
+        try disk.write("日本語 é/neu ü", bytes: 1_000)
         try await Task.sleep(for: .seconds(2))
         let (updated, modes) = try await finished(
             service.rescan(target: disk.target, options: disk.options, from: baseline)
@@ -637,7 +668,7 @@ private final class TestDisk {
         let service = IncrementalScanService(
             engine: engine,
             eventHistoryProvider: LoggedChanges(events: events, checkpoint: checkpoint(lastEventID)),
-            filesOpenForWriting: { openPaths }
+            filesOpenForWriting: { _ in openPaths }
         )
         let result = try await finished(service.rescan(
             target: target, options: options, from: baseline.with(id: baseline.id, incrementalCheckpoint: since)

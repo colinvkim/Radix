@@ -935,15 +935,38 @@ nonisolated final class ScanEngine: Sendable {
         volumeFileSystemTypeProvider(url)?.lowercased() == "apfs"
     }
 
-    /// Whether a full scan may show a folder with these contents as a single item.
-    static func qualifiesForAutoSummary(_ folder: FileNodeRecord, in target: ScanTarget, options: ScanOptions) -> Bool {
-        let fileCount = folder.descendantFileCount
-        return options.autoSummarizeDirectories
-            && folder.isDirectory && !folder.isPackage && !folder.isAutoSummarized
-            && fileCount >= max(options.autoSummarizeMinFileCount ?? AtomicDirectoryThresholds.minFileCount, 1)
-            && folder.logicalSize / Int64(fileCount)
-                <= options.autoSummarizeMaxAverageFileSize ?? AtomicDirectoryThresholds.maxAverageFileSize
-            && requiresDeepScanForAutoSummary(at: folder.url, scanTarget: target, options: options)
+    /// Whether a full scan would consider showing this folder as a single item. See
+    /// `AtomicDirectorySummarizer.isAtomicSummaryCandidate`.
+    static func qualifiesForAutoSummary(
+        _ index: FileTreeNodeIndex,
+        in tree: FileTreeStore,
+        scanTarget: ScanTarget,
+        options: ScanOptions
+    ) -> Bool {
+        let children = tree.childIndices(of: index)
+        let minimumFileCount = options.autoSummarizeMinFileCount ?? AtomicDirectoryThresholds.minFileCount
+        let maximumAverageSize = options.autoSummarizeMaxAverageFileSize ?? AtomicDirectoryThresholds.maxAverageFileSize
+        func isSummarized(fileCount: Int, size: Int64) -> Bool {
+            fileCount > 0 && size / Int64(fileCount) <= maximumAverageSize
+        }
+        guard options.autoSummarizeDirectories, !children.isEmpty, let folder = tree.node(at: index),
+              requiresDeepScanForAutoSummary(at: folder.url, scanTarget: scanTarget, options: options) else {
+            return false
+        }
+        var fileCount = 0
+        var size: Int64 = 0
+        for child in children {
+            _ = tree.withNode(at: child) { child in
+                guard !child.pointee.isDirectory else { return }
+                fileCount += 1
+                size = ScanIntegerMath.addingClamped(size, child.pointee.logicalSize)
+            }
+        }
+        if children.count >= minimumFileCount, isSummarized(fileCount: fileCount, size: size) { return true }
+        return (fileCount < children.count && children.count >= max(1, minimumFileCount / 10)
+            || AtomicDirectorySummarizer.isNodeDependencyLayoutDirectory(at: folder.url))
+            && folder.descendantFileCount >= minimumFileCount
+            && isSummarized(fileCount: folder.descendantFileCount, size: folder.logicalSize)
     }
 
     static func shallowRelistWorkerLimit(for options: ScanOptions) -> Int {

@@ -233,8 +233,11 @@ private nonisolated let radixFSEventHistoryCallback: FSEventStreamCallback = {
     let items = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue()
     collector.receive(eventCount: eventCount, rawFlags: eventFlags, eventIDs: eventIDs) { index in
         let item = items[index] as? [String: Any]
+        // Bridged paths with anything but ASCII don't store UTF-8, which the paths of a tree do.
+        var path = item?[kFSEventStreamEventExtendedDataPathKey as String] as? String ?? ""
+        path.makeContiguousUTF8()
         return (
-            item?[kFSEventStreamEventExtendedDataPathKey as String] as? String ?? "",
+            path,
             (item?[kFSEventStreamEventExtendedFileIDKey as String] as? NSNumber)?.uint64Value
         )
     }

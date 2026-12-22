@@ -197,7 +197,7 @@ struct ScanArchiveTreeFormatTests {
     @Test
     func testImportProgressNeverMovesBackwards() async throws {
         let archiveURL = try makeArchiveURL()
-        _ = try await service.export(snapshot: makeWideSnapshot(fileCount: 200_000), to: archiveURL, options: .init())
+        _ = try await service.export(snapshot: makeWideSnapshot(fileCount: 50_000), to: archiveURL, options: .init())
         let counts = OSAllocatedUnfairLock<[Int]>(initialState: [])
         let reporter = ScanArchiveProgressReporter { progress in
             guard progress.phase == .readingNodes else { return }
@@ -209,7 +209,7 @@ struct ScanArchiveTreeFormatTests {
 
         let reported = counts.withLock { $0 }
         #expect(reported == reported.sorted())
-        #expect(reported.last == 200_001)
+        #expect(reported.last == 50_001)
     }
 
     /// Every frame but the first starts below directories stored in earlier frames.

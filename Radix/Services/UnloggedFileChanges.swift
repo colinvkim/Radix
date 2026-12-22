@@ -6,11 +6,12 @@ import Foundation
 nonisolated enum UnloggedFileChanges {
     /// Regular files that processes of this user have open for writing. Processes of
     /// other users don't reveal theirs.
-    static func filesOpenForWriting() -> Set<String> {
+    static func filesOpenForWriting(cancellation: ParallelCancellation) throws -> Set<String> {
         var processIDs = [pid_t](repeating: 0, count: max(Int(proc_listallpids(nil, 0)), 0) + 256)
         let processCount = proc_listallpids(&processIDs, Int32(processIDs.count * MemoryLayout<pid_t>.stride))
         var paths = Set<String>()
         for processID in processIDs.prefix(max(Int(processCount), 0)) {
+            try cancellation.check()
             for descriptor in fileDescriptors(of: processID) where descriptor.proc_fdtype == PROX_FDTYPE_VNODE {
                 var file = vnode_fdinfowithpath()
                 let size = Int32(MemoryLayout<vnode_fdinfowithpath>.size)

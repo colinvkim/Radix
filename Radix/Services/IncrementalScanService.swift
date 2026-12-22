@@ -33,13 +33,13 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
     private let engine: ScanEngine
     private let eventHistoryProvider: any FileSystemEventHistoryProviding
     private let planner: IncrementalRescanPlanner
-    private let filesOpenForWriting: @Sendable () -> Set<String>
+    private let filesOpenForWriting: VolumeRescan.OpenFileProvider
 
     init(
         engine: ScanEngine = ScanEngine(),
         eventHistoryProvider: any FileSystemEventHistoryProviding = DarwinFileSystemEventHistoryProvider(),
         planner: IncrementalRescanPlanner = IncrementalRescanPlanner(),
-        filesOpenForWriting: @escaping @Sendable () -> Set<String> = UnloggedFileChanges.filesOpenForWriting
+        filesOpenForWriting: @escaping VolumeRescan.OpenFileProvider = UnloggedFileChanges.filesOpenForWriting
     ) {
         self.engine = engine
         self.eventHistoryProvider = eventHistoryProvider
