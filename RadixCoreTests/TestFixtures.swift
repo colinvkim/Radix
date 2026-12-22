@@ -427,7 +427,7 @@ extension ScanSnapshot {
             id: targetID,
             with: replacement,
             additionalWarnings: additionalWarnings,
-            cancellationCheck: {}
+            cancellation: ParallelCancellation()
         )
     }
 
@@ -437,6 +437,16 @@ extension ScanSnapshot {
 }
 
 extension FileTreeStore {
+    nonisolated func replacingSubtrees(_ replacements: [String: FileTreeStore]) throws -> FileTreeStore? {
+        let tree = try materialized(cancellationCheck: {})
+        var updates: [FileTreeNodeIndex: FileTreeFolderUpdate] = [:]
+        for (id, replacement) in replacements {
+            guard let index = tree.nodeIndex(id: id) else { return nil }
+            updates[index] = .subtree(replacement)
+        }
+        return try tree.applying(updates, cancellation: ParallelCancellation())
+    }
+
     nonisolated func indexedNodeIDs() -> [String] {
         indexedNodeIndices().compactMap { node(at: $0)?.id }
     }

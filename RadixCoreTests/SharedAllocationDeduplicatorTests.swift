@@ -122,27 +122,6 @@ struct SharedAllocationDeduplicatorTests {
     }
 
     @Test
-    func testRootReplacementKeepsAlreadyBalancedContentIdentity() throws {
-        let identity = FileIdentity(device: 1, inode: 99)
-        let winner = makeFile(id: "/root/a.bin", allocatedSize: 100, identity: identity)
-        let loser = makeFile(
-            id: "/root/z.bin",
-            allocatedSize: 0,
-            unduplicatedAllocatedSize: 100,
-            identity: identity
-        )
-        let root = makeDirectory(id: "/root", children: [winner, loser])
-        let store = FileTreeStore(root: root, childrenByID: [root.id: [winner, loser]])
-
-        let rebalancedStore = try #require(try FileTreeStore(root: root).replacingSubtrees(
-            [root.id: store], cancellationCheck: {}
-        ))
-
-        #expect(rebalancedStore.contentID == store.contentID)
-        #expect(rebalancedStore.root == store.root)
-    }
-
-    @Test
     func testScopingToHardLinkLoserRestoresVisibleClaimSize() throws {
         let identity = FileIdentity(device: 1, inode: 43)
         let winner = makeFile(id: "/root/A/a.bin", allocatedSize: 100, identity: identity)
@@ -192,7 +171,7 @@ struct SharedAllocationDeduplicatorTests {
                 replacementRoot.id: [replacementFile]
             ])
 
-        let updatedStore = try #require(try store.replacingSubtrees([summarized.id: replacementStore], cancellationCheck: {}))
+        let updatedStore = try #require(try store.replacingSubtrees([summarized.id: replacementStore]))
 
         #expect(updatedStore.node(id: replacementFile.id)?.allocatedSize == 100)
         #expect(updatedStore.node(id: siblingFile.id)?.allocatedSize == 0)

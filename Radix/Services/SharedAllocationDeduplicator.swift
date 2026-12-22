@@ -40,22 +40,6 @@ nonisolated struct SharedAllocationDeduplicator {
         return node.replacingAllocatedSize(allocatedSize)
     }
 
-    nonisolated static func rebalancedStore(
-        _ store: FileTreeStore,
-        cancellationCheck: () throws -> Void
-    ) throws -> FileTreeStore {
-        var allocations = Rebalancer()
-        for (offset, nodeIndex) in store.indexedNodeIndices().enumerated() {
-            if offset.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            if let node = store.node(at: nodeIndex) {
-                allocations.include(node, at: nodeIndex, summaries: store.summarizedAllocations)
-            }
-        }
-        return try allocations.rebalancedStore(store, cancellationCheck: cancellationCheck)
-    }
-
     /// Retains only the claims hidden inside an opaque directory and its own allocation floor.
     nonisolated struct Summary: Equatable, Sendable {
         let claims: SharedAllocationOwnerAccumulator

@@ -818,8 +818,7 @@ struct FileTreeStoreTests {
         let rescannedRegular = makeFileNode(id: regular.id, name: regular.name, size: 75)
         let replaced = try #require(
             try scope.replacingSubtrees(
-                [regular.id: FileTreeStore(root: rescannedRegular)],
-                cancellationCheck: {}
+                [regular.id: FileTreeStore(root: rescannedRegular)]
             ))
         #expect(replaced.root.allocatedSize == 275)
         #expect(replaced.node(id: regular.id)?.allocatedSize == 75)
@@ -1082,13 +1081,10 @@ struct FileTreeStoreTests {
 
         #expect {
             try store.replacingSubtrees(
-                [target.id: replacementStore],
-                cancellationCheck: {}
+                [target.id: replacementStore]
             )
         } throws: { error in
-            #expect(error.localizedDescription.contains("reuses an existing node ID"))
-            #expect(error.localizedDescription.contains(sibling.id))
-            return true
+            error is FileTreeNodeIDTable.DuplicateID
         }
         #expect(store.node(id: sibling.id)?.name == sibling.name)
     }
@@ -1155,8 +1151,7 @@ struct FileTreeStoreTests {
                 [
                     oldA.id: FileTreeStore(root: newA, childrenByID: [newA.id: [newAFile]]),
                     oldB.id: FileTreeStore(root: newB, childrenByID: [newB.id: [newBFile, newBExtra]]),
-                ],
-                cancellationCheck: {}
+                ]
             ))
 
         #expect(updated.node(id: oldAFile.id) == nil)
@@ -1190,8 +1185,7 @@ struct FileTreeStoreTests {
                         root: replacementRoot,
                         childrenByID: [replacementRoot.id: [newChild]]
                     )
-                ],
-                cancellationCheck: {}
+                ]
             ))
 
         #expect(updated.rootID == replacementRoot.id)
@@ -1199,32 +1193,6 @@ struct FileTreeStoreTests {
         #expect(updated.children(of: replacementRoot.id) == [newChild])
         #expect(updated.node(id: root.id) == nil)
         #expect(updated.node(id: oldChild.id) == nil)
-    }
-
-    @Test
-    func testReplacingSubtreesRejectsOverlappingTargets() throws {
-        let leaf = makeFileNode(id: "/root/folder/leaf.txt", name: "leaf.txt", size: 4)
-        let folder = makeDirectoryNode(id: "/root/folder", name: "folder", children: [leaf])
-        let root = makeDirectoryNode(id: "/root", name: "root", children: [folder])
-        let store = FileTreeStore(
-            root: root,
-            childrenByID: [
-                root.id: [folder],
-                folder.id: [leaf],
-            ])
-
-        #expect {
-            try store.replacingSubtrees(
-                [
-                    folder.id: FileTreeStore(root: folder, childrenByID: [folder.id: [leaf]]),
-                    leaf.id: FileTreeStore(root: leaf),
-                ],
-                cancellationCheck: {}
-            )
-        } throws: { error in
-            #expect(error.localizedDescription.contains("must be disjoint"))
-            return true
-        }
     }
 
     @Test
@@ -1242,36 +1210,12 @@ struct FileTreeStoreTests {
                 [
                     oldA.id: FileTreeStore(root: firstShared),
                     oldB.id: FileTreeStore(root: secondShared),
-                ],
-                cancellationCheck: {}
+                ]
             )
         } throws: { error in
-            #expect(error.localizedDescription.contains(sharedID))
-            return true
+            error is FileTreeNodeIDTable.DuplicateID
         }
         #expect(store.root.allocatedSize == 2)
-    }
-
-    @Test
-    func testReplacingSubtreesRejectsIDRemovedByAnotherTarget() throws {
-        let oldA = makeFileNode(id: "/root/A", name: "A", size: 1)
-        let oldB = makeFileNode(id: "/root/B", name: "B", size: 1)
-        let root = makeDirectoryNode(id: "/root", name: "root", children: [oldA, oldB])
-        let store = FileTreeStore(root: root, childrenByID: [root.id: [oldA, oldB]])
-        let replacementB = makeFileNode(id: "/root/replacement-B", name: "replacement-B", size: 2)
-
-        #expect {
-            try store.replacingSubtrees(
-                [
-                    oldA.id: FileTreeStore(root: oldB),
-                    oldB.id: FileTreeStore(root: replacementB),
-                ],
-                cancellationCheck: {}
-            )
-        } throws: { error in
-            #expect(error.localizedDescription.contains(oldB.id))
-            return true
-        }
     }
 
     @Test
@@ -1323,8 +1267,7 @@ struct FileTreeStoreTests {
                 [
                     oldA.id: FileTreeStore(root: firstLink),
                     oldB.id: FileTreeStore(root: secondLink),
-                ],
-                cancellationCheck: {}
+                ]
             ))
 
         #expect(updated.root.allocatedSize == 4_096)

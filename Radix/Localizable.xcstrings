@@ -5516,52 +5516,6 @@
         }
       }
     },
-    "Batch replacements must be disjoint, but %@ contains %@." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die gemeinsam zu ersetzenden Teilbäume dürfen sich nicht überschneiden, aber %1$@ enthält %2$@."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los subárboles que se reemplazan a la vez no deben solaparse, pero %1$@ contiene %2$@."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les sous-arbres à remplacer ensemble doivent être disjoints, mais %1$@ contient %2$@."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "I sottoalberi da sostituire insieme devono essere disgiunti, ma %1$@ contiene %2$@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "一括で置き換える範囲は重複できませんが、%1$@に%2$@が含まれています。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Заменяемые одновременно поддеревья не должны пересекаться, но %1$@ содержит %2$@."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "同一批次中要替换的子树不能重叠，但 %1$@ 包含 %2$@。"
-          }
-        }
-      }
-    },
     "Bytes moved to Trash" : {
       "comment" : "Stats pane label for the total bytes moved to Trash.",
       "localizations" : {
@@ -32548,52 +32502,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Radix 扫描快照软件包无效：%@"
-          }
-        }
-      }
-    },
-    "The replacement tree reuses an existing node ID outside the replaced subtree: %@." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der neue Teilbaum verwendet eine Knoten-ID, die außerhalb des ersetzten Teilbaums bereits vorkommt: %@."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El árbol de reemplazo usa un identificador de nodo que ya existe fuera del subárbol reemplazado: %@."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’arbre de remplacement utilise un identifiant de nœud qui existe déjà hors du sous-arbre remplacé : %@."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’albero sostitutivo usa un ID di nodo già presente al di fuori del sottoalbero sostituito: %@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "置換後のツリーで、置換対象のサブツリーの外にあるノードIDが再利用されています：%@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "В новом поддереве используется идентификатор узла, который уже существует за пределами заменяемого поддерева: %@."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "替换树使用了一个在被替换子树之外已存在的节点标识：%@。"
           }
         }
       }

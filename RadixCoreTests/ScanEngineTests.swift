@@ -3491,7 +3491,7 @@ struct ScanEngineTests {
     }
 
     enum SnapshotTransform: CaseIterable {
-        case removingNodes, replacingSubtrees, updatedAfterSubtreeRescan, scoped
+        case removingNodes, replacingNode, updatedAfterSubtreeRescan, scoped
     }
 
     @Test(arguments: SnapshotTransform.allCases)
@@ -3519,9 +3519,11 @@ struct ScanEngineTests {
         switch transform {
         case .removingNodes:
             updated = try snapshot.removingNodes(ids: [fileURL.path], cancellationCheck: {})
-        case .replacingSubtrees:
+        case .replacingNode:
             let folder = try #require(try snapshot.treeStore.logicalScope(rootedAt: folderURL.path, cancellationCheck: {}))
-            updated = try snapshot.replacingSubtrees([folderURL.path: folder], cancellationCheck: {})
+            updated = try snapshot.replacingNode(
+                id: folderURL.path, with: folder, cancellation: ParallelCancellation()
+            )
         case .updatedAfterSubtreeRescan:
             updated = snapshot.updatedAfterSubtreeRescan(
                 finishedAt: .now, volumeCapacity: nil, reconcilesVolumeCapacity: true

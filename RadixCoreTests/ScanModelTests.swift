@@ -315,7 +315,7 @@ struct ScanModelTests {
         let treeStore = FileTreeStore(root: root)
         let snapshot = makeSnapshot(root: root, treeStore: treeStore)
 
-        #expect(try snapshot.replacingNode(id: "/root/missing", with: treeStore, cancellationCheck: {}) == nil)
+        #expect(try snapshot.replacingNode(id: "/root/missing", with: treeStore, cancellation: ParallelCancellation()) == nil)
     }
 
     @Test
@@ -601,7 +601,7 @@ struct ScanModelTests {
     }
 
     @Test
-    func testSnapshotReplacingSubtreesPrunesStaleWarningsAndMergesReplacementWarnings() throws {
+    func testSnapshotReplacingNodesPrunesStaleWarningsAndMergesReplacementWarnings() throws {
         let oldA = makeNode(
             id: "/root/A", isDirectory: false, isSynthetic: false, isAccessible: false, allocatedSize: 5)
         let oldB = makeNode(
@@ -631,13 +631,10 @@ struct ScanModelTests {
             path: newWarning.path, message: newWarning.message, category: newWarning.category)
 
         let updated = try #require(
-            try snapshot.replacingSubtrees(
-                [
-                    oldA.id: FileTreeStore(root: newA),
-                    oldB.id: FileTreeStore(root: newB),
-                ],
-                additionalWarnings: [newWarning, duplicateNewWarning, otherWarning],
-                cancellationCheck: {}
+            snapshot.replacingNode(id: oldA.id, with: FileTreeStore(root: newA))?.replacingNode(
+                id: oldB.id,
+                with: FileTreeStore(root: newB),
+                additionalWarnings: [newWarning, duplicateNewWarning, otherWarning]
             ))
 
         #expect(updated.id == snapshot.id)

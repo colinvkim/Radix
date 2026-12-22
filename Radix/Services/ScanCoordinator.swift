@@ -342,7 +342,7 @@ final class ScanCoordinator: ObservableObject {
               let nodeID = origin.nodeID,
               let baseline = snapshot,
               let node = baseline.treeStore.node(id: nodeID),
-              var options = baseline.scanOptions else {
+              let options = baseline.scanOptions else {
             return false
         }
 
@@ -359,27 +359,12 @@ final class ScanCoordinator: ObservableObject {
             backgroundRefreshManualRescanNodeIDs.remove(nodeID)
         }
 
-        if options.exclusionRootPath == nil {
-            options.exclusionRootPath = baseline.target.url.path
-        }
-        options = ScanEngine.subtreeScanOptions(
-            options,
-            at: node.url,
-            scanTarget: baseline.target
-        )
-
         let context = OperationContext(id: UUID(), snapshotContextID: snapshotContextID, snapshotRevision: snapshotRevision)
         activeScanID = context.id
         folderRescanState = FolderRescanState(nodeName: node.name, origin: origin)
         onFolderRescanStarted?(nodeID)
 
-        let subtreeTarget = ScanTarget(scannedFolder: node.url, kind: .folder)
-        let stream = scanService.scanSubtree(
-            target: subtreeTarget,
-            preservingBehaviorOf: baseline.target,
-            options: options,
-            preservingExpansionsFrom: baseline
-        )
+        let stream = scanOfFolder(at: node.url, in: baseline, options: options)
         scanTask = Task { [weak self] in
             await self?.consumeFolderRescanStream(stream, node: node, baseline: baseline, context: context)
         }
@@ -485,6 +470,24 @@ final class ScanCoordinator: ObservableObject {
         return finished
     }
 
+    /// Reads one folder of `baseline` the way a scan of the whole target would.
+    private func scanOfFolder(
+        at url: URL,
+        in baseline: ScanSnapshot,
+        options: ScanOptions
+    ) -> AsyncThrowingStream<ScanProgressEvent, Error> {
+        var options = options
+        if options.exclusionRootPath == nil {
+            options.exclusionRootPath = baseline.target.url.path
+        }
+        return scanService.scanSubtree(
+            target: ScanTarget(scannedFolder: url, kind: .folder),
+            preservingBehaviorOf: baseline.target,
+            options: ScanEngine.subtreeScanOptions(options, at: url, scanTarget: baseline.target),
+            preservingExpansionsFrom: baseline
+        )
+    }
+
     private func rescanningSourceFolders(
         _ paths: [String],
         ofVolumeScan baseline: ScanSnapshot,
@@ -506,10 +509,6 @@ final class ScanCoordinator: ObservableObject {
         }) else {
             return try await rescanningVolume()
         }
-        var subtreeOptions = options
-        if subtreeOptions.exclusionRootPath == nil {
-            subtreeOptions.exclusionRootPath = baseline.target.url.path
-        }
         let folders = store.topLevelNodeIDs(from: paths).compactMap { store.node(id: $0) }
         let capacity = await volumeCapacityProvider(baseline.target.url)
         var refreshed = baseline
@@ -517,12 +516,7 @@ final class ScanCoordinator: ObservableObject {
             let scanned: ScanSnapshot?
             do {
                 scanned = try await finishedSnapshot(
-                    of: scanService.scanSubtree(
-                        target: ScanTarget(scannedFolder: folder.url, kind: .folder),
-                        preservingBehaviorOf: baseline.target,
-                        options: ScanEngine.subtreeScanOptions(subtreeOptions, at: folder.url, scanTarget: baseline.target),
-                        preservingExpansionsFrom: baseline
-                    ),
+                    of: scanOfFolder(at: folder.url, in: baseline, options: options),
                     operationID: operationID
                 )
             } catch where !(error is CancellationError) {

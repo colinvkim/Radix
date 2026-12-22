@@ -367,36 +367,29 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
         return updatedSnapshot.reconcilingVolumeCapacity()
     }
 
-    /// Applies disjoint subtree rescans as one snapshot update. Warnings from
-    /// replaced paths are stale and are pruned before the replacement scans'
-    /// warnings are merged and deduplicated.
-    nonisolated func replacingSubtrees(
-        _ replacements: [String: FileTreeStore],
+    /// Puts a finished scan of one item in its place. Warnings from inside that item are
+    /// stale and give way to `additionalWarnings`.
+    nonisolated func replacingNode(
+        id targetID: String,
+        with replacement: FileTreeStore,
         additionalWarnings: [ScanWarning] = [],
-        cancellationCheck: () throws -> Void
+        cancellation: ParallelCancellation
     ) throws -> ScanSnapshot? {
-        try cancellationCheck()
-        guard !replacements.isEmpty else { return self }
-        guard let updatedStore = try treeStore.replacingSubtrees(
-            replacements,
-            cancellationCheck: cancellationCheck
-        ) else { return nil }
-
-        var retainedWarnings: [ScanWarning] = []
-        retainedWarnings.reserveCapacity(scanWarnings.count)
-        for warning in scanWarnings {
-            try cancellationCheck()
-            guard !replacements.keys.contains(where: { replacedRootPath in
-                Self.path(warning.path, isContainedIn: replacedRootPath)
-            }) else {
-                continue
-            }
-            retainedWarnings.append(warning)
+        try cancellation.check()
+        let updatedStore: FileTreeStore
+        if targetID == treeStore.rootID {
+            updatedStore = replacement
+        } else {
+            let tree = try treeStore.materialized(cancellationCheck: cancellation.check)
+            guard let index = tree.nodeIndex(id: targetID) else { return nil }
+            updatedStore = try tree.applying([index: .subtree(replacement)], cancellation: cancellation)
         }
-
         return replacingTree(
             with: updatedStore,
-            warnings: Self.mergedWarnings(existing: retainedWarnings, additional: additionalWarnings)
+            warnings: Self.mergedWarnings(
+                existing: scanWarnings.filter { !Self.path($0.path, isContainedIn: targetID) },
+                additional: additionalWarnings
+            )
         )
     }
 
@@ -415,19 +408,6 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             source: source,
             incrementalCheckpoint: incrementalCheckpoint,
             preservingExpansionsFrom: self
-        )
-    }
-
-    nonisolated func replacingNode(
-        id targetID: String,
-        with replacement: FileTreeStore,
-        additionalWarnings: [ScanWarning] = [],
-        cancellationCheck: () throws -> Void
-    ) throws -> ScanSnapshot? {
-        try replacingSubtrees(
-            [targetID: replacement],
-            additionalWarnings: additionalWarnings,
-            cancellationCheck: cancellationCheck
         )
     }
 

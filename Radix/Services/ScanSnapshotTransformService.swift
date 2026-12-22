@@ -46,14 +46,17 @@ actor ScanSnapshotTransformService {
         with replacement: FileTreeStore,
         additionalWarnings: [ScanWarning] = []
     ) async throws -> ScanSnapshot? {
-        return try snapshot.replacingNode(
-            id: targetID,
-            with: replacement,
-            additionalWarnings: additionalWarnings,
-            cancellationCheck: {
-                try Task.checkCancellation()
-            }
-        )
+        let cancellation = ParallelCancellation()
+        return try await withTaskCancellationHandler {
+            try snapshot.replacingNode(
+                id: targetID,
+                with: replacement,
+                additionalWarnings: additionalWarnings,
+                cancellation: cancellation
+            )
+        } onCancel: {
+            cancellation.cancel()
+        }
     }
 
     func replacingNodeForSubtreeRescan(
