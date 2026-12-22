@@ -22,7 +22,8 @@ nonisolated struct SharedAllocationDeduplicator {
             ownerNodeID: ownerNodeID,
             path: path(),
             allocatedSize: metadata.allocatedSize,
-            cloneAllocatedSize: metadata.dataAllocatedSize
+            cloneAllocatedSize: metadata.dataAllocatedSize,
+            linkCount: metadata.linkCount
         )
     }
 
@@ -146,9 +147,10 @@ nonisolated struct SharedAllocationDeduplicator {
             hardLinkIdentity: hardLinkIdentity,
             cloneIdentity: node.cloneIdentity,
             ownerNodeID: node.id,
-            path: node.url.path,
+            path: node.explicitURL?.path ?? node.id,
             allocatedSize: node.unduplicatedAllocatedSize,
-            cloneAllocatedSize: node.dataAllocatedSize
+            cloneAllocatedSize: node.dataAllocatedSize,
+            linkCount: node.linkCount
         )
     }
 
@@ -161,6 +163,7 @@ nonisolated struct SharedAllocationClaim: Sendable {
     let path: String
     let allocatedSize: Int64
     let cloneAllocatedSize: Int64
+    let linkCount: UInt64
 
     init(
         hardLinkIdentity: FileIdentity?,
@@ -168,13 +171,15 @@ nonisolated struct SharedAllocationClaim: Sendable {
         ownerNodeID: String,
         path: String,
         allocatedSize: Int64,
-        cloneAllocatedSize: Int64
+        cloneAllocatedSize: Int64,
+        linkCount: UInt64 = 1
     ) {
         self.hardLinkIdentity = hardLinkIdentity
         self.cloneIdentity = cloneIdentity
         self.ownerNodeID = ownerNodeID
         self.path = path
         self.allocatedSize = allocatedSize
+        self.linkCount = linkCount
         self.cloneAllocatedSize = min(max(cloneAllocatedSize, 0), max(allocatedSize, 0))
     }
 }

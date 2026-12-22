@@ -881,7 +881,7 @@ nonisolated final class ScanEngine: Sendable {
         let metadataLoader = ScanMetadataLoader(
             linkCountCapabilityCache: linkCountCapabilityCache
         )
-        let directoryMetadata = try metadataLoader.metadata(for: directoryURL)
+        let directoryMetadata = try metadataLoader.currentMetadata(for: directoryURL)
         guard shouldTraverseDirectory(metadata: directoryMetadata, options: options) else {
             throw ScanEngineError.missingRootNode
         }
@@ -919,6 +919,20 @@ nonisolated final class ScanEngine: Sendable {
             directoryMetadata: directoryMetadata,
             entries: contents.entries
         )
+    }
+
+    static func volumeBoundaryPolicy(for target: ScanTarget, rootIdentity: FileIdentity?) -> ScanVolumeBoundaryPolicy {
+        ScanVolumeBoundaryPolicy.resolve(
+            rootPath: target.url.standardizedFileURL.path,
+            rootDeviceID: rootIdentity?.fileSystemDeviceID,
+            mountedFileSystems: defaultMountedFileSystems()
+        )
+    }
+
+    /// Whether the size of a volume is the sum of its files, so that a rescan of a few
+    /// folders can update it.
+    func supportsVolumeRescan(of url: URL) -> Bool {
+        volumeFileSystemTypeProvider(url)?.lowercased() == "apfs"
     }
 
     static func shallowRelistWorkerLimit(for options: ScanOptions) -> Int {
@@ -981,8 +995,9 @@ nonisolated final class ScanEngine: Sendable {
         of directoryURL: URL,
         under rootURL: URL
     ) -> Int? {
-        let rootComponents = rootURL.standardizedFileURL.pathComponents
-        let directoryComponents = directoryURL.standardizedFileURL.pathComponents
+        // Standardizing would drop `/private` and count one level too few below `/`.
+        let rootComponents = rootURL.pathComponents
+        let directoryComponents = directoryURL.pathComponents
         guard directoryComponents.count >= rootComponents.count,
               directoryComponents.prefix(rootComponents.count).elementsEqual(rootComponents) else {
             return nil
@@ -1133,15 +1148,13 @@ nonisolated final class ScanEngine: Sendable {
             linkCountCapabilityCache: linkCountCapabilityCache
         )
         let preservesExpansion = baseline?.expandedDirectoryMatcher()
-        let rootMetadata = try scanMetadataLoader.metadata(for: target.url, includeVolumeDetails: target.kind == .volume)
+        let rootMetadata = try scanMetadataLoader.currentMetadata(
+            for: target.url, includeVolumeDetails: target.kind == .volume
+        )
         guard !rootMetadata.isDataless else {
             throw ScanEngineError.cloudOnlyRoot
         }
-        let volumeBoundaryPolicy = ScanVolumeBoundaryPolicy.resolve(
-            rootPath: target.url.standardizedFileURL.path,
-            rootDeviceID: rootMetadata.fileIdentity?.fileSystemDeviceID,
-            mountedFileSystems: Self.defaultMountedFileSystems()
-        )
+        let volumeBoundaryPolicy = Self.volumeBoundaryPolicy(for: target, rootIdentity: rootMetadata.fileIdentity)
         metrics.discoveredItems = 1
         metrics.volumeCapacity = rootMetadata.volumeCapacity
         metrics.estimatedTotalBytes = estimatedTotalBytes(for: target, metadata: rootMetadata)

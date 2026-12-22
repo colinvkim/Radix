@@ -67,6 +67,20 @@ nonisolated struct FileSystemEventFlags: OptionSet, Codable, Hashable, Sendable 
     static let itemIsHardLink = Self(rawValue: 1 << 16)
     static let itemIsLastHardLink = Self(rawValue: 1 << 17)
 
+    /// Why the history can't account for every change, if so.
+    var historyFallbackReason: IncrementalRescanFallbackReason? {
+        if contains(.userDropped) { return .userDroppedEvents }
+        if contains(.kernelDropped) { return .kernelDroppedEvents }
+        if contains(.eventIDsWrapped) { return .eventIDsWrapped }
+        if contains(.rootChanged) { return .watchedRootChanged }
+        if !isDisjoint(with: [.volumeMounted, .volumeUnmounted]) { return .nestedVolumeChanged }
+        return nil
+    }
+
+    var concernsLinkedFile: Bool {
+        !isDisjoint(with: [.itemIsHardLink, .itemIsLastHardLink, .itemCloned])
+    }
+
     var invalidatesHistory: Bool {
         !isDisjoint(with: [.userDropped, .kernelDropped, .eventIDsWrapped, .rootChanged])
     }
@@ -78,6 +92,8 @@ nonisolated struct FileSystemEventRecord: Codable, Hashable, Sendable {
     let path: String
     let eventID: UInt64
     let flags: FileSystemEventFlags
+    /// The inode number, which still identifies the file once this path is gone.
+    var fileID: UInt64?
 }
 
 nonisolated struct FileSystemEventHistory: Sendable {
@@ -90,6 +106,7 @@ nonisolated enum IncrementalRescanFallbackReason: String, Codable, Hashable, Sen
     case incompleteBaseline
     case readOnlyBaseline
     case volumeTarget
+    case outdatedBaseline
     case changedTarget
     case changedScanOptions
     case checkpointUnavailable
@@ -152,6 +169,7 @@ nonisolated extension IncrementalRescanFallbackReason {
             return .volumeAccounting
         case .incompleteBaseline,
              .readOnlyBaseline,
+             .outdatedBaseline,
              .noMaterializedAncestor,
              .autoSummarizedBoundary,
              .cloneTopologyChanged,

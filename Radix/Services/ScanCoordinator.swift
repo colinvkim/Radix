@@ -191,7 +191,7 @@ final class ScanCoordinator: ObservableObject {
 
     @concurrent
     nonisolated static func liveVolumeCapacity(for url: URL) async -> VolumeCapacityRefresh {
-        let capacity = (try? ScanMetadataLoader().metadata(for: url, includeVolumeDetails: true))?.volumeCapacity
+        let capacity = (try? ScanMetadataLoader().currentMetadata(for: url, includeVolumeDetails: true))?.volumeCapacity
         let fileSystemType = ScanEngine.defaultVolumeFileSystemType(for: url)
         return VolumeCapacityRefresh(
             capacity: capacity,
@@ -372,7 +372,7 @@ final class ScanCoordinator: ObservableObject {
         folderRescanState = FolderRescanState(nodeName: node.name, origin: origin)
         onFolderRescanStarted?(nodeID)
 
-        let subtreeTarget = ScanTarget(url: node.url, kind: .folder)
+        let subtreeTarget = ScanTarget(scannedFolder: node.url, kind: .folder)
         let stream = scanService.scanSubtree(
             target: subtreeTarget,
             preservingBehaviorOf: baseline.target,
@@ -521,7 +521,7 @@ final class ScanCoordinator: ObservableObject {
             do {
                 scanned = try await finishedSnapshot(
                     of: scanService.scanSubtree(
-                        target: ScanTarget(url: folder.url, kind: .folder),
+                        target: ScanTarget(scannedFolder: folder.url, kind: .folder),
                         preservingBehaviorOf: baseline.target,
                         options: ScanEngine.subtreeScanOptions(subtreeOptions, at: folder.url, scanTarget: baseline.target),
                         preservingExpansionsFrom: baseline
@@ -699,7 +699,7 @@ final class ScanCoordinator: ObservableObject {
         expandingNodeID = node.id
         expansionCompletion = completion
 
-        let target = ScanTarget(url: node.url)
+        let target = ScanTarget(scannedFolder: node.url)
         let stream = scanService.scan(target: target, options: options, materialization: .expandFully)
         expandTask = Task { [weak self] in
             await self?.consumeExpansionStream(

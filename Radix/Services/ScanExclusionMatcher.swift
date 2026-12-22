@@ -57,11 +57,11 @@ nonisolated struct ScanExclusionMatcher: Sendable {
         includeHiddenFiles: Bool
     ) -> Bool {
         guard hasActiveRule || !includeHiddenFiles else { return false }
-        let prefix = scanRootPath == "/" ? scanRootPath : scanRootPath + "/"
-        guard path.hasPrefix(prefix) else { return false }
-        let components = path.dropFirst(prefix.count).split(separator: "/")
+        guard let remainder = FilePathContainment.remainder(of: path, below: scanRootPath) else { return false }
+        let components = remainder.utf8.split(separator: UInt8(ascii: "/"))
         var componentPath = scanRootPath
         for (index, component) in components.enumerated() {
+            let component = Substring(component)
             if !includeHiddenFiles, component.hasPrefix(".") { return true }
             componentPath = componentPath == "/" ? "/" + component : componentPath + "/" + component
             let componentIsDirectory = index < components.count - 1 ? true : isDirectory
@@ -152,15 +152,10 @@ nonisolated struct ScanExclusionMatcher: Sendable {
     }
 
     private static func basename(fromNormalizedPath path: String) -> Substring {
-        let endIndex = path.count > 1 && path.hasSuffix("/")
-            ? path.index(before: path.endIndex)
-            : path.endIndex
-        guard let separatorIndex = path[..<endIndex].lastIndex(of: "/") else {
-            return path[..<endIndex]
-        }
-
-        let basenameStartIndex = path.index(after: separatorIndex)
-        return path[basenameStartIndex..<endIndex]
+        let slash = UInt8(ascii: "/")
+        let bytes = path.utf8.count > 1 && path.utf8.last == slash ? path.utf8.dropLast() : path.utf8[...]
+        guard let separatorIndex = bytes.lastIndex(of: slash) else { return Substring(bytes) }
+        return Substring(bytes[bytes.index(after: separatorIndex)...])
     }
 
     private static func normalizedPattern(_ pattern: String) -> String? {
@@ -197,15 +192,10 @@ nonisolated struct ScanExclusionMatcher: Sendable {
             return ""
         }
 
-        if rootPath == "/" {
-            return path.hasPrefix("/") ? path.dropFirst() : path[...]
-        }
-
+        if let remainder = FilePathContainment.remainder(of: path, below: rootPath) { return remainder }
+        if rootPath == "/" { return path[...] }
+        guard !isCaseSensitive else { return nil }
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : "\(rootPath)/"
-        if isCaseSensitive {
-            guard path.hasPrefix(rootPrefix) else { return nil }
-            return path.dropFirst(rootPrefix.count)
-        }
         guard let range = path.range(of: rootPrefix, options: [.caseInsensitive, .anchored]) else {
             return nil
         }

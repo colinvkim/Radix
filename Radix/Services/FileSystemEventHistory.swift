@@ -69,7 +69,9 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
             kFSEventStreamCreateFlagFileEvents |
             kFSEventStreamCreateFlagWatchRoot |
             kFSEventStreamCreateFlagNoDefer |
-            kFSEventStreamCreateFlagFullHistory
+            kFSEventStreamCreateFlagFullHistory |
+            kFSEventStreamCreateFlagUseCFTypes |
+            kFSEventStreamCreateFlagUseExtendedData
         )
         let lifetime = try FSEventStreamLifetime.start(
             info: collector,
@@ -102,8 +104,15 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
         let rootPath: String
         let relativeTargetPath: String
         let scanTargetPath: String
+        /// A scan of `/` shows two volumes as one. The system volume is read-only, so
+        /// its history is that of the Data volume, seen through the firmlinks.
+        var showsDataVolumeThroughFirmlinks = false
 
-        func scanPath(for relativePath: String) -> String {
+        /// `nil` when the scan never reaches the path.
+        func scanPath(for relativePath: String) -> String? {
+            if showsDataVolumeThroughFirmlinks {
+                return TrashSafetyPolicy.startupVolumePath(forDataVolumePath: relativePath)
+            }
             let suffix: String
             if relativePath == relativeTargetPath {
                 return scanTargetPath
@@ -117,10 +126,33 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
             }
             return scanTargetPath == "/" ? "/" + suffix : scanTargetPath + "/" + suffix
         }
+
+        /// The path to report a change at. An event outside the scan still matters if it
+        /// covers a part of the scan, or names a file that can have another path in it.
+        func eventPath(for relativePath: String, flags: FileSystemEventFlags) -> String? {
+            if let path = scanPath(for: relativePath) { return path }
+            if flags.invalidatesHistory || (flags.contains(.mustScanSubdirectories)
+                && TrashSafetyPolicy.containsFirmlinkTarget(dataVolumePath: relativePath)) {
+                return scanTargetPath
+            }
+            return flags.concernsLinkedFile ? rootPath + "/" + relativePath : nil
+        }
     }
 
     static func volumeContext(for targetURL: URL) throws -> VolumeContext {
         let targetPath = targetURL.path
+        if targetPath == "/",
+           let data = try? volumeContext(for: URL(filePath: "/System/Volumes/Data", directoryHint: .isDirectory)),
+           data.relativeTargetPath.isEmpty {
+            return VolumeContext(
+                deviceID: data.deviceID,
+                uuid: data.uuid,
+                rootPath: data.rootPath,
+                relativeTargetPath: "",
+                scanTargetPath: targetPath,
+                showsDataVolumeThroughFirmlinks: true
+            )
+        }
         let descriptor = targetURL.withUnsafeFileSystemRepresentation { path in
             path.map { open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
         }
@@ -198,13 +230,17 @@ private nonisolated let radixFSEventHistoryCallback: FSEventStreamCallback = {
     let collector = Unmanaged<FSEventHistoryCollector>
         .fromOpaque(callbackInfo)
         .takeUnretainedValue()
-    let paths = eventPaths.assumingMemoryBound(to: UnsafePointer<CChar>.self)
-    collector.receive(
-        eventCount: eventCount,
-        relativePaths: paths,
-        rawFlags: eventFlags,
-        eventIDs: eventIDs
-    )
+    let items = Unmanaged<NSArray>.fromOpaque(eventPaths).takeUnretainedValue()
+    collector.receive(eventCount: eventCount, rawFlags: eventFlags, eventIDs: eventIDs) { index in
+        let item = items[index] as? [String: Any]
+        // Bridged paths with anything but ASCII don't store UTF-8, which the paths of a tree do.
+        var path = item?[kFSEventStreamEventExtendedDataPathKey as String] as? String ?? ""
+        path.makeContiguousUTF8()
+        return (
+            path,
+            (item?[kFSEventStreamEventExtendedFileIDKey as String] as? NSNumber)?.uint64Value
+        )
+    }
 }
 
 nonisolated final class FSEventHistoryCollector: @unchecked Sendable {
@@ -255,9 +291,9 @@ nonisolated final class FSEventHistoryCollector: @unchecked Sendable {
 
     func receive(
         eventCount: Int,
-        relativePaths: UnsafePointer<UnsafePointer<CChar>>,
         rawFlags: UnsafePointer<FSEventStreamEventFlags>,
-        eventIDs: UnsafePointer<FSEventStreamEventId>
+        eventIDs: UnsafePointer<FSEventStreamEventId>,
+        item: (Int) -> (relativePath: String, fileID: UInt64?)
     ) {
         var sawHistoryDone = false
         var received: [FileSystemEventRecord] = []
@@ -277,11 +313,13 @@ nonisolated final class FSEventHistoryCollector: @unchecked Sendable {
                 continue
             }
 
-            let relativePath = String(cString: relativePaths[index])
+            let (relativePath, fileID) = item(index)
+            guard let path = volume.eventPath(for: relativePath, flags: mappedFlags) else { continue }
             received.append(FileSystemEventRecord(
-                path: volume.scanPath(for: relativePath),
+                path: path,
                 eventID: eventID,
-                flags: mappedFlags
+                flags: mappedFlags,
+                fileID: fileID
             ))
         }
 

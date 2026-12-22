@@ -336,6 +336,14 @@ nonisolated struct ScanMetadataLoader: Sendable {
         self.packageClassifier = packageClassifier
     }
 
+    /// Reads a URL that may have been read before. A URL keeps the values of its first
+    /// read, so one stored in a scan would report the folder as it was back then.
+    func currentMetadata(for url: URL, includeVolumeDetails: Bool = false) throws -> NodeMetadata {
+        var url = url
+        url.removeAllCachedResourceValues()
+        return try metadata(for: url, includeVolumeDetails: includeVolumeDetails)
+    }
+
     func metadata(for url: URL, includeVolumeDetails: Bool = false) throws -> NodeMetadata {
         let keys = includeVolumeDetails ? Self.rootResourceKeys : Self.scanResourceKeys
         #if DEBUG
@@ -876,6 +884,9 @@ nonisolated enum FileIdentity: Hashable, Sendable {
             )
         }
     }
+
+    /// The form that identities from different sources share where possible.
+    var comparable: Self { isFileSystemIdentity ? self : scanFileSystemIdentity ?? self }
 
     var scanFileSystemIdentity: Self? {
         switch self {
