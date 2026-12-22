@@ -157,6 +157,27 @@ struct VolumeRescanTests {
         try expectSameScan(updated, try await disk.fullScan())
     }
 
+    /// The last scan found enough small files in total, but more items than it probes.
+    @Test
+    func testFolderJustBelowSummaryLimitIsSummarizedOnceItGrows() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        for index in 0..<999 { try disk.write("top/cache/f\(index)", bytes: 0) }
+        for index in 0..<2 { try disk.write("top/cache/more/f\(index)", bytes: 0) }
+        for index in 0..<3_100 { try disk.write("still/f\(index)", bytes: 0, logs: false) }
+        disk.options.autoSummarizeDirectories = true
+        disk.options.autoSummarizeMinFileCount = 1_001
+        let baseline = try await disk.fullScan()
+        #expect(baseline.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == false)
+
+        try disk.write("top/cache/new", bytes: 0)
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: disk.path("top/cache"))?.isAutoSummarized == true)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
     @Test
     func testFindsFolderThatBecameReadable() async throws {
         let disk = try TestDisk()
@@ -186,10 +207,28 @@ struct VolumeRescanTests {
         defer { disk.remove() }
         try disk.write("a/mount/hidden", bytes: 1_000)
         let uncovered = try await disk.fullScan()
-        let mounted = try await RAMDiskVolume(mountedAt: URL(filePath: disk.path("a/mount")))
+        let mounted: RAMDiskVolume
+        do {
+            mounted = try await RAMDiskVolume(mountedAt: URL(filePath: disk.path("a/mount")))
+        } catch {
+            try Test.cancel("This test needs to mount a RAM disk: \(error)")
+        }
         defer { mounted.detach() }
 
+        // The volume's own root is a mount point, too.
+        let volume = TestDisk(root: URL(filePath: disk.path("a/mount"), directoryHint: .isDirectory))
+        try volume.write("file", bytes: 1_000)
+        let (reread, modes) = try await volume.rescan(
+            from: try await volume.fullScan().adding(warningsAbout: [volume.target.id]),
+            engine: ScanEngine(volumeFileSystemTypeProvider: { _ in "apfs" })
+        )
+        #expect(modes == [.incremental])
+        #expect(reread.scanWarnings.isEmpty)
+
         disk.log("a/mount", [.itemMetadataModified, .itemIsDirectory])
+        let (coveredDespiteWarning, _) = try await disk.rescan(
+            from: uncovered.adding(warningsAbout: [disk.path("a/mount")]))
+        #expect(coveredDespiteWarning.treeStore.node(id: disk.path("a/mount/hidden")) == nil)
         let (covered, _) = try await disk.rescan(from: uncovered)
         #expect(covered.treeStore.node(id: disk.path("a/mount/hidden")) == nil)
         try expectSameScan(covered, try await disk.fullScan())
@@ -234,6 +273,13 @@ struct VolumeRescanTests {
         #expect(!excludes("/scan/p/\u{301}x"))
         #expect(excludes("/scan/a/pqx"))
         #expect(excludes("/scan/pax/\u{301}y"))
+        for isCaseSensitive in [true, false] {
+            let matcher = ScanExclusionMatcher(
+                patterns: ["*/x"], rootPath: "/scan", volumeSupportsCaseSensitiveNames: isCaseSensitive)
+            #expect(matcher.excludesKnownNormalizedPath("/scan/\u{301}d/x", isDirectory: false))
+            #expect(matcher.excludesKnownNormalizedPath("/scan/d/x", isDirectory: false))
+            #expect(!matcher.excludesKnownNormalizedPath("/other/d/x", isDirectory: false))
+        }
     }
 
     /// macOS doesn't log every change to a folder, but its date tells.
@@ -318,6 +364,107 @@ struct VolumeRescanTests {
         let (again, laterModes) = try await disk.rescan(from: updated)
         #expect(laterModes == [.incremental])
         try expectSameScan(again, try await disk.fullScan())
+    }
+
+    /// The log then names only the excluded path.
+    @Test
+    func testWriteThroughExcludedLinkToFileHiddenInSummary() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        for index in 0..<20 { try disk.write("top/store/f\(index)", bytes: 5_000) }
+        try disk.write("build/other", bytes: 0)
+        disk.options.exclusionPatterns = ["build"]
+        disk.options.autoSummarizeDirectories = true
+        disk.options.autoSummarizeMinFileCount = 20
+        disk.options.autoSummarizeMaxAverageFileSize = 100_000
+        let baseline = try await disk.fullScan()
+        #expect(baseline.treeStore.node(id: disk.path("top/store"))?.isAutoSummarized == true)
+
+        try disk.link("top/store/f3", "build/f3")
+        try disk.write("build/f3", bytes: 90_000)
+        let (updated, _) = try await disk.rescan(from: baseline)
+
+        #expect(updated.treeStore.node(id: disk.path("top/store"))?.logicalSize == 185_000)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    /// Its links lead back into the folder, which was read already.
+    @Test
+    func testFolderReadWithContentsKeepsItsUpdate() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        for index in 0..<200 { try disk.write("still/f\(index)", bytes: 0) }
+        try disk.write("cache/sub/a", bytes: 1_000)
+        try disk.link("cache/sub/a", "cache/sub/b")
+        let baseline = try await disk.fullScan()
+        try disk.write("cache/new", bytes: 50_000, logs: false)
+        try disk.write("other", bytes: 9_000)
+        disk.log("cache", [.mustScanSubdirectories, .itemIsDirectory])
+
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: disk.path("cache/new")) != nil)
+        try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    @Test
+    func testFolderVanishingAfterItsParentWasReadIsLeftOut() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("a/gone/file", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+        try disk.write("a/new", bytes: 1_000)
+        try disk.write("a/gone/unlogged", bytes: 1_000, logs: false)
+        let gone = disk.path("a/gone")
+        // Its date in the listing of the parent leads here.
+        let engine = ScanEngine(directoryContents: { url, keys, options, cancellationCheck in
+            if url.path == gone { try? FileManager.default.removeItem(atPath: gone) }
+            return try ScanEngine.defaultDirectoryContents(
+                url: url, keys: keys, options: options, cancellationCheck: cancellationCheck).urls
+        }, volumeFileSystemTypeProvider: { _ in "apfs" })
+
+        let (updated, modes) = try await disk.rescan(from: baseline, engine: engine)
+
+        #expect(modes == [.incremental])
+        #expect(!FileManager.default.fileExists(atPath: gone))
+        #expect(updated.treeStore.node(id: gone) == nil)
+        #expect(updated.treeStore.node(id: disk.path("a/new")) != nil)
+    }
+
+    /// Folders that can't be read in bulk give their files another kind of identity.
+    @Test
+    func testFollowsLinkToFileReadThroughFoundation() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("src/data", bytes: 1_000)
+        for folder in ["b", "c", "d"] { try disk.link("src/data", folder + "/data") }
+        let baseline = try await disk.fullScan(engine: ScanEngine(directoryContents: { url, keys, options, check in
+            try ScanEngine.defaultDirectoryContents(url: url, keys: keys, options: options, cancellationCheck: check).urls
+        }, volumeFileSystemTypeProvider: { _ in "apfs" }))
+
+        try disk.write("src/data", bytes: 90_000)
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        for folder in ["src", "b", "c", "d"] {
+            #expect(updated.treeStore.node(id: disk.path(folder + "/data"))?.logicalSize == 90_000)
+        }
+    }
+
+    @Test
+    func testRetriesFilesThatCouldNotBeRead() async throws {
+        let disk = try TestDisk()
+        defer { disk.remove() }
+        try disk.write("Thing.app/file", bytes: 1_000)
+        try disk.write("a/file", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+            .adding(warningsAbout: ["Thing.app/file", "a/file"].map(disk.path) + [disk.target.id])
+
+        let (updated, modes) = try await disk.rescan(from: baseline)
+
+        #expect(modes == [.incremental])
+        #expect(updated.scanWarnings.isEmpty)
     }
 
     /// Neither path is visible in the tree.
@@ -542,9 +689,14 @@ private final class TestDisk {
     private var lastEventID: UInt64 = 10
     private var nameCount = 0
 
-    init() throws {
-        root = URL(filePath: "/private/tmp/radix-disk-\(UUID().uuidString)", directoryHint: .isDirectory)
+    convenience init() throws {
+        let root = URL(filePath: "/private/tmp/radix-disk-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        self.init(root: root)
+    }
+
+    init(root: URL) {
+        self.root = root
         target = ScanTarget(id: root.path, url: root, displayName: "disk", kind: .volume)
     }
 
@@ -647,8 +799,8 @@ private final class TestDisk {
         }
     }
 
-    func fullScan() async throws -> ScanSnapshot {
-        let snapshot = try await finished(ScanEngine().scan(target: target, options: options)).snapshot
+    func fullScan(engine: ScanEngine = ScanEngine()) async throws -> ScanSnapshot {
+        let snapshot = try await finished(engine.scan(target: target, options: options)).snapshot
         return snapshot.with(id: snapshot.id, incrementalCheckpoint: checkpoint(lastEventID))
     }
 
@@ -702,6 +854,22 @@ private final class TestDisk {
             try FileManager.default.createDirectory(atPath: path(parent), withIntermediateDirectories: false)
             log(parent, [.itemCreated, .itemIsDirectory])
         }
+    }
+}
+
+private extension ScanSnapshot {
+    /// As if these could not be read.
+    func adding(warningsAbout paths: [String]) -> ScanSnapshot {
+        let error = NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+        return ScanSnapshot(
+            target: target, treeStore: treeStore, startedAt: startedAt, treeReadStartedAt: treeReadStartedAt,
+            finishedAt: finishedAt,
+            scanWarnings: scanWarnings + paths.map {
+                ScanWarningFactory.makeWarning(for: URL(filePath: $0), error: error)
+            },
+            isComplete: isComplete, scanOptions: scanOptions, volumeCapacity: volumeCapacity, source: source,
+            incrementalCheckpoint: incrementalCheckpoint, preservingExpansionsFrom: self
+        )
     }
 }
 

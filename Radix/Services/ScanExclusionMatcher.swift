@@ -192,15 +192,10 @@ nonisolated struct ScanExclusionMatcher: Sendable {
             return ""
         }
 
-        if rootPath == "/" {
-            return path.hasPrefix("/") ? path.dropFirst() : path[...]
-        }
-
+        if let remainder = FilePathContainment.remainder(of: path, below: rootPath) { return remainder }
+        if rootPath == "/" { return path[...] }
+        guard !isCaseSensitive else { return nil }
         let rootPrefix = rootPath.hasSuffix("/") ? rootPath : "\(rootPath)/"
-        if isCaseSensitive {
-            guard path.hasPrefix(rootPrefix) else { return nil }
-            return path.dropFirst(rootPrefix.count)
-        }
         guard let range = path.range(of: rootPrefix, options: [.caseInsensitive, .anchored]) else {
             return nil
         }

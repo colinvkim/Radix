@@ -885,6 +885,9 @@ nonisolated enum FileIdentity: Hashable, Sendable {
         }
     }
 
+    /// The form that identities from different sources share where possible.
+    var comparable: Self { isFileSystemIdentity ? self : scanFileSystemIdentity ?? self }
+
     var scanFileSystemIdentity: Self? {
         switch self {
         case .fileSystem:
