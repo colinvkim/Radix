@@ -19,7 +19,7 @@ struct ScanArchiveBenchmarkTests {
         let service = ScanArchiveService()
         let formatVersions =
             environment["RADIX_BENCH_ARCHIVE_COMPARE_FORMATS"] == "1"
-            ? [4, ScanArchiveService.currentFormatVersion]
+            ? [4, 5, ScanArchiveService.currentFormatVersion]
             : [ScanArchiveService.currentFormatVersion]
 
         for benchmarkCase in cases {

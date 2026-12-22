@@ -796,7 +796,7 @@ struct ScanComparisonView: View {
     }
 
     private func itemLocation(relativePath: String, itemKind: String) -> String {
-        let components = relativePath.split(separator: "/")
+        let components = relativePath.pathComponents
         let parent = components.dropLast().joined(separator: "/")
         return parent.isEmpty ? itemKind : parent
     }

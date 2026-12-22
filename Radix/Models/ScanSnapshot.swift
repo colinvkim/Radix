@@ -29,16 +29,34 @@ nonisolated struct ScanAggregateStats: Sendable {
 
         @inline(__always)
         mutating func include(_ node: FileNodeRecord, hasMaterializedChildren: Bool) {
-            if node.isDirectory {
+            include(
+                isDirectory: node.isDirectory,
+                isOpaqueDirectory: !hasMaterializedChildren && (node.isPackage || node.isAutoSummarized),
+                isRegularFile: !node.isSymbolicLink && !node.isSynthetic,
+                descendantFileCount: node.descendantFileCount,
+                isAccessible: node.isAccessible
+            )
+        }
+
+        /// Counts a node whose record has not been built yet.
+        @inline(__always)
+        mutating func include(
+            isDirectory: Bool,
+            isOpaqueDirectory: Bool,
+            isRegularFile: Bool,
+            descendantFileCount: Int,
+            isAccessible: Bool
+        ) {
+            if isDirectory {
                 directoryCount = ScanIntegerMath.addingClamped(directoryCount, 1)
-                if !hasMaterializedChildren && (node.isPackage || node.isAutoSummarized) {
-                    fileCount = ScanIntegerMath.addingClamped(fileCount, node.descendantFileCount)
+                if isOpaqueDirectory {
+                    fileCount = ScanIntegerMath.addingClamped(fileCount, descendantFileCount)
                 }
-            } else if !node.isSymbolicLink && !node.isSynthetic {
+            } else if isRegularFile {
                 fileCount = ScanIntegerMath.addingClamped(fileCount, 1)
             }
 
-            if node.isAccessible {
+            if isAccessible {
                 accessibleItemCount = ScanIntegerMath.addingClamped(accessibleItemCount, 1)
             } else {
                 inaccessibleItemCount = ScanIntegerMath.addingClamped(inaccessibleItemCount, 1)
@@ -60,9 +78,13 @@ nonisolated struct ScanAggregateStats: Sendable {
         }
 
         func stats(root: FileNodeRecord) -> ScanAggregateStats {
+            stats(totalAllocatedSize: root.allocatedSize, totalLogicalSize: root.logicalSize)
+        }
+
+        func stats(totalAllocatedSize: Int64, totalLogicalSize: Int64) -> ScanAggregateStats {
             ScanAggregateStats(
-                totalAllocatedSize: root.allocatedSize,
-                totalLogicalSize: root.logicalSize,
+                totalAllocatedSize: totalAllocatedSize,
+                totalLogicalSize: totalLogicalSize,
                 fileCount: fileCount,
                 directoryCount: directoryCount,
                 accessibleItemCount: accessibleItemCount,
@@ -501,7 +523,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
 
     private nonisolated static func path(_ path: String, isContainedIn rootPath: String) -> Bool {
         guard rootPath != "/" else { return true }
-        return path == rootPath || path.hasPrefix(rootPath + "/")
+        return path == rootPath || FilePathContainment.remainder(of: path, below: rootPath) != nil
     }
 
     private nonisolated func reconcilingVolumeCapacity() -> ScanSnapshot {

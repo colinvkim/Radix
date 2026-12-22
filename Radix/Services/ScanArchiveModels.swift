@@ -47,7 +47,7 @@ nonisolated struct ScanArchiveDocument: Codable, Sendable {
             topology: topologyChecksum,
             warnings: warningsChecksum,
             stats: statsChecksum,
-            domain: formatVersion == 5 ? .decodedSectionBytes : nil
+            domain: ScanArchiveIntegrityDomain(formatVersion: formatVersion)
         )
     }
 }
@@ -117,7 +117,8 @@ nonisolated struct ScanArchiveTargetV1: Codable, Sendable {
 
 nonisolated struct ScanArchiveSections: Codable, Sendable {
     let nodes: String
-    let topology: String
+    /// Absent since version 6, where the node order implies the hierarchy.
+    let topology: String?
     let warnings: String
     let stats: String
 }
@@ -125,11 +126,13 @@ nonisolated struct ScanArchiveSections: Codable, Sendable {
 nonisolated enum ScanArchiveSectionEncoding: String, Codable, Sendable {
     case identity
     case lzfse
+    /// Independently compressed frames of binary columns; see `ScanArchiveTreeLayout`.
+    case columnarLZFSE = "columnar-lzfse"
 }
 
 nonisolated struct ScanArchiveSectionEncodings: Codable, Equatable, Sendable {
     let nodes: ScanArchiveSectionEncoding
-    let topology: ScanArchiveSectionEncoding
+    let topology: ScanArchiveSectionEncoding?
     let warnings: ScanArchiveSectionEncoding
     let stats: ScanArchiveSectionEncoding
 
@@ -146,21 +149,38 @@ nonisolated struct ScanArchiveSectionEncodings: Codable, Equatable, Sendable {
         warnings: .identity,
         stats: .identity
     )
+
+    static let versionSix = ScanArchiveSectionEncodings(
+        nodes: .columnarLZFSE,
+        topology: nil,
+        warnings: .identity,
+        stats: .identity
+    )
 }
 
 nonisolated struct ScanArchiveSectionByteCounts: Codable, Equatable, Sendable {
     let nodes: Int64
-    let topology: Int64
+    let topology: Int64?
     let warnings: Int64
     let stats: Int64
 
     var areValid: Bool {
-        nodes >= 0 && topology >= 0 && warnings >= 0 && stats >= 0
+        nodes >= 0 && (topology ?? 0) >= 0 && warnings >= 0 && stats >= 0
     }
 }
 
 nonisolated enum ScanArchiveIntegrityDomain: String, Codable, Sendable {
     case decodedSectionBytes = "decoded-section-bytes"
+    /// Checksums cover files as stored, so they are verified before decoding.
+    case storedSectionBytes = "stored-section-bytes"
+
+    init?(formatVersion: Int) {
+        switch formatVersion {
+        case 5: self = .decodedSectionBytes
+        case 6: self = .storedSectionBytes
+        default: return nil
+        }
+    }
 }
 
 nonisolated struct ScanArchiveIntegrity: Codable, Sendable {
@@ -261,37 +281,79 @@ nonisolated struct ScanArchiveNode: Codable, Sendable {
         self.isAutoSummarized = node.isAutoSummarized
     }
 
+    /// What a line may hold. Exports omit every value that equals its default.
+    struct Fields {
+        var id: String?
+        var path: String?
+        var name: String?
+        var isDirectory: Bool?
+        var isSymbolicLink: Bool?
+        var allocatedSize: Int64?
+        var unduplicatedAllocatedSize: Int64?
+        var dataAllocatedSize: Int64?
+        var logicalSize: Int64?
+        var descendantFileCount: Int?
+        var lastModifiedSeconds: Double?
+        var fileIdentity: ScanArchiveFileIdentity?
+        var linkCount: UInt64?
+        var cloneIdentity: ScanArchiveCloneIdentity?
+        var mayShareDataBlocks: Bool?
+        var isPackage: Bool?
+        var isAccessible: Bool?
+        var isSelfAccessible: Bool?
+        var isSynthetic: Bool?
+        var isAutoSummarized: Bool?
+    }
+
+    init(_ fields: Fields, allocatedSize: Int64) {
+        self.id = fields.id ?? ""
+        self.path = fields.path
+        self.name = fields.name ?? ""
+        self.isDirectory = fields.isDirectory ?? false
+        self.isSymbolicLink = fields.isSymbolicLink ?? false
+        self.allocatedSize = allocatedSize
+        self.unduplicatedAllocatedSize = fields.unduplicatedAllocatedSize ?? allocatedSize
+        self.dataAllocatedSize = fields.dataAllocatedSize ?? unduplicatedAllocatedSize
+        self.logicalSize = fields.logicalSize ?? allocatedSize
+        self.descendantFileCount = fields.descendantFileCount ?? (isDirectory ? 0 : 1)
+        self.lastModified = fields.lastModifiedSeconds.map(Date.init(timeIntervalSince1970:))
+        self.fileIdentity = fields.fileIdentity
+        self.linkCount = fields.linkCount ?? 1
+        self.cloneIdentity = fields.cloneIdentity
+        self.mayShareDataBlocks = fields.mayShareDataBlocks ?? false
+        self.isPackage = fields.isPackage ?? false
+        self.isAccessible = fields.isAccessible ?? true
+        self.isSelfAccessible = fields.isSelfAccessible ?? isAccessible
+        self.isSynthetic = fields.isSynthetic ?? false
+        self.isAutoSummarized = fields.isAutoSummarized ?? false
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.id = try container.decodeIfPresent(String.self, forKey: .id) ?? ""
-        self.path = try container.decodeIfPresent(String.self, forKey: .path)
-        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        self.isDirectory = try container.decodeIfPresent(Bool.self, forKey: .isDirectory) ?? false
-        self.isSymbolicLink = try container.decodeIfPresent(Bool.self, forKey: .isSymbolicLink) ?? false
-        self.allocatedSize = try container.decode(Int64.self, forKey: .allocatedSize)
-        self.unduplicatedAllocatedSize = try container.decodeIfPresent(
+        var fields = Fields()
+        fields.id = try container.decodeIfPresent(String.self, forKey: .id)
+        fields.path = try container.decodeIfPresent(String.self, forKey: .path)
+        fields.name = try container.decodeIfPresent(String.self, forKey: .name)
+        fields.isDirectory = try container.decodeIfPresent(Bool.self, forKey: .isDirectory)
+        fields.isSymbolicLink = try container.decodeIfPresent(Bool.self, forKey: .isSymbolicLink)
+        fields.unduplicatedAllocatedSize = try container.decodeIfPresent(
             Int64.self,
             forKey: .unduplicatedAllocatedSize
-        ) ?? allocatedSize
-        self.dataAllocatedSize = try container.decodeIfPresent(Int64.self, forKey: .dataAllocatedSize)
-            ?? unduplicatedAllocatedSize
-        self.logicalSize = try container.decodeIfPresent(Int64.self, forKey: .logicalSize) ?? allocatedSize
-        self.descendantFileCount = try container.decodeIfPresent(Int.self, forKey: .descendantFileCount) ??
-            (isDirectory ? 0 : 1)
-        if let lastModifiedSeconds = try container.decodeIfPresent(Double.self, forKey: .lastModified) {
-            self.lastModified = Date(timeIntervalSince1970: lastModifiedSeconds)
-        } else {
-            self.lastModified = nil
-        }
-        self.fileIdentity = try container.decodeIfPresent(ScanArchiveFileIdentity.self, forKey: .fileIdentity)
-        self.linkCount = try container.decodeIfPresent(UInt64.self, forKey: .linkCount) ?? 1
-        self.cloneIdentity = try container.decodeIfPresent(ScanArchiveCloneIdentity.self, forKey: .cloneIdentity)
-        self.mayShareDataBlocks = try container.decodeIfPresent(Bool.self, forKey: .mayShareDataBlocks) ?? false
-        self.isPackage = try container.decodeIfPresent(Bool.self, forKey: .isPackage) ?? false
-        self.isAccessible = try container.decodeIfPresent(Bool.self, forKey: .isAccessible) ?? true
-        self.isSelfAccessible = try container.decodeIfPresent(Bool.self, forKey: .isSelfAccessible) ?? isAccessible
-        self.isSynthetic = try container.decodeIfPresent(Bool.self, forKey: .isSynthetic) ?? false
-        self.isAutoSummarized = try container.decodeIfPresent(Bool.self, forKey: .isAutoSummarized) ?? false
+        )
+        fields.dataAllocatedSize = try container.decodeIfPresent(Int64.self, forKey: .dataAllocatedSize)
+        fields.logicalSize = try container.decodeIfPresent(Int64.self, forKey: .logicalSize)
+        fields.descendantFileCount = try container.decodeIfPresent(Int.self, forKey: .descendantFileCount)
+        fields.lastModifiedSeconds = try container.decodeIfPresent(Double.self, forKey: .lastModified)
+        fields.fileIdentity = try container.decodeIfPresent(ScanArchiveFileIdentity.self, forKey: .fileIdentity)
+        fields.linkCount = try container.decodeIfPresent(UInt64.self, forKey: .linkCount)
+        fields.cloneIdentity = try container.decodeIfPresent(ScanArchiveCloneIdentity.self, forKey: .cloneIdentity)
+        fields.mayShareDataBlocks = try container.decodeIfPresent(Bool.self, forKey: .mayShareDataBlocks)
+        fields.isPackage = try container.decodeIfPresent(Bool.self, forKey: .isPackage)
+        fields.isAccessible = try container.decodeIfPresent(Bool.self, forKey: .isAccessible)
+        fields.isSelfAccessible = try container.decodeIfPresent(Bool.self, forKey: .isSelfAccessible)
+        fields.isSynthetic = try container.decodeIfPresent(Bool.self, forKey: .isSynthetic)
+        fields.isAutoSummarized = try container.decodeIfPresent(Bool.self, forKey: .isAutoSummarized)
+        self.init(fields, allocatedSize: try container.decode(Int64.self, forKey: .allocatedSize))
     }
 
     func encode(to encoder: Encoder) throws {
@@ -382,9 +444,14 @@ nonisolated struct ScanArchiveNode: Codable, Sendable {
             throw ScanArchiveError.nodes(localized: "node \(modelID) has negative descendant count")
         }
 
-        let nodeURL = URL(filePath: modelPath, directoryHint: isDirectory ? .isDirectory : .notDirectory)
-        guard locationAlreadyValidated || isSynthetic || modelID == nodeURL.path else {
-            throw ScanArchiveError.nodes(localized: "node \(modelID) path does not match ID")
+        // A validated ID is the path itself, so the record can derive its URL on demand.
+        var nodeURL: URL?
+        if !locationAlreadyValidated {
+            let url = URL(filePath: modelPath, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+            guard isSynthetic || modelID == url.path else {
+                throw ScanArchiveError.nodes(localized: "node \(modelID) path does not match ID")
+            }
+            nodeURL = url
         }
 
         return FileNodeRecord(
@@ -447,6 +514,13 @@ nonisolated struct ScanArchiveCompactNode: Codable, Sendable {
     let explicitPath: String?
     let payload: ScanArchiveNode
 
+    init(relativePath: String?, explicitID: String?, explicitPath: String?, payload: ScanArchiveNode) {
+        self.relativePath = relativePath
+        self.explicitID = explicitID
+        self.explicitPath = explicitPath
+        self.payload = payload
+    }
+
     init(
         _ node: FileNodeRecord,
         parent: FileNodeRecord?
@@ -501,6 +575,14 @@ nonisolated struct ScanArchiveFileIdentity: Codable, Sendable {
     let device: UInt64?
     let inode: UInt64?
     let volumeToken: UInt64?
+
+    init(kind: Kind, resourceIdentifier: String?, device: UInt64?, inode: UInt64?, volumeToken: UInt64?) {
+        self.kind = kind
+        self.resourceIdentifier = resourceIdentifier
+        self.device = device
+        self.inode = inode
+        self.volumeToken = volumeToken
+    }
 
     init(_ identity: FileIdentity) {
         switch identity {

@@ -159,7 +159,6 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
             return try ScanComparisonRowComparator.sorted(rows, using: sortOrder, cancellationCheck: cancellationCheck)
         }
 
-        let descendantPrefix = prefix + "/"
         var filteredRows: [ScanComparisonRow] = []
         filteredRows.reserveCapacity(rows.count)
         for (offset, row) in rows.enumerated() {
@@ -167,7 +166,8 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
                 try cancellationCheck()
             }
             guard changeKinds.contains(row.kind) else { continue }
-            guard prefix.isEmpty || row.relativePath == prefix || row.relativePath.hasPrefix(descendantPrefix) else {
+            guard prefix.isEmpty || row.relativePath == prefix
+                    || FilePathContainment.remainder(of: row.relativePath, below: prefix) != nil else {
                 continue
             }
             guard !query.isEmpty else {

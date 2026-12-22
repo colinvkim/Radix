@@ -139,8 +139,8 @@ Radix/
 - `AppModel` is the central `@MainActor` state and coordination layer for the application.
 - `ScanSnapshot` and `FileTreeStore` represent scan results using flat tree storage and indexed lookups.
 - Archive and comparison services stream, validate, and compare `.radixscan`
-  snapshots. Format v5 losslessly compresses the large node and topology
-  sections with LZFSE while retaining v3/v4 import compatibility.
+  snapshots. Format v6 stores the tree as independently compressed binary
+  frames that are encoded and decoded on every core, and still imports v3–v5.
 - Sunburst and treemap services separate layout and interaction models from their SwiftUI presentation.
 - `RadixCore` has no external Swift package dependencies. The app uses Sparkle for updates.
 

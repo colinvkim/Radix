@@ -27,14 +27,11 @@ nonisolated private struct ScanArchiveTreeBuilder {
     let topology: ScanArchiveCompactTopology
     let rootID: String
     private(set) var nodes: [FileNodeRecord] = []
-    private var indexByNodeID: [String: FileTreeNodeIndex] = [:]
 
     init(topology: ScanArchiveCompactTopology, rootID: String) {
         self.topology = topology
         self.rootID = rootID
-        let capacity = topology.childSpans.count
-        nodes.reserveCapacity(capacity)
-        indexByNodeID.reserveCapacity(capacity)
+        nodes.reserveCapacity(topology.childSpans.count)
     }
 
     mutating func append(_ node: FileNodeRecord, isKnownContained: Bool = false) throws {
@@ -48,9 +45,6 @@ nonisolated private struct ScanArchiveTreeBuilder {
         }
         if topology.childSpans[ordinal].count > 0, !node.isDirectory {
             throw ScanArchiveError.topology(localized: "non-directory node ordinal \(ordinal) has children")
-        }
-        guard indexByNodeID.updateValue(FileTreeNodeIndex(rawValue: UInt32(ordinal)), forKey: node.id) == nil else {
-            throw ScanArchiveError.nodes(localized: "duplicate node ID \(node.id)")
         }
         nodes.append(node)
     }
@@ -73,11 +67,21 @@ nonisolated private struct ScanArchiveTreeBuilder {
         try append(node, isKnownContained: hasValidatedRelativeLocation && parentIsKnownContained)
     }
 
-    mutating func makeTreeStore() -> FileTreeStore {
-        FileTreeStore(
+    mutating func makeTreeStore() async throws -> FileTreeStore {
+        let cancellation = ParallelCancellation()
+        let table = try await withTaskCancellationHandler {
+            do {
+                return try FileTreeNodeIDTable(nodes: nodes, cancellation: cancellation)
+            } catch let duplicate as FileTreeNodeIDTable.DuplicateID {
+                throw ScanArchiveError.nodes(localized: "duplicate node ID \(nodes[duplicate.offset].id)")
+            }
+        } onCancel: {
+            cancellation.cancel()
+        }
+        return FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal)),
             nodes: &nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: .table(table),
             parentRawIndices: topology.parentRawIndices,
             childSpans: topology.childSpans,
             childIndices: topology.childIndices,
@@ -479,18 +483,16 @@ extension ScanArchiveService {
         if let explicitID = record.explicitID {
             return ScanArchiveNodeLocation(id: explicitID, path: record.explicitPath ?? explicitID)
         }
-        guard let component = record.relativePath,
-              !component.isEmpty,
-              component != ".",
-              component != "..",
-              !component.contains("\0"),
-              !component.contains("/") else {
+        guard var component = record.relativePath,
+              component.withUTF8(ScanArchiveFrameEncoder.isSafeComponent) else {
             throw ScanArchiveError.nodes(localized:
                 "node ordinal \(ordinal) has an invalid relative path"
             )
         }
-        let separator = parent.path == "/" || parent.path.hasSuffix("/") ? "" : "/"
-        let path = parent.path + separator + component
+        var path = parent.path
+        path.reserveCapacity(path.utf8.count + 1 + component.utf8.count)
+        if path.utf8.last != UInt8(ascii: "/") { path += "/" }
+        path += component
         return ScanArchiveNodeLocation(id: path, path: record.explicitPath ?? path)
     }
 
@@ -535,7 +537,7 @@ extension ScanArchiveService {
                 await Task.yield()
             }
         }
-        return builder.makeTreeStore()
+        return try await builder.makeTreeStore()
     }
 
     func readTreeStore(
@@ -575,7 +577,7 @@ extension ScanArchiveService {
                 }
             }
             finishImportProfile(.readAndMaterializeNodes, startedAt: startedAt)
-            return builder.makeTreeStore()
+            return try await builder.makeTreeStore()
         }
 
         guard topology.parentsPrecedeChildren else {
@@ -601,6 +603,8 @@ extension ScanArchiveService {
 
         var builder = ScanArchiveTreeBuilder(topology: topology, rootID: expectedRootID)
         var explicitPathByOrdinal: [Int: String] = [:]
+        // Siblings are usually adjacent, and reading a whole record is expensive.
+        var lastParent: (ordinal: Int, location: ScanArchiveNodeLocation, isKnownContained: Bool)?
 
         let nodeReadingStartedAt = importProfileStart()
         try await readNodeBatches(
@@ -627,12 +631,16 @@ extension ScanArchiveService {
                             "node ordinal \(ordinal) has an unresolved parent"
                         )
                     }
-                    let parentNode = builder.nodes[parentOrdinal]
-                    parent = ScanArchiveNodeLocation(
-                        id: parentNode.id,
-                        path: explicitPathByOrdinal[parentOrdinal] ?? parentNode.id
-                    )
-                    parentIsKnownContained = !parentNode.isSynthetic
+                    if lastParent?.ordinal != parentOrdinal {
+                        let id = builder.nodes[parentOrdinal].id
+                        lastParent = (
+                            parentOrdinal,
+                            ScanArchiveNodeLocation(id: id, path: explicitPathByOrdinal[parentOrdinal] ?? id),
+                            !builder.nodes[parentOrdinal].isSynthetic
+                        )
+                    }
+                    parent = lastParent?.location
+                    parentIsKnownContained = lastParent?.isKnownContained ?? false
                 }
 
                 let location = try compactNodeLocation(
@@ -651,12 +659,12 @@ extension ScanArchiveService {
         finishImportProfile(.readAndMaterializeNodes, startedAt: nodeReadingStartedAt)
 
         let treeFinalizationStartedAt = importProfileStart()
-        let treeStore = builder.makeTreeStore()
+        let treeStore = try await builder.makeTreeStore()
         finishImportProfile(.finalizeTreeStore, startedAt: treeFinalizationStartedAt)
         return treeStore
     }
 
-    private func readNodeRecords<Record: Decodable & Sendable>(
+    private func readNodeRecords<Record: ScanArchiveExportedJSON>(
         from url: URL,
         expectedChecksum: String,
         expectedNodeCount: Int,
@@ -680,7 +688,7 @@ extension ScanArchiveService {
         return records
     }
 
-    private func readNodeBatches<Record: Decodable & Sendable>(
+    private func readNodeBatches<Record: ScanArchiveExportedJSON>(
         from url: URL,
         expectedChecksum: String,
         expectedNodeCount: Int,
@@ -787,12 +795,12 @@ extension ScanArchiveService {
                     enqueue(Data(buffer[..<lineEndIndex]))
                     buffer.removeSubrange(..<lineEndIndex)
                 }
-                try validateNodeLineSize(buffer)
+                try validateNodeLineSize(buffer.count)
                 finishImportProfile(.nodeIOWork, startedAt: ioStartedAt)
             }
 
             if !buffer.isEmpty {
-                try validateNodeLineSize(buffer)
+                try validateNodeLineSize(buffer.count)
                 enqueue(buffer)
                 buffer = Data()
             }
@@ -827,8 +835,8 @@ extension ScanArchiveService {
         }
     }
 
-    private func validateNodeLineSize(_ lineData: Data) throws {
-        guard lineData.count <= ScanArchiveNodeIOConstants.maxNodeLineByteCount else {
+    private func validateNodeLineSize(_ byteCount: Int) throws {
+        guard byteCount <= ScanArchiveNodeIOConstants.maxNodeLineByteCount else {
             throw ScanArchiveError.nodes(localized: "node record is too large")
         }
     }
@@ -839,13 +847,13 @@ extension ScanArchiveService {
         }
     }
 
-    private func decodeNodeLine<Record: Decodable>(
-        _ lineData: Data,
+    private func decodeNodeLine<Record: ScanArchiveExportedJSON>(
+        _ line: UnsafeRawBufferPointer,
         decoder: JSONDecoder
-    ) throws -> Record? {
-        guard !lineData.isEmpty else { return nil }
+    ) throws -> Record {
+        if let record = Record(exportedJSON: line.bindMemory(to: UInt8.self)) { return record }
         do {
-            return try decoder.decode(Record.self, from: lineData)
+            return try decoder.decode(Record.self, from: Data(line))
         } catch let error as ScanArchiveError {
             throw error
         } catch {
@@ -853,27 +861,23 @@ extension ScanArchiveService {
         }
     }
 
-    private func decodeNodeBatch<Record: Decodable & Sendable>(
+    private func decodeNodeBatch<Record: ScanArchiveExportedJSON>(
         _ data: Data,
         decoder: JSONDecoder
     ) throws -> [Record] {
-        var result: [Record] = []
-        var lineStartIndex = data.startIndex
-        while let newlineIndex = data[lineStartIndex...].firstIndex(of: 0x0A) {
-            let lineData = data[lineStartIndex..<newlineIndex]
-            lineStartIndex = data.index(after: newlineIndex)
-            try validateNodeLineSize(lineData)
-            if let record: Record = try decodeNodeLine(lineData, decoder: decoder) {
-                result.append(record)
+        try data.withUnsafeBytes { bytes in
+            var result: [Record] = []
+            var rest = bytes[...]
+            while !rest.isEmpty {
+                let newlineIndex = rest.firstIndex(of: 0x0A) ?? rest.endIndex
+                let line = UnsafeRawBufferPointer(rebasing: rest[..<newlineIndex])
+                rest = rest[min(newlineIndex + 1, rest.endIndex)...]
+                try validateNodeLineSize(line.count)
+                if !line.isEmpty {
+                    result.append(try decodeNodeLine(line, decoder: decoder))
+                }
             }
+            return result
         }
-        if lineStartIndex < data.endIndex {
-            let lineData = data[lineStartIndex...]
-            try validateNodeLineSize(lineData)
-            if let record: Record = try decodeNodeLine(lineData, decoder: decoder) {
-                result.append(record)
-            }
-        }
-        return result
     }
 }

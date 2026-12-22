@@ -4,6 +4,137 @@ import Testing
 @testable import RadixCore
 
 struct ScanComparisonServiceTests {
+    /// A slash followed by a combining mark forms one `Character`, which must not
+    /// hide the file from comparison.
+    @Test
+    func testReportsFileWhoseNameStartsWithCombiningMark() async throws {
+        let file = makeTestFileNode(id: "/root/\u{301}a", name: "\u{301}a", size: 5)
+        let emptyRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [])
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [file])
+
+        let comparison = try await ScanComparisonService().compare(
+            before: makeTestSnapshot(root: emptyRoot, store: FileTreeStore(root: emptyRoot)),
+            after: makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [file]]))
+        )
+
+        #expect(comparison.rows.map(\.relativePath) == ["\u{301}a"])
+    }
+
+    /// Listing a folder that was summarized before is not a storage change.
+    @Test(arguments: ["folder", "\u{301}folder"], ["file", "\u{301}file"])
+    func testExpandedFolderIsNotCountedTwice(folderName: String, fileName: String) async throws {
+        let folderID = "/root/\(folderName)"
+        let summarized = FileNodeRecord(
+            id: folderID, url: URL(filePath: folderID, directoryHint: .isDirectory), name: folderName,
+            isDirectory: true, isSymbolicLink: false, allocatedSize: 100, logicalSize: 100, descendantFileCount: 1,
+            lastModified: nil, isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false,
+            isAutoSummarized: true
+        )
+        let file = makeTestFileNode(id: "\(folderID)/\(fileName)", name: fileName, size: 100)
+        let expanded = makeTestDirectoryNode(id: folderID, name: folderName, children: [file])
+        let beforeRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [summarized])
+        let afterRoot = makeTestDirectoryNode(id: "/root", name: "root", children: [expanded])
+
+        let comparison = try await ScanComparisonService().compare(
+            before: makeTestSnapshot(
+                root: beforeRoot, store: FileTreeStore(root: beforeRoot, childrenByID: ["/root": [summarized]])
+            ),
+            after: makeTestSnapshot(
+                root: afterRoot,
+                store: FileTreeStore(root: afterRoot, childrenByID: ["/root": [expanded], folderID: [file]])
+            )
+        )
+
+        #expect(comparison.rows.isEmpty)
+        #expect(comparison.summary.allocatedDelta == 0)
+    }
+
+    /// The scan root may be spelled with a composed or a decomposed accent, and
+    /// may differ from the spelling its files carry.
+    @Test
+    func testCombiningMarkNameMatchesAcrossNormalizations() async throws {
+        func snapshot(childPrefix: String) -> ScanSnapshot {
+            let file = makeTestFileNode(id: "\(childPrefix)/\u{301}x", name: "\u{301}x", size: 5)
+            let root = makeTestDirectoryNode(id: "/\u{E9}", name: "root", children: [file])
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [file]]))
+        }
+        let (decomposed, composed) = (snapshot(childPrefix: "/e\u{301}"), snapshot(childPrefix: "/\u{E9}"))
+
+        for (before, after) in [(decomposed, composed), (composed, decomposed)] {
+            let comparison = try await ScanComparisonService().compare(before: before, after: after)
+            #expect(comparison.rows.isEmpty)
+        }
+        #expect(FilePathContainment.remainder(of: "e\u{301}/\u{301}x", below: "\u{E9}") == "\u{301}x")
+        #expect(FilePathContainment.remainder(of: "/ab/x", below: "/a") == nil)
+        #expect(FilePathContainment.remainder(of: "/a", below: "/a") == nil)
+        #expect(FilePathContainment.remainder(of: "/a/b/x", below: "/a/b/") == "x")
+        #expect(FilePathContainment.remainder(of: "/\u{301}x", below: "/") == "\u{301}x")
+    }
+
+    @Test
+    func testCombiningMarkNameStaysInsideItsFolder() async throws {
+        let existing = makeTestFileNode(id: "/root/folder/kept", name: "kept", size: 1)
+        let added = makeTestFileNode(id: "/root/folder/\u{301}new", name: "\u{301}new", size: 5)
+        func snapshot(_ files: [FileNodeRecord]) -> ScanSnapshot {
+            let folder = makeTestDirectoryNode(id: "/root/folder", name: "folder", children: files)
+            let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder])
+            return makeTestSnapshot(
+                root: root, store: FileTreeStore(root: root, childrenByID: ["/root": [folder], folder.id: files])
+            )
+        }
+
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot([existing]), after: snapshot([existing, added])
+        )
+
+        #expect(comparison.changeTree.rootPaths == ["folder"])
+        let query = ScanComparisonRowQuery(searchText: "", sortOrder: [], pathPrefix: "folder")
+        let rows = try query.applying(to: comparison.rows, cancellationCheck: {})
+        #expect(rows.map(\.relativePath) == ["folder/\u{301}new"])
+    }
+
+    /// Large trees are matched in parallel pieces, by position where possible.
+    /// Here every clone group also credits a different member in the later scan.
+    @Test(arguments: ["/root", "/elsewhere/copy"])
+    func testLargeTreesWithReassignedClonesReportOnlyRealChanges(laterRoot: String) async throws {
+        func snapshot(rootID: String, isLater: Bool) -> ScanSnapshot {
+            var childrenByID: [String: [FileNodeRecord]] = [:]
+            let folders = (0..<200).map { folder -> FileNodeRecord in
+                let folderID = "\(rootID)/folder-\(folder)"
+                var files = (0..<120).map { file -> FileNodeRecord in
+                    // Members 2n and 2n + 1 share 100 bytes, credited to one of them.
+                    let isOwner = file.isMultiple(of: 2) != isLater
+                    let inode = UInt64(folder * 1_000 + file + 1)
+                    return makeTestFileNode(
+                        id: "\(folderID)/file-\(file)", name: "file-\(file)", size: isOwner ? 100 : 0,
+                        unduplicatedAllocatedSize: 100, dataAllocatedSize: 100,
+                        fileIdentity: FileIdentity(device: 1, inode: inode),
+                        cloneIdentity: CloneIdentity(device: 1, cloneID: UInt64(folder * 1_000 + file / 2 + 1))
+                    )
+                }
+                if isLater, folder == 150 {
+                    files.append(makeTestFileNode(id: "\(folderID)/new", name: "new", size: 7))
+                }
+                childrenByID[folderID] = files
+                return makeTestDirectoryNode(id: folderID, name: "folder-\(folder)", children: files)
+            }
+            // A different order defeats matching by position.
+            let ordered = isLater ? Array(folders.reversed()) : folders
+            childrenByID[rootID] = ordered
+            let root = makeTestDirectoryNode(id: rootID, name: "root", children: ordered)
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: childrenByID))
+        }
+
+        let comparison = try await ScanComparisonService().compare(
+            before: snapshot(rootID: "/root", isLater: false),
+            after: snapshot(rootID: laterRoot, isLater: true)
+        )
+
+        #expect(comparison.rows.map(\.id) == ["added:folder-150/new"])
+        #expect(comparison.rows.first?.allocatedDelta == 7)
+        #expect(comparison.changeTree.rootPaths == ["folder-150"])
+    }
+
     @Test
     func testLogicalScopeComparesIdenticallyToMaterializedSubtree() async throws {
         let visible = makeTestFileNode(id: "/root/Home/file.bin", name: "file.bin", size: 25)

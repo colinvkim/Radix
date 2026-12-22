@@ -107,8 +107,12 @@ nonisolated struct ScanArchiveProgress: Equatable, Sendable {
 nonisolated final class ScanArchiveProgressReporter: Sendable {
     let updates: AsyncStream<ScanArchiveProgress>
     private let continuation: AsyncStream<ScanArchiveProgress>.Continuation
+    private let observer: (@Sendable (ScanArchiveProgress) -> Void)?
 
-    nonisolated init() {
+    /// - Parameter observer: Called synchronously with every report, including
+    ///   the ones `updates` drops for a slow consumer.
+    nonisolated init(observer: (@Sendable (ScanArchiveProgress) -> Void)? = nil) {
+        self.observer = observer
         let streamPair = AsyncStream.makeStream(
             of: ScanArchiveProgress.self,
             bufferingPolicy: .bufferingNewest(1)
@@ -118,6 +122,7 @@ nonisolated final class ScanArchiveProgressReporter: Sendable {
     }
 
     func report(_ progress: ScanArchiveProgress) {
+        observer?(progress)
         continuation.yield(progress)
     }
 
@@ -237,12 +242,13 @@ nonisolated enum ScanArchiveError: LocalizedError, Equatable {
 nonisolated struct ScanArchiveService: ScanArchiveServicing {
     nonisolated static let fileExtension = "radixscan"
     nonisolated static let formatIdentifier = "dev.colinkim.radix.scan"
-    nonisolated static let currentFormatVersion = 5
+    nonisolated static let currentFormatVersion = 6
     private nonisolated static let oldestSupportedFormatVersion = 3
 
     private nonisolated static let manifestFileName = "manifest.json"
     private nonisolated static let nodesFileName = "nodes.jsonl"
     private nonisolated static let compressedNodesFileName = "nodes.jsonl.lzfse"
+    private nonisolated static let treeFileName = "tree.bin"
     private nonisolated static let topologyFileName = "topology.json"
     private nonisolated static let compressedTopologyFileName = "topology.json.lzfse"
     private nonisolated static let warningsFileName = "warnings.json"
@@ -293,6 +299,8 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             sectionEncodings = .identity
         case 5:
             sectionEncodings = .versionFive
+        case 6:
+            sectionEncodings = .versionSix
         default:
             throw ScanArchiveError.unsupportedVersion(options.formatVersion)
         }
@@ -306,19 +314,30 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             }
         }
 
-        let isVersionFive = options.formatVersion == 5
+        let hasSectionIntegrity = options.formatVersion >= 5
+        let nodesSectionName: String
+        let topologySectionName: String?
+        switch sectionEncodings.nodes {
+        case .columnarLZFSE:
+            nodesSectionName = Self.treeFileName
+            topologySectionName = nil
+        case .lzfse:
+            nodesSectionName = Self.compressedNodesFileName
+            topologySectionName = Self.compressedTopologyFileName
+        case .identity:
+            nodesSectionName = Self.nodesFileName
+            topologySectionName = Self.topologyFileName
+        }
         let archiveSections = ScanArchiveSections(
-            nodes: sectionEncodings.nodes == .lzfse
-                ? Self.compressedNodesFileName
-                : Self.nodesFileName,
-            topology: sectionEncodings.topology == .lzfse
-                ? Self.compressedTopologyFileName
-                : Self.topologyFileName,
+            nodes: nodesSectionName,
+            topology: topologySectionName,
             warnings: Self.warningsFileName,
             stats: Self.statsFileName
         )
         let nodesURL = archiveURL.appending(path: archiveSections.nodes, directoryHint: .notDirectory)
-        let topologyURL = archiveURL.appending(path: archiveSections.topology, directoryHint: .notDirectory)
+        let topologyURL = archiveSections.topology.map {
+            archiveURL.appending(path: $0, directoryHint: .notDirectory)
+        }
         let warningsURL = archiveURL.appending(path: archiveSections.warnings, directoryHint: .notDirectory)
         let statsURL = archiveURL.appending(path: archiveSections.stats, directoryHint: .notDirectory)
         let manifestURL = archiveURL.appending(path: Self.manifestFileName, directoryHint: .notDirectory)
@@ -327,24 +346,35 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             phase: .preparing,
             message: String(localized: "Preparing archive", comment: "Progress message while preparing a scan archive.")
         ))
-        let nodeChecksum = try await writeNodes(
-            snapshot.treeStore,
-            to: nodesURL,
-            encoding: sectionEncodings.nodes,
-            progressReporter: options.progressReporter
-        )
-        try Task.checkCancellation()
+        let nodeChecksum: String
+        let topologyChecksum: String?
+        if let topologyURL, let topologyEncoding = sectionEncodings.topology {
+            nodeChecksum = try await writeNodes(
+                snapshot.treeStore,
+                to: nodesURL,
+                encoding: sectionEncodings.nodes,
+                progressReporter: options.progressReporter
+            )
+            try Task.checkCancellation()
 
-        options.progressReporter?.report(ScanArchiveProgress(
-            phase: .writingTopology,
-            message: String(localized: "Writing topology", comment: "Progress message while writing scan tree topology.")
-        ))
-        let topologyChecksum = try await writeTopology(
-            snapshot.treeStore,
-            to: topologyURL,
-            encoding: sectionEncodings.topology,
-            progressReporter: options.progressReporter
-        )
+            options.progressReporter?.report(ScanArchiveProgress(
+                phase: .writingTopology,
+                message: String(localized: "Writing topology", comment: "Progress message while writing scan tree topology.")
+            ))
+            topologyChecksum = try await writeTopology(
+                snapshot.treeStore,
+                to: topologyURL,
+                encoding: topologyEncoding,
+                progressReporter: options.progressReporter
+            )
+        } else {
+            nodeChecksum = try await writeTree(
+                snapshot.treeStore,
+                to: nodesURL,
+                progressReporter: options.progressReporter
+            )
+            topologyChecksum = nil
+        }
 
         options.progressReporter?.report(ScanArchiveProgress(
             phase: .writingMetadata,
@@ -359,10 +389,10 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             to: statsURL
         )
         let sectionByteCounts: ScanArchiveSectionByteCounts?
-        if isVersionFive {
+        if hasSectionIntegrity {
             sectionByteCounts = try ScanArchiveSectionByteCounts(
                 nodes: fileByteCount(at: nodesURL),
-                topology: fileByteCount(at: topologyURL),
+                topology: topologyURL.map(fileByteCount),
                 warnings: fileByteCount(at: warningsURL),
                 stats: fileByteCount(at: statsURL)
             )
@@ -377,11 +407,11 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             pathMode: options.pathMode,
             sections: archiveSections,
             nodeChecksum: nodeChecksum,
-            topologyChecksum: isVersionFive ? topologyChecksum : nil,
-            warningsChecksum: isVersionFive ? warningsChecksum : nil,
-            statsChecksum: isVersionFive ? statsChecksum : nil,
+            topologyChecksum: hasSectionIntegrity ? topologyChecksum : nil,
+            warningsChecksum: hasSectionIntegrity ? warningsChecksum : nil,
+            statsChecksum: hasSectionIntegrity ? statsChecksum : nil,
             formatVersion: options.formatVersion,
-            sectionEncodings: isVersionFive ? sectionEncodings : nil,
+            sectionEncodings: hasSectionIntegrity ? sectionEncodings : nil,
             sectionByteCounts: sectionByteCounts
         )
         _ = try writeJSON(manifest, to: manifestURL)
@@ -447,11 +477,9 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             in: sourceURL,
             sectionDescription: "nodes"
         )
-        let topologyURL = try sectionURL(
-            named: manifest.sections.topology,
-            in: sourceURL,
-            sectionDescription: "topology"
-        )
+        let topologyURL = try manifest.sections.topology.map {
+            try sectionURL(named: $0, in: sourceURL, sectionDescription: "topology")
+        }
         let warningsURL = try sectionURL(
             named: manifest.sections.warnings,
             in: sourceURL,
@@ -468,11 +496,13 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
                 at: nodesURL,
                 sectionDescription: "nodes"
             )
-            try validateSectionByteCount(
-                sectionByteCounts.topology,
-                at: topologyURL,
-                sectionDescription: "topology"
-            )
+            if let topologyURL, let topologyByteCount = sectionByteCounts.topology {
+                try validateSectionByteCount(
+                    topologyByteCount,
+                    at: topologyURL,
+                    sectionDescription: "topology"
+                )
+            }
             try validateSectionByteCount(
                 sectionByteCounts.warnings,
                 at: warningsURL,
@@ -496,29 +526,39 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         }
         try archivedStats.validate()
 
-        progressReporter?.report(ScanArchiveProgress(
-            phase: .readingTopology,
-            message: String(localized: "Reading topology", comment: "Progress message while reading scan tree topology.")
-        ))
-        let archivedTopology: ScanArchiveTopology = try readJSON(
-            ScanArchiveTopology.self,
-            from: topologyURL,
-            maximumByteCount: Self.maximumTopologySize(for: manifest.snapshot.nodeCount),
-            encoding: sectionEncodings.topology,
-            expectedChecksum: manifest.integrity.topology,
-            sectionDescription: "topology"
-        ) { detail in
-            ScanArchiveError.topology(detail)
-        }
-        finishImportProfile(.readArchiveMetadata, startedAt: metadataStartedAt)
+        let treeStore: FileTreeStore
+        if let topologyURL, let topologyEncoding = sectionEncodings.topology {
+            progressReporter?.report(ScanArchiveProgress(
+                phase: .readingTopology,
+                message: String(localized: "Reading topology", comment: "Progress message while reading scan tree topology.")
+            ))
+            let archivedTopology: ScanArchiveTopology = try readJSON(
+                ScanArchiveTopology.self,
+                from: topologyURL,
+                maximumByteCount: Self.maximumTopologySize(for: manifest.snapshot.nodeCount),
+                encoding: topologyEncoding,
+                expectedChecksum: manifest.integrity.topology,
+                sectionDescription: "topology"
+            ) { detail in
+                ScanArchiveError.topology(detail)
+            }
+            finishImportProfile(.readArchiveMetadata, startedAt: metadataStartedAt)
 
-        let treeStore = try await readTreeStore(
-            from: nodesURL,
-            manifest: manifest,
-            encoding: sectionEncodings.nodes,
-            topology: archivedTopology,
-            progressReporter: progressReporter
-        )
+            treeStore = try await readTreeStore(
+                from: nodesURL,
+                manifest: manifest,
+                encoding: sectionEncodings.nodes,
+                topology: archivedTopology,
+                progressReporter: progressReporter
+            )
+        } else {
+            finishImportProfile(.readArchiveMetadata, startedAt: metadataStartedAt)
+            treeStore = try await readTree(
+                from: nodesURL,
+                manifest: manifest,
+                progressReporter: progressReporter
+            )
+        }
 
         let snapshotFinalizationStartedAt = importProfileStart()
 
@@ -671,17 +711,24 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         guard manifest.integrity.algorithm == "sha256" else {
             throw ScanArchiveError.integrity(localized: "unsupported integrity algorithm \(manifest.integrity.algorithm)")
         }
-        if manifest.formatVersion == 5 {
-            guard manifest.integrity.domain == .decodedSectionBytes else {
+        // Only versions 3 to 5 store the hierarchy in its own section.
+        let hasTopology = manifest.formatVersion <= 5
+        guard (manifest.sections.topology != nil) == hasTopology else {
+            let sectionDescription = "topology"
+            throw ScanArchiveError.manifest(localized: "invalid \(sectionDescription) section path")
+        }
+        if manifest.formatVersion >= 5 {
+            guard manifest.integrity.domain == ScanArchiveIntegrityDomain(formatVersion: manifest.formatVersion) else {
                 throw ScanArchiveError.integrity(localized: "unsupported or missing integrity domain")
             }
             guard !manifest.integrity.nodes.isEmpty,
-                  let topology = manifest.integrity.topology, !topology.isEmpty,
+                  !hasTopology || manifest.integrity.topology?.isEmpty == false,
                   let warnings = manifest.integrity.warnings, !warnings.isEmpty,
                   let stats = manifest.integrity.stats, !stats.isEmpty else {
                 throw ScanArchiveError.integrity(localized: "snapshot section checksums are incomplete")
             }
-            guard manifest.sectionByteCounts?.areValid == true else {
+            guard let byteCounts = manifest.sectionByteCounts, byteCounts.areValid,
+                  (byteCounts.topology != nil) == hasTopology else {
                 throw ScanArchiveError.integrity(localized: "snapshot section byte counts are incomplete or invalid")
             }
         }
@@ -702,13 +749,14 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         switch manifest.formatVersion {
         case 3, 4:
             return .identity
-        case 5:
-            guard manifest.sectionEncodings == .versionFive else {
+        case 5, 6:
+            let expectedEncodings: ScanArchiveSectionEncodings = manifest.formatVersion == 5 ? .versionFive : .versionSix
+            guard manifest.sectionEncodings == expectedEncodings else {
                 throw ScanArchiveError.manifest(localized:
                     "snapshot section encodings are unsupported or incomplete"
                 )
             }
-            return .versionFive
+            return expectedEncodings
         default:
             throw ScanArchiveError.unsupportedVersion(manifest.formatVersion)
         }
@@ -955,6 +1003,10 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
         from data: Data,
         mapError: (String) -> ScanArchiveError
     ) throws -> T {
+        if let type = type as? any ScanArchiveExportedJSON.Type,
+           let value = data.withUnsafeBytes({ type.init(exportedJSON: $0.bindMemory(to: UInt8.self)) }) as? T {
+            return value
+        }
         do {
             return try Self.makeJSONDecoder().decode(type, from: data)
         } catch let error as ScanArchiveError {

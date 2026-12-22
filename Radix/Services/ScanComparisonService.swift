@@ -453,126 +453,54 @@ nonisolated struct ScanComparisonService: Sendable {
     }
 
     func compare(before: ScanSnapshot, after: ScanSnapshot) async throws -> ScanComparison {
-        if before.treeStore.rootID == after.treeStore.rootID {
-            return try await compareSameRoot(before: before, after: after)
-        }
-        return try await compareByRelativePath(before: before, after: after)
-    }
-
-    private func compareByRelativePath(
-        before: ScanSnapshot,
-        after: ScanSnapshot
-    ) async throws -> ScanComparison {
-        let preparationStartedAt = profileStart()
         try Task.checkCancellation()
-        async let beforeNodesTask = Self.indexedNodes(in: before)
-        async let afterNodesTask = Self.indexedNodes(in: after)
-        let (beforeNodes, afterNodes) = try await (beforeNodesTask, afterNodesTask)
-        try Task.checkCancellation()
-        async let allocatedSizesTask = Self.normalizedAllocatedSizes(
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes
-        )
-
-        let pathPartition = Self.partitionPaths(
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes
-        )
-        let allocatedSizes = await allocatedSizesTask
-        finishProfile(.prepareInputs, startedAt: preparationStartedAt)
-        return try makeComparison(
-            before: before,
-            after: after,
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes,
-            pathPartition: pathPartition,
-            allocatedSizes: allocatedSizes
-        )
-    }
-
-    private func compareSameRoot(
-        before: ScanSnapshot,
-        after: ScanSnapshot
-    ) async throws -> ScanComparison {
-        let preparationStartedAt = profileStart()
-        try Task.checkCancellation()
-        let rootID = before.treeStore.rootID
-        async let allocatedSizesTask = Self.normalizedAllocatedSizes(
-            before: before,
-            after: after
-        )
-        async let beforeScanTask = Self.scanSameRootTree(
-            before.treeStore,
-            against: after.treeStore,
-            rootID: rootID,
-            collectsResizedNodes: true
-        )
-        async let afterScanTask = Self.scanSameRootTree(
-            after.treeStore,
-            against: before.treeStore,
-            rootID: rootID,
-            collectsResizedNodes: false
-        )
-
-        let (beforeScan, afterScan) = try await (beforeScanTask, afterScanTask)
-        let allocatedSizes = try await allocatedSizesTask
-        finishProfile(.prepareInputs, startedAt: preparationStartedAt)
-        var beforeNodes = beforeScan.missingNodes
-        var afterNodes = afterScan.missingNodes
-        var sharedPaths: [String] = []
+        let matchingStartedAt = profileStart()
+        let match = try await ScanComparisonMatch(before: before.treeStore, after: after.treeStore)
+        finishProfile(.prepareInputs, startedAt: matchingStartedAt)
 
         let sharedInspectionStartedAt = profileStart()
-        let normalizedPaths = Set(allocatedSizes.before.keys).union(allocatedSizes.after.keys)
-        for (position, resizedNode) in beforeScan.resizedNodes.enumerated() {
-            if position.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            guard !normalizedPaths.contains(resizedNode.relativePath) else { continue }
-            sharedPaths.append(resizedNode.relativePath)
-            beforeNodes[resizedNode.relativePath] = resizedNode.before
-            afterNodes[resizedNode.relativePath] = resizedNode.after
+        var beforeNodes: [String: FileNodeRecord] = [:]
+        var afterNodes: [String: FileNodeRecord] = [:]
+        var allocatedSizes: (before: [String: Int64], after: [String: Int64]) = ([:], [:])
+        var paths = PathPartition(added: [], removed: [], shared: [])
+        let (beforeStore, afterStore) = (before.treeStore, after.treeStore)
+
+        for index in match.removed {
+            try Task.checkCancellation()
+            guard let node = beforeStore.node(at: index),
+                  let path = Self.relativePath(for: node.id, rootID: beforeStore.rootID) else { continue }
+            paths.removed.insert(path)
+            beforeNodes[path] = node
+            allocatedSizes.before[path] = match.beforeAllocatedSize(at: index)
         }
-        for (position, relativePath) in normalizedPaths.enumerated() {
-            if position.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            let nodeID = Self.nodeID(for: relativePath, rootID: rootID)
-            guard let beforeNode = Self.fileNode(id: nodeID, in: before.treeStore),
-                  let afterNode = Self.fileNode(id: nodeID, in: after.treeStore) else {
-                continue
-            }
-            let beforeSize = allocatedSizes.before[relativePath] ?? beforeNode.allocatedSize
-            let afterSize = allocatedSizes.after[relativePath] ?? afterNode.allocatedSize
-            guard beforeSize != afterSize else { continue }
-            sharedPaths.append(relativePath)
-            beforeNodes[relativePath] = beforeNode
-            afterNodes[relativePath] = afterNode
+        for index in match.added {
+            try Task.checkCancellation()
+            guard let node = afterStore.node(at: index),
+                  let path = Self.relativePath(for: node.id, rootID: afterStore.rootID) else { continue }
+            paths.added.insert(path)
+            afterNodes[path] = node
+            allocatedSizes.after[path] = match.afterAllocatedSize(at: index)
+        }
+        for pair in match.resized {
+            try Task.checkCancellation()
+            guard let beforeNode = beforeStore.node(at: pair.before), let afterNode = afterStore.node(at: pair.after),
+                  let path = Self.relativePath(for: beforeNode.id, rootID: beforeStore.rootID) else { continue }
+            paths.shared.append(path)
+            beforeNodes[path] = beforeNode
+            afterNodes[path] = afterNode
+            allocatedSizes.before[path] = match.beforeAllocatedSize(at: pair.before)
+            allocatedSizes.after[path] = match.afterAllocatedSize(at: pair.after)
         }
         finishProfile(.inspectSharedNodes, startedAt: sharedInspectionStartedAt)
 
         let ancestorHydrationStartedAt = profileStart()
-        let pathPartition = PathPartition(
-            added: afterScan.missingPaths,
-            removed: beforeScan.missingPaths,
-            shared: sharedPaths
-        )
         let ancestorPaths = Self.changedPathAncestors(
-            addedPaths: afterScan.missingPaths,
-            removedPaths: beforeScan.missingPaths,
-            sharedPaths: sharedPaths
+            addedPaths: paths.added,
+            removedPaths: paths.removed,
+            sharedPaths: paths.shared
         )
-        Self.addNodes(
-            at: ancestorPaths,
-            from: before.treeStore,
-            rootID: rootID,
-            to: &beforeNodes
-        )
-        Self.addNodes(
-            at: ancestorPaths,
-            from: after.treeStore,
-            rootID: rootID,
-            to: &afterNodes
-        )
+        Self.addNodes(at: ancestorPaths, from: beforeStore, to: &beforeNodes)
+        Self.addNodes(at: ancestorPaths, from: afterStore, to: &afterNodes)
         finishProfile(.hydrateAncestors, startedAt: ancestorHydrationStartedAt)
 
         return try makeComparison(
@@ -580,7 +508,7 @@ nonisolated struct ScanComparisonService: Sendable {
             after: after,
             beforeNodes: beforeNodes,
             afterNodes: afterNodes,
-            pathPartition: pathPartition,
+            pathPartition: paths,
             allocatedSizes: allocatedSizes
         )
     }
@@ -762,81 +690,13 @@ nonisolated struct ScanComparisonService: Sendable {
         var shared: [String]
     }
 
-    private struct ResizedNode: Sendable {
-        let relativePath: String
-        let before: FileNodeRecord
-        let after: FileNodeRecord
-    }
-
-    private struct SameRootTreeScan: Sendable {
-        var missingPaths: Set<String> = []
-        var missingNodes: [String: FileNodeRecord] = [:]
-        var resizedNodes: [ResizedNode] = []
-    }
-
-    /// Partitions paths without first materializing complete key sets for both
-    /// snapshots. The after-path set becomes the final added set as matches are
-    /// removed, while only removed paths need a second set.
-    private static func partitionPaths(
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord]
-    ) -> PathPartition {
-        var added = Set(afterNodes.keys)
-        var removed = Set<String>()
-        removed.reserveCapacity(max(beforeNodes.count - afterNodes.count, 0))
-        var shared: [String] = []
-        shared.reserveCapacity(min(beforeNodes.count, afterNodes.count))
-
-        for relativePath in beforeNodes.keys {
-            if added.remove(relativePath) != nil {
-                shared.append(relativePath)
-            } else {
-                removed.insert(relativePath)
-            }
-        }
-
-        return PathPartition(added: added, removed: removed, shared: shared)
-    }
-
-    private static func scanSameRootTree(
-        _ treeStore: FileTreeStore,
-        against otherStore: FileTreeStore,
-        rootID: String,
-        collectsResizedNodes: Bool
-    ) throws -> SameRootTreeScan {
-        var scan = SameRootTreeScan()
-        for (position, nodeIndex) in treeStore.indexedNodeIndices().enumerated() {
-            if position.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            guard let node = treeStore.node(at: nodeIndex),
-                  node.id != rootID, !node.isSynthetic else {
-                continue
-            }
-            let otherNode = fileNode(id: node.id, in: otherStore)
-            if let otherNode,
-               !collectsResizedNodes || otherNode.allocatedSize == node.allocatedSize {
-                continue
-            }
-            guard let relativePath = relativePath(for: node.id, rootID: rootID) else { continue }
-            if let otherNode {
-                scan.resizedNodes.append(ResizedNode(relativePath: relativePath, before: node, after: otherNode))
-            } else {
-                scan.missingPaths.insert(relativePath)
-                scan.missingNodes[relativePath] = node
-            }
-        }
-        return scan
-    }
-
     private static func addNodes(
         at relativePaths: Set<String>,
         from treeStore: FileTreeStore,
-        rootID: String,
         to nodes: inout [String: FileNodeRecord]
     ) {
         for relativePath in relativePaths where nodes[relativePath] == nil {
-            let id = nodeID(for: relativePath, rootID: rootID)
+            let id = nodeID(for: relativePath, rootID: treeStore.rootID)
             nodes[relativePath] = fileNode(id: id, in: treeStore)
         }
     }
@@ -846,42 +706,24 @@ nonisolated struct ScanComparisonService: Sendable {
         return node
     }
 
-    private static func nodeID(for relativePath: String, rootID: String) -> String {
+    static func nodeID(for relativePath: String, rootID: String) -> String {
         if rootID == "/" {
             return "/" + relativePath
         }
         return rootID + (rootID.hasSuffix("/") ? "" : "/") + relativePath
     }
 
-    private static func indexedNodes(in snapshot: ScanSnapshot) throws -> [String: FileNodeRecord] {
-        var nodesByRelativePath: [String: FileNodeRecord] = [:]
-        nodesByRelativePath.reserveCapacity(max(snapshot.treeStore.nodeCount - 1, 0))
-
-        for nodeIndex in snapshot.treeStore.indexedNodeIndices() {
-            try Task.checkCancellation()
-            guard let node = snapshot.treeStore.node(at: nodeIndex),
-                  node.id != snapshot.treeStore.rootID, !node.isSynthetic,
-                  let relativePath = Self.relativePath(for: node.id, rootID: snapshot.treeStore.rootID) else {
-                continue
-            }
-            nodesByRelativePath[relativePath] = node
-        }
-
-        return nodesByRelativePath
+    static func relativePath(for nodeID: String, rootID: String) -> String? {
+        guard let path = FilePathContainment.remainder(of: nodeID, below: rootID), !path.isEmpty else { return nil }
+        return String(path)
     }
 
-    static func relativePath(for nodeID: String, rootID: String) -> String? {
-        guard nodeID != rootID else { return nil }
-
-        if rootID == "/" {
-            let relativePath = nodeID.trimmingPrefix("/")
-            return relativePath.isEmpty ? nil : relativePath
+    /// Whether `relativePath(for:rootID:)` has a value, without building it.
+    static func isBelowRoot(_ nodeID: some StringProtocol, rootID: String) -> Bool {
+        if let prefixLength = FilePathContainment.exactPrefixLength(of: nodeID, below: rootID) {
+            return nodeID.utf8.count > prefixLength
         }
-
-        let rootPrefix = rootID.hasSuffix("/") ? rootID : rootID + "/"
-        guard nodeID.hasPrefix(rootPrefix) else { return nil }
-        let relativePath = String(nodeID.dropFirst(rootPrefix.count))
-        return relativePath.isEmpty ? nil : relativePath
+        return relativePath(for: String(nodeID), rootID: rootID) != nil
     }
 
     private static func visibleTopLevelPaths(
@@ -1203,7 +1045,7 @@ nonisolated struct ScanComparisonService: Sendable {
         for row in rows {
             try Task.checkCancellation()
             accumulators[0].include(row, isDirect: false)
-            let components = row.relativePath.split(separator: "/", omittingEmptySubsequences: true)
+            let components = row.relativePath.pathComponents
             var parentIndex = 0
             var parentPath: String?
             for (index, component) in components.enumerated() {
@@ -1320,7 +1162,7 @@ nonisolated struct ScanComparisonService: Sendable {
             if nodes.count == 1 { return false }
 
             var nodeIndex = 0
-            for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            for component in path.pathComponents {
                 guard let childIndex = nodes[nodeIndex].children[component] else {
                     return false
                 }
@@ -1336,7 +1178,7 @@ nonisolated struct ScanComparisonService: Sendable {
         }
 
         private mutating func insert(_ path: String) {
-            let components = path.split(separator: "/", omittingEmptySubsequences: true)
+            let components = path.pathComponents
             guard !components.isEmpty else {
                 nodes[0].isTerminal = true
                 return
@@ -1402,12 +1244,12 @@ nonisolated struct ScanComparisonService: Sendable {
 
         func includeAncestors(of relativePath: String) {
             var searchStart = relativePath.startIndex
-            while let slashIndex = relativePath[searchStart...].firstIndex(of: "/") {
+            while let slashIndex = relativePath.utf8[searchStart...].firstIndex(of: UInt8(ascii: "/")) {
                 let ancestorPath = String(relativePath[..<slashIndex])
                 if !ancestorPath.isEmpty {
                     candidatePaths.insert(ancestorPath)
                 }
-                searchStart = relativePath.index(after: slashIndex)
+                searchStart = relativePath.utf8.index(after: slashIndex)
             }
         }
 
@@ -1430,501 +1272,13 @@ nonisolated struct ScanComparisonService: Sendable {
         guard node.isDirectory, !hasIndexedChildren else { return false }
         return node.isAutoSummarized || node.isPackage || !node.isAccessible
     }
-
-    private struct SharedAllocationReferences: Sendable {
-        var hardLinkIdentities = Set<FileIdentity>()
-        var cloneIdentities = Set<CloneIdentity>()
-        var cloneMemberFileIdentities = Set<FileIdentity>()
-        var cloneMemberPaths = Set<String>()
-
-        var isEmpty: Bool {
-            hardLinkIdentities.isEmpty && cloneIdentities.isEmpty
-        }
-
-        mutating func formUnion(_ other: Self) {
-            hardLinkIdentities.formUnion(other.hardLinkIdentities)
-            cloneIdentities.formUnion(other.cloneIdentities)
-            cloneMemberFileIdentities.formUnion(other.cloneMemberFileIdentities)
-            cloneMemberPaths.formUnion(other.cloneMemberPaths)
-        }
-
-        mutating func include(_ node: FileNodeRecord, relativePath: @autoclosure () -> String?) {
-            guard node.isRealFile else { return }
-            if node.linkCount > 1, let identity = node.fileIdentity {
-                hardLinkIdentities.insert(identity)
-            }
-            if let cloneIdentity = node.cloneIdentity, let relativePath = relativePath() {
-                cloneIdentities.insert(cloneIdentity)
-                cloneMemberPaths.insert(relativePath)
-                if let fileIdentity = node.fileIdentity {
-                    cloneMemberFileIdentities.insert(fileIdentity)
-                }
-            }
-        }
-    }
-
-    private static func normalizedAllocatedSizes(
-        before: ScanSnapshot,
-        after: ScanSnapshot
-    ) async throws -> (
-        before: [String: Int64],
-        after: [String: Int64]
-    ) {
-        async let beforeReferencesTask = sharedAllocationReferences(in: before)
-        async let afterReferencesTask = sharedAllocationReferences(in: after)
-        var references = try await beforeReferencesTask
-        references.formUnion(try await afterReferencesTask)
-        guard !references.isEmpty else { return ([:], [:]) }
-
-        async let beforeNodesTask = sharedAllocationNodes(in: before, references: references)
-        async let afterNodesTask = sharedAllocationNodes(in: after, references: references)
-        let (beforeNodes, afterNodes) = try await (beforeNodesTask, afterNodesTask)
-        return await normalizedAllocatedSizes(
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes
-        )
-    }
-
-    private static func sharedAllocationReferences(
-        in snapshot: ScanSnapshot
-    ) throws -> SharedAllocationReferences {
-        var references = SharedAllocationReferences()
-        for (position, nodeIndex) in snapshot.treeStore.indexedNodeIndices().enumerated() {
-            if position.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            guard let node = snapshot.treeStore.node(at: nodeIndex) else { continue }
-            references.include(
-                node,
-                relativePath: relativePath(for: node.id, rootID: snapshot.treeStore.rootID)
-            )
-        }
-        return references
-    }
-
-    private static func sharedAllocationNodes(
-        in snapshot: ScanSnapshot,
-        references: SharedAllocationReferences
-    ) throws -> [String: FileNodeRecord] {
-        var nodes: [String: FileNodeRecord] = [:]
-        for (position, nodeIndex) in snapshot.treeStore.indexedNodeIndices().enumerated() {
-            if position.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            guard let node = snapshot.treeStore.node(at: nodeIndex),
-                  node.isRealFile,
-                  let relativePath = relativePath(
-                    for: node.id,
-                    rootID: snapshot.treeStore.rootID
-                  ) else {
-                continue
-            }
-            let hasHardLinkIdentity = node.fileIdentity.map {
-                references.hardLinkIdentities.contains($0)
-            } ?? false
-            let hasCloneIdentity = node.cloneIdentity.map {
-                references.cloneIdentities.contains($0)
-            } ?? false
-            let hasCloneMemberIdentity = node.fileIdentity.map {
-                references.cloneMemberFileIdentities.contains($0)
-            } ?? false
-            guard hasHardLinkIdentity
-                    || hasCloneIdentity
-                    || hasCloneMemberIdentity
-                    || references.cloneMemberPaths.contains(relativePath) else {
-                continue
-            }
-            nodes[relativePath] = node
-        }
-        let ancestorPaths = changedPathAncestors(
-            addedPaths: Set(nodes.keys),
-            removedPaths: [],
-            sharedPaths: []
-        )
-        addNodes(
-            at: ancestorPaths,
-            from: snapshot.treeStore,
-            rootID: snapshot.treeStore.rootID,
-            to: &nodes
-        )
-        return nodes
-    }
-
-    private static func normalizedAllocatedSizes(
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord]
-    ) async -> (
-        before: [String: Int64],
-        after: [String: Int64]
-    ) {
-        async let beforeReferencesTask = sharedAllocationReferences(in: beforeNodes)
-        async let afterReferencesTask = sharedAllocationReferences(in: afterNodes)
-        var references = await beforeReferencesTask
-        references.formUnion(await afterReferencesTask)
-        guard !references.isEmpty else { return ([:], [:]) }
-
-        async let beforeGroupsTask = hardLinkPathsByIdentity(
-            in: beforeNodes,
-            identities: references.hardLinkIdentities
-        )
-        async let afterGroupsTask = hardLinkPathsByIdentity(
-            in: afterNodes,
-            identities: references.hardLinkIdentities
-        )
-        let (beforeGroups, afterGroups) = await (beforeGroupsTask, afterGroupsTask)
-        // Most scans contain few hard links compared with their total node count.
-        // Keep only sizes changed by normalization instead of duplicating every
-        // path and allocated-size value from both snapshots.
-        var beforeSizes: [String: Int64] = [:]
-        var afterSizes: [String: Int64] = [:]
-        var beforeHardLinkOwners: [FileIdentity: String] = [:]
-        var afterHardLinkOwners: [FileIdentity: String] = [:]
-
-        for identity in references.hardLinkIdentities {
-            let beforePaths = beforeGroups[identity] ?? []
-            let afterPaths = afterGroups[identity] ?? []
-            let sharedPaths = Set(beforePaths).intersection(afterPaths)
-
-            if !sharedPaths.isEmpty, let ownerPath = sharedPaths.min() {
-                beforeHardLinkOwners[identity] = ownerPath
-                afterHardLinkOwners[identity] = ownerPath
-                normalizeHardLinkGroup(
-                    paths: beforePaths,
-                    ownerPath: ownerPath,
-                    nodes: beforeNodes,
-                    sizes: &beforeSizes
-                )
-                normalizeHardLinkGroup(
-                    paths: afterPaths,
-                    ownerPath: ownerPath,
-                    nodes: afterNodes,
-                    sizes: &afterSizes
-                )
-            } else {
-                if let ownerPath = beforePaths.min() {
-                    beforeHardLinkOwners[identity] = ownerPath
-                    normalizeHardLinkGroup(
-                        paths: beforePaths,
-                        ownerPath: ownerPath,
-                        nodes: beforeNodes,
-                        sizes: &beforeSizes
-                    )
-                }
-                if let ownerPath = afterPaths.min() {
-                    afterHardLinkOwners[identity] = ownerPath
-                    normalizeHardLinkGroup(
-                        paths: afterPaths,
-                        ownerPath: ownerPath,
-                        nodes: afterNodes,
-                        sizes: &afterSizes
-                    )
-                }
-            }
-        }
-
-        let beforeCloneGroups = clonePathsByIdentity(
-            in: beforeNodes,
-            hardLinkOwners: beforeHardLinkOwners
-        )
-        let afterCloneGroups = clonePathsByIdentity(
-            in: afterNodes,
-            hardLinkOwners: afterHardLinkOwners
-        )
-        let beforeRepresentativePaths = representativePathsByFileIdentity(
-            in: beforeNodes,
-            hardLinkOwners: beforeHardLinkOwners
-        )
-        let afterRepresentativePaths = representativePathsByFileIdentity(
-            in: afterNodes,
-            hardLinkOwners: afterHardLinkOwners
-        )
-        for identity in references.cloneIdentities {
-            var beforePaths = beforeCloneGroups[identity] ?? []
-            var afterPaths = afterCloneGroups[identity] ?? []
-            addSingletonCloneCounterpart(
-                to: &beforePaths,
-                from: afterPaths,
-                currentNodes: beforeNodes,
-                otherNodes: afterNodes,
-                representativePaths: beforeRepresentativePaths
-            )
-            addSingletonCloneCounterpart(
-                to: &afterPaths,
-                from: beforePaths,
-                currentNodes: afterNodes,
-                otherNodes: beforeNodes,
-                representativePaths: afterRepresentativePaths
-            )
-            normalizeCloneGroups(
-                beforePaths: beforePaths,
-                afterPaths: afterPaths,
-                beforeNodes: beforeNodes,
-                afterNodes: afterNodes,
-                beforeSizes: &beforeSizes,
-                afterSizes: &afterSizes
-            )
-        }
-
-        return (beforeSizes, afterSizes)
-    }
-
-    private static func sharedAllocationReferences(
-        in nodes: [String: FileNodeRecord]
-    ) -> SharedAllocationReferences {
-        var references = SharedAllocationReferences()
-        for (path, node) in nodes {
-            references.include(node, relativePath: path)
-        }
-        return references
-    }
-
-    private static func hardLinkPathsByIdentity(
-        in nodes: [String: FileNodeRecord],
-        identities: Set<FileIdentity>
-    ) -> [FileIdentity: [String]] {
-        var pathsByIdentity: [FileIdentity: [String]] = [:]
-        for (relativePath, node) in nodes {
-            guard node.isRealFile,
-                  let identity = node.fileIdentity,
-                  identities.contains(identity) else {
-                continue
-            }
-            pathsByIdentity[identity, default: []].append(relativePath)
-        }
-        return pathsByIdentity
-    }
-
-    private static func clonePathsByIdentity(
-        in nodes: [String: FileNodeRecord],
-        hardLinkOwners: [FileIdentity: String]
-    ) -> [CloneIdentity: [String]] {
-        var pathsByIdentity: [CloneIdentity: Set<String>] = [:]
-        for (path, node) in nodes {
-            guard node.isRealFile,
-                  let cloneIdentity = node.cloneIdentity else {
-                continue
-            }
-            let representativePath = node.fileIdentity.flatMap { hardLinkOwners[$0] } ?? path
-            pathsByIdentity[cloneIdentity, default: []].insert(representativePath)
-        }
-        return pathsByIdentity.mapValues(Array.init)
-    }
-
-    private static func representativePathsByFileIdentity(
-        in nodes: [String: FileNodeRecord],
-        hardLinkOwners: [FileIdentity: String]
-    ) -> [FileIdentity: String] {
-        var pathsByIdentity: [FileIdentity: String] = [:]
-        for (path, node) in nodes {
-            guard node.isRealFile,
-                  let fileIdentity = node.fileIdentity else {
-                continue
-            }
-            let representativePath = hardLinkOwners[fileIdentity] ?? path
-            pathsByIdentity[fileIdentity] = min(
-                pathsByIdentity[fileIdentity] ?? representativePath,
-                representativePath
-            )
-        }
-        return pathsByIdentity
-    }
-
-    /// Clone metadata disappears when only one full-clone member remains. Keep
-    /// that one stable file as the comparison owner, but do not carry a group
-    /// forward when multiple former members remain and may have diverged.
-    private static func addSingletonCloneCounterpart(
-        to paths: inout [String],
-        from otherPaths: [String],
-        currentNodes: [String: FileNodeRecord],
-        otherNodes: [String: FileNodeRecord],
-        representativePaths: [FileIdentity: String]
-    ) {
-        guard paths.isEmpty else { return }
-        var candidates = Set<String>()
-        for otherPath in otherPaths {
-            guard let otherNode = otherNodes[otherPath] else { continue }
-            if let fileIdentity = otherNode.fileIdentity {
-                if let path = representativePaths[fileIdentity] {
-                    candidates.insert(path)
-                }
-            } else if let node = currentNodes[otherPath], node.isRealFile {
-                candidates.insert(otherPath)
-            }
-        }
-        guard candidates.count == 1, let candidate = candidates.first else { return }
-        paths = [candidate]
-    }
-
-    private static func normalizeCloneGroups(
-        beforePaths: [String],
-        afterPaths: [String],
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord],
-        beforeSizes: inout [String: Int64],
-        afterSizes: inout [String: Int64]
-    ) {
-        if let ownerPaths = stableCloneOwnerPaths(
-            beforePaths: beforePaths,
-            afterPaths: afterPaths,
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes
-        ) {
-            normalizeCloneGroup(
-                paths: beforePaths,
-                ownerPath: ownerPaths.before,
-                nodes: beforeNodes,
-                sizes: &beforeSizes
-            )
-            normalizeCloneGroup(
-                paths: afterPaths,
-                ownerPath: ownerPaths.after,
-                nodes: afterNodes,
-                sizes: &afterSizes
-            )
-        } else {
-            if let ownerPath = beforePaths.min() {
-                normalizeCloneGroup(
-                    paths: beforePaths,
-                    ownerPath: ownerPath,
-                    nodes: beforeNodes,
-                    sizes: &beforeSizes
-                )
-            }
-            if let ownerPath = afterPaths.min() {
-                normalizeCloneGroup(
-                    paths: afterPaths,
-                    ownerPath: ownerPath,
-                    nodes: afterNodes,
-                    sizes: &afterSizes
-                )
-            }
-        }
-    }
-
-    private static func stableCloneOwnerPaths(
-        beforePaths: [String],
-        afterPaths: [String],
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord]
-    ) -> (before: String, after: String)? {
-        if let sharedPath = Set(beforePaths).intersection(afterPaths).min() {
-            return (sharedPath, sharedPath)
-        }
-        var afterPathByIdentity: [FileIdentity: String] = [:]
-        for path in afterPaths {
-            guard let identity = afterNodes[path]?.fileIdentity else { continue }
-            afterPathByIdentity[identity] = min(afterPathByIdentity[identity] ?? path, path)
-        }
-        return beforePaths.compactMap { beforePath -> (before: String, after: String)? in
-            guard let identity = beforeNodes[beforePath]?.fileIdentity,
-                  let afterPath = afterPathByIdentity[identity] else {
-                return nil
-            }
-            return (beforePath, afterPath)
-        }
-        .min { ($0.before, $0.after) < ($1.before, $1.after) }
-    }
-
-    private static func normalizeCloneGroup(
-        paths: [String],
-        ownerPath: String,
-        nodes: [String: FileNodeRecord],
-        sizes: inout [String: Int64]
-    ) {
-        let normalizedSizes = paths.compactMap { path -> (path: String, size: Int64)? in
-            guard let node = nodes[path] else { return nil }
-            return (
-                path,
-                path == ownerPath
-                    ? node.unduplicatedAllocatedSize
-                    : max(node.unduplicatedAllocatedSize - node.dataAllocatedSize, 0)
-            )
-        }
-        guard normalizationIsBalanced(normalizedSizes, nodes: nodes, sizes: sizes) else {
-            return
-        }
-        for (path, normalizedSize) in normalizedSizes {
-            setNormalizedAllocatedSize(
-                normalizedSize,
-                at: path,
-                nodes: nodes,
-                sizes: &sizes
-            )
-        }
-    }
-
-    private static func normalizeHardLinkGroup(
-        paths: [String],
-        ownerPath: String,
-        nodes: [String: FileNodeRecord],
-        sizes: inout [String: Int64]
-    ) {
-        let groupAllocatedSize = paths.compactMap { nodes[$0]?.unduplicatedAllocatedSize }.max() ?? 0
-        let normalizedSizes = paths.compactMap { path -> (path: String, size: Int64)? in
-            guard nodes[path] != nil else { return nil }
-            return (path, path == ownerPath ? groupAllocatedSize : 0)
-        }
-        guard normalizationIsBalanced(normalizedSizes, nodes: nodes, sizes: sizes) else {
-            return
-        }
-
-        for (path, normalizedSize) in normalizedSizes {
-            setNormalizedAllocatedSize(
-                normalizedSize,
-                at: path,
-                nodes: nodes,
-                sizes: &sizes
-            )
-        }
-    }
-
-    /// Ownership can be moved only when every byte removed from one visible
-    /// claim is added to another. A nonzero result means the group has an
-    /// opaque or out-of-scope owner that comparison metadata cannot identify.
-    private static func normalizationIsBalanced(
-        _ normalizedSizes: [(path: String, size: Int64)],
-        nodes: [String: FileNodeRecord],
-        sizes: [String: Int64]
-    ) -> Bool {
-        var netAdjustment: Int64 = 0
-        for (path, normalizedSize) in normalizedSizes {
-            guard let node = nodes[path] else { return false }
-            let adjustment = normalizedSize - (sizes[path] ?? node.allocatedSize)
-            let (nextAdjustment, overflow) = netAdjustment.addingReportingOverflow(adjustment)
-            guard !overflow else { return false }
-            netAdjustment = nextAdjustment
-        }
-        return netAdjustment == 0
-    }
-
-    private static func setNormalizedAllocatedSize(
-        _ normalizedSize: Int64,
-        at path: String,
-        nodes: [String: FileNodeRecord],
-        sizes: inout [String: Int64]
-    ) {
-        guard let node = nodes[path] else { return }
-        let currentSize = sizes[path] ?? node.allocatedSize
-        let adjustment = normalizedSize - currentSize
-        guard adjustment != 0 else { return }
-
-        sizes[path] = normalizedSize
-        var cursor = path
-        while let slashIndex = cursor.lastIndex(of: "/") {
-            cursor = String(cursor[..<slashIndex])
-            guard let ancestorNode = nodes[cursor] else { continue }
-            sizes[cursor] = ScanIntegerMath.saturatingAdd(
-                sizes[cursor] ?? ancestorNode.allocatedSize,
-                adjustment
-            )
-        }
-    }
 }
 
-private nonisolated extension String {
-    func trimmingPrefix(_ prefix: String) -> String {
-        guard hasPrefix(prefix) else { return self }
-        return String(dropFirst(prefix.count))
+nonisolated extension String {
+    /// The parts between slashes. A slash followed by a combining mark forms one
+    /// `Character`, so splitting by character would join such a name to its parent.
+    var pathComponents: [Substring] {
+        utf8.split(separator: UInt8(ascii: "/")).map { Substring($0) }
     }
 }
 

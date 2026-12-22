@@ -1,10 +1,28 @@
 import Foundation
 
-nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
+/// Where a node lives. Building a URL costs more than the rest of a record, so
+/// bulk loads omit one that the ID and directory flag already determine.
+nonisolated private struct FileNodeLocation: Equatable, Sendable {
     let id: String
-    let url: URL
-    let name: String
+    let explicitURL: URL?
     let isDirectory: Bool
+
+    var url: URL {
+        explicitURL ?? URL(filePath: id, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.id == rhs.id, lhs.isDirectory == rhs.isDirectory else { return false }
+        if lhs.explicitURL == nil, rhs.explicitURL == nil, lhs.id.utf8.elementsEqual(rhs.id.utf8) {
+            return true
+        }
+        return lhs.url == rhs.url
+    }
+}
+
+nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
+    private let location: FileNodeLocation
+    let name: String
     let isSymbolicLink: Bool
     let allocatedSize: Int64
     let unduplicatedAllocatedSize: Int64
@@ -22,9 +40,17 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
     let isSynthetic: Bool
     let isAutoSummarized: Bool
 
+    var id: String { location.id }
+    var url: URL { location.url }
+    var isDirectory: Bool { location.isDirectory }
+
+    /// The URL this record was created with, or `nil` when `url` derives from `id`.
+    var explicitURL: URL? { location.explicitURL }
+
+    /// Pass a `nil` URL only when `id` is the node's absolute path.
     init(
         id: String,
-        url: URL,
+        url: URL?,
         name: String,
         isDirectory: Bool,
         isSymbolicLink: Bool,
@@ -44,10 +70,8 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         isSynthetic: Bool,
         isAutoSummarized: Bool
     ) {
-        self.id = id
-        self.url = url
+        self.location = FileNodeLocation(id: id, explicitURL: url, isDirectory: isDirectory)
         self.name = name
-        self.isDirectory = isDirectory
         self.isSymbolicLink = isSymbolicLink
         self.allocatedSize = allocatedSize
         self.unduplicatedAllocatedSize = unduplicatedAllocatedSize ?? allocatedSize
@@ -159,12 +183,28 @@ nonisolated struct FileNodeChildTotals {
             allocatedSize = ScanIntegerMath.saturatingAdd(allocatedSize, child.allocatedSize)
             logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.logicalSize)
             childrenAreAccessible = childrenAreAccessible && child.isAccessible
-            if child.isDirectory {
-                descendantFileCount = ScanIntegerMath.saturatingAdd(descendantFileCount, child.descendantFileCount)
-            } else if !child.isSymbolicLink && !child.isSynthetic {
-                descendantFileCount = ScanIntegerMath.saturatingAdd(descendantFileCount, 1)
-            }
+            descendantFileCount = ScanIntegerMath.saturatingAdd(
+                descendantFileCount,
+                Self.fileCount(
+                    isDirectory: child.isDirectory,
+                    isSymbolicLink: child.isSymbolicLink,
+                    isSynthetic: child.isSynthetic,
+                    descendantFileCount: child.descendantFileCount
+                )
+            )
         }
+    }
+
+    /// How many files a child adds to its parent's descendant count.
+    @inline(__always)
+    static func fileCount(
+        isDirectory: Bool,
+        isSymbolicLink: Bool,
+        isSynthetic: Bool,
+        descendantFileCount: Int
+    ) -> Int {
+        if isDirectory { return descendantFileCount }
+        return isSymbolicLink || isSynthetic ? 0 : 1
     }
 }
 
@@ -172,7 +212,7 @@ extension FileNodeRecord {
     nonisolated func replacingAllocatedSize(_ allocatedSize: Int64) -> FileNodeRecord {
         FileNodeRecord(
             id: id,
-            url: url,
+            url: explicitURL,
             name: name,
             isDirectory: isDirectory,
             isSymbolicLink: isSymbolicLink,
