@@ -102,8 +102,15 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
         let rootPath: String
         let relativeTargetPath: String
         let scanTargetPath: String
+        /// A scan of `/` shows two volumes as one. The system volume is read-only, so
+        /// its history is that of the Data volume, seen through the firmlinks.
+        var showsDataVolumeThroughFirmlinks = false
 
-        func scanPath(for relativePath: String) -> String {
+        /// `nil` when the scan never reaches the path.
+        func scanPath(for relativePath: String) -> String? {
+            if showsDataVolumeThroughFirmlinks {
+                return TrashSafetyPolicy.startupVolumePath(forDataVolumePath: relativePath)
+            }
             let suffix: String
             if relativePath == relativeTargetPath {
                 return scanTargetPath
@@ -121,6 +128,18 @@ nonisolated struct DarwinFileSystemEventHistoryProvider: FileSystemEventHistoryP
 
     static func volumeContext(for targetURL: URL) throws -> VolumeContext {
         let targetPath = targetURL.path
+        if targetPath == "/",
+           let data = try? volumeContext(for: URL(filePath: "/System/Volumes/Data", directoryHint: .isDirectory)),
+           data.relativeTargetPath.isEmpty {
+            return VolumeContext(
+                deviceID: data.deviceID,
+                uuid: data.uuid,
+                rootPath: data.rootPath,
+                relativeTargetPath: "",
+                scanTargetPath: targetPath,
+                showsDataVolumeThroughFirmlinks: true
+            )
+        }
         let descriptor = targetURL.withUnsafeFileSystemRepresentation { path in
             path.map { open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC) } ?? -1
         }
@@ -278,8 +297,10 @@ nonisolated final class FSEventHistoryCollector: @unchecked Sendable {
             }
 
             let relativePath = String(cString: relativePaths[index])
+            guard let path = volume.scanPath(for: relativePath)
+                ?? (mappedFlags.invalidatesHistory ? volume.scanTargetPath : nil) else { continue }
             received.append(FileSystemEventRecord(
-                path: volume.scanPath(for: relativePath),
+                path: path,
                 eventID: eventID,
                 flags: mappedFlags
             ))

@@ -23,7 +23,7 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
         var updateKindByNodeID: [String: UpdateKind] = [:]
 
         for event in history.events {
-            if let fallback = fallbackReason(for: event.flags) {
+            if let fallback = event.flags.historyFallbackReason {
                 return .fullScan(reason: fallback)
             }
 
@@ -238,19 +238,6 @@ nonisolated struct IncrementalRescanPlanner: Sendable {
             return .rescanSubtree
         }
         return .relistDirectory
-    }
-
-    private func fallbackReason(
-        for flags: FileSystemEventFlags
-    ) -> IncrementalRescanFallbackReason? {
-        if flags.contains(.userDropped) { return .userDroppedEvents }
-        if flags.contains(.kernelDropped) { return .kernelDroppedEvents }
-        if flags.contains(.eventIDsWrapped) { return .eventIDsWrapped }
-        if flags.contains(.rootChanged) { return .watchedRootChanged }
-        if !flags.intersection([.volumeMounted, .volumeUnmounted]).isEmpty {
-            return .nestedVolumeChanged
-        }
-        return nil
     }
 
     private func initialCandidatePath(

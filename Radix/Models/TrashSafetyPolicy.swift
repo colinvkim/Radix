@@ -152,6 +152,15 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         firmlinkRootNames.contains(name) && isStartupVolumeFirmlinkRoot(url)
     }
 
+    /// Where a scan of `/` shows an item of the Data volume, or `nil` for one it
+    /// never reaches. `relativePath` starts below the root of that volume.
+    nonisolated static func startupVolumePath(forDataVolumePath relativePath: String) -> String? {
+        let path = "/" + relativePath
+        return defaultFirmlinkEntries.contains {
+            path == $0.visiblePath || FilePathContainment.exactPrefixLength(of: path, below: $0.visiblePath) != nil
+        } ? path : nil
+    }
+
     nonisolated static func alternateStartupVolumePath(for path: String) -> String? {
         for (visible, data) in startupVolumePathPairs {
             if path == visible || path.hasPrefix(visible + "/") {

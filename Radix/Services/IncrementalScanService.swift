@@ -26,18 +26,25 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         let preservedSubtreeIDs: Set<String>
     }
 
+    /// Small errors could add up over many quick rescans of a disk, so one now and
+    /// then reads everything.
+    private static let maximumVolumeBaselineAge: TimeInterval = 24 * 60 * 60
+
     private let engine: ScanEngine
     private let eventHistoryProvider: any FileSystemEventHistoryProviding
     private let planner: IncrementalRescanPlanner
+    private let filesOpenForWriting: @Sendable () -> Set<String>
 
     init(
         engine: ScanEngine = ScanEngine(),
         eventHistoryProvider: any FileSystemEventHistoryProviding = DarwinFileSystemEventHistoryProvider(),
-        planner: IncrementalRescanPlanner = IncrementalRescanPlanner()
+        planner: IncrementalRescanPlanner = IncrementalRescanPlanner(),
+        filesOpenForWriting: @escaping @Sendable () -> Set<String> = UnloggedFileChanges.filesOpenForWriting
     ) {
         self.engine = engine
         self.eventHistoryProvider = eventHistoryProvider
         self.planner = planner
+        self.filesOpenForWriting = filesOpenForWriting
     }
 
     nonisolated func scan(
@@ -157,6 +164,17 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
                         return
                     }
 
+                    if target.kind == .volume {
+                        try await self.performVolumeRescan(
+                            options: options,
+                            baseline: baseline,
+                            history: history,
+                            relistingDirectoryPaths: relistingDirectoryPaths,
+                            continuation: continuation
+                        )
+                        return
+                    }
+
                     let matcher = ScanExclusionMatcher(
                         patterns: options.exclusionPatterns,
                         rootPath: options.exclusionRootPath ?? target.url.path
@@ -228,6 +246,88 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             }
             continuation.onTermination = { @Sendable _ in task.cancel() }
         }
+    }
+
+    private nonisolated func performVolumeRescan(
+        options: ScanOptions,
+        baseline: ScanSnapshot,
+        history: FileSystemEventHistory,
+        relistingDirectoryPaths: [String],
+        continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation
+    ) async throws {
+        let startedAt = Date()
+        let target = baseline.target
+        continuation.yield(.executionMode(.incremental))
+        let rescan = VolumeRescan(
+            engine: engine,
+            baseline: baseline,
+            checkpoint: history.since,
+            options: options,
+            filesOpenForWriting: filesOpenForWriting
+        ) { progress in
+            var metrics = ScanMetrics()
+            switch progress {
+            case .reading(let path, let completed, let total):
+                metrics.currentPath = path
+                metrics.discoveredItems = total
+                metrics.completedItems = completed
+                metrics.directoriesVisited = completed
+                // Updating the tree takes about as long as reading the folders.
+                metrics.progressFraction = Double(completed) / Double(max(total, 1)) * 0.5
+            case .updatingTree:
+                metrics.currentPath = String(
+                    localized: "Summarizing results…",
+                    comment: "Progress text shown while a scan is finalizing."
+                )
+                metrics.progressFraction = 0.5
+                metrics.isFinalizing = true
+            }
+            continuation.yield(.progress(metrics))
+        }
+
+        var tree = baseline.treeStore
+        var warnings = baseline.scanWarnings.filter { $0.path != target.id }
+        switch try await rescan.run(events: history.events, relistingDirectoryPaths: relistingDirectoryPaths) {
+        case .unchanged:
+            continuation.yield(.executionMode(.incrementalNoChanges))
+        case .updated(let updatedTree, let updatedWarnings):
+            tree = updatedTree
+            warnings = updatedWarnings
+        case .needsFullScan(let reason, let diagnostic):
+            try await forwardFullScan(
+                target: target,
+                options: options,
+                preservingExpansionsFrom: baseline,
+                reason: reason,
+                diagnostic: diagnostic,
+                continuation: continuation
+            )
+            return
+        }
+
+        let capacity = try? ScanMetadataLoader()
+            .currentMetadata(for: target.url, includeVolumeDetails: true)
+            .volumeCapacity
+        if let overlappingBytes = VolumeCapacityAccounting.overlappingAllocatedBytes(in: tree, capacity: capacity) {
+            warnings.append(ScanWarningFactory.makeAllocationOverlapWarning(
+                for: target.url, overlappingBytes: overlappingBytes
+            ))
+        }
+        continuation.yield(.finished(ScanSnapshot(
+            target: target,
+            treeStore: tree,
+            startedAt: startedAt,
+            treeReadStartedAt: baseline.treeReadStartedAt,
+            finishedAt: Date(),
+            scanWarnings: warnings,
+            isComplete: true,
+            scanOptions: options,
+            volumeCapacity: capacity,
+            source: .live,
+            incrementalCheckpoint: history.through,
+            preservingExpansionsFrom: baseline
+        )))
+        continuation.finish()
     }
 
     private nonisolated func performIncrementalScan(
@@ -725,16 +825,11 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         target: ScanTarget,
         options: ScanOptions
     ) -> IncrementalRescanEligibility {
-        // Whole-volume accounting must capture capacity and rebuild its synthetic
-        // unattributed remainder as one consistent scan-time snapshot.
         guard baseline.isComplete else {
             return .ineligible(.incompleteBaseline)
         }
         guard baseline.source.allowsFileMutation else {
             return .ineligible(.readOnlyBaseline)
-        }
-        guard target.kind != .volume else {
-            return .ineligible(.volumeTarget)
         }
         guard baseline.target.kind == target.kind,
               baseline.target.url.standardizedFileURL.path == target.url.standardizedFileURL.path else {
@@ -742,6 +837,16 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         }
         guard baseline.scanOptions == options else {
             return .ineligible(.changedScanOptions)
+        }
+        if target.kind == .volume {
+            // Elsewhere, capacity accounting adds a synthetic remainder that must come
+            // from the same moment as the rest of the tree.
+            guard engine.supportsVolumeRescan(of: target.url) else {
+                return .ineligible(.volumeTarget)
+            }
+            guard Date().timeIntervalSince(baseline.treeReadStartedAt) < Self.maximumVolumeBaselineAge else {
+                return .ineligible(.outdatedBaseline)
+            }
         }
         guard let checkpoint = baseline.incrementalCheckpoint else {
             return .ineligible(.checkpointUnavailable)

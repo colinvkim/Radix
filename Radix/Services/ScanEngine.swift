@@ -921,6 +921,20 @@ nonisolated final class ScanEngine: Sendable {
         )
     }
 
+    static func volumeBoundaryPolicy(for target: ScanTarget, rootIdentity: FileIdentity?) -> ScanVolumeBoundaryPolicy {
+        ScanVolumeBoundaryPolicy.resolve(
+            rootPath: target.url.standardizedFileURL.path,
+            rootDeviceID: rootIdentity?.fileSystemDeviceID,
+            mountedFileSystems: defaultMountedFileSystems()
+        )
+    }
+
+    /// Whether the size of a volume is the sum of its files, so that a rescan of a few
+    /// folders can update it.
+    func supportsVolumeRescan(of url: URL) -> Bool {
+        volumeFileSystemTypeProvider(url)?.lowercased() == "apfs"
+    }
+
     static func shallowRelistWorkerLimit(for options: ScanOptions) -> Int {
         ScanConcurrencyPolicy.directoryTraversalWorkerLimit(for: options)
     }
@@ -1140,11 +1154,7 @@ nonisolated final class ScanEngine: Sendable {
         guard !rootMetadata.isDataless else {
             throw ScanEngineError.cloudOnlyRoot
         }
-        let volumeBoundaryPolicy = ScanVolumeBoundaryPolicy.resolve(
-            rootPath: target.url.standardizedFileURL.path,
-            rootDeviceID: rootMetadata.fileIdentity?.fileSystemDeviceID,
-            mountedFileSystems: Self.defaultMountedFileSystems()
-        )
+        let volumeBoundaryPolicy = Self.volumeBoundaryPolicy(for: target, rootIdentity: rootMetadata.fileIdentity)
         metrics.discoveredItems = 1
         metrics.volumeCapacity = rootMetadata.volumeCapacity
         metrics.estimatedTotalBytes = estimatedTotalBytes(for: target, metadata: rootMetadata)

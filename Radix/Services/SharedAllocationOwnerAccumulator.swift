@@ -12,6 +12,18 @@ import Foundation
 /// Callers must therefore record each standalone filesystem entry once and
 /// merge only accumulators whose standalone entries are disjoint.
 nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
+    struct HardLinkPaths: Sendable {
+        var linkCount: UInt64
+        var knownPathCount = 0
+
+        var missingPathCount: Int { Int(clamping: linkCount) - knownPathCount }
+
+        mutating func add(_ other: Self) {
+            linkCount = max(linkCount, other.linkCount)
+            knownPathCount += other.knownPathCount
+        }
+    }
+
     private struct CloneWinner: Sendable {
         let ownerNodeID: String
         let path: String
@@ -21,6 +33,8 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
     // Even a zero-byte hard link can grow through a hidden alias after the scan.
     // Keep the paths only in package/auto-summary partials, never in the scan-wide accumulator.
     private(set) var summarizedMemberPaths: Set<String> = []
+    /// How many of the paths above belong to each hard-linked file. Also only in partials.
+    private(set) var summarizedHardLinks: [FileIdentity: HardLinkPaths] = [:]
     private var hardLinkWinnerByIdentity: [FileIdentity: SharedAllocationClaim] = [:]
     private var standaloneCloneWinnerByIdentity: [CloneIdentity: CloneWinner] = [:]
     private var hardLinkDuplicateAllocatedSizeByOwner: [String: Int64] = [:]
@@ -72,13 +86,24 @@ nonisolated struct SharedAllocationOwnerAccumulator: Sendable {
         hardLinkWinnerByIdentity.isEmpty && standaloneCloneWinnerByIdentity.isEmpty
     }
 
+    nonisolated var cloneIdentities: some Collection<CloneIdentity> { standaloneCloneWinnerByIdentity.keys }
+
     nonisolated mutating func recordSummarizedMember(_ claim: SharedAllocationClaim) {
         summarizedMemberPaths.insert(claim.path)
+        if claim.allocatedSize > 0, let identity = claim.hardLinkIdentity {
+            summarizedHardLinks[identity, default: HardLinkPaths(linkCount: 0)]
+                .add(HardLinkPaths(linkCount: claim.linkCount, knownPathCount: 1))
+        }
         record(claim)
     }
 
     nonisolated mutating func mergeSummaryPartial(_ other: Self) {
         summarizedMemberPaths.formUnion(other.summarizedMemberPaths)
+        summarizedHardLinks.merge(other.summarizedHardLinks) { paths, others in
+            var paths = paths
+            paths.add(others)
+            return paths
+        }
         merge(other)
     }
 

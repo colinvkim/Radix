@@ -380,7 +380,7 @@ struct IncrementalScanServiceTests {
     }
 
     @Test(arguments: [false, true])
-    func testStartupVolumeRescanBypassesIncrementalRecovery(forcedRelist: Bool) async throws {
+    func testRescanOfVolumeWithCapacityAccountingReadsEverything(forcedRelist: Bool) async throws {
         let target = ScanTarget(url: URL(filePath: "/", directoryHint: .isDirectory))
         let systemURL = URL(filePath: "/System", directoryHint: .isDirectory)
         let volumesURL = URL(filePath: "/System/Volumes", directoryHint: .isDirectory)
@@ -396,7 +396,7 @@ struct IncrementalScanServiceTests {
                 case "/System": return [volumesURL]
                 default: return []
                 }
-            }),
+            }, volumeFileSystemTypeProvider: { _ in "hfs" }),
             eventHistoryProvider: provider
         )
         let options = ScanOptions(includeHiddenFiles: true, autoSummarizeDirectories: false)
