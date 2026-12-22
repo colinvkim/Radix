@@ -510,7 +510,7 @@ final class AppModel: ObservableObject {
         if let pending = deferredCleanupRescan {
             deferredCleanupRescan = nil
             if let target = scanCoordinator.selectedTarget, target.id == pending.targetID,
-               scanCoordinator.snapshot?.id == pending.snapshotID, !scanCoordinator.isFullScanInProgress {
+               scanCoordinator.snapshot?.id == pending.snapshotID, !scanCoordinator.isWholeScanInProgress {
                 if !restartCurrentScanAfterTrash(target, snapshot: scanCoordinator.snapshot, onCompletion: pending.onCompletion) {
                     clearScanAfterTrash(target)
                 }
@@ -2637,8 +2637,8 @@ final class AppModel: ObservableObject {
     ) {
         guard let target = scanCoordinator.selectedTarget else { return }
         let snapshot = scanCoordinator.snapshot
-        let isFullScanInProgress = scanCoordinator.isFullScanInProgress
-        guard snapshot?.source.allowsFileMutation ?? isFullScanInProgress else { return }
+        let isWholeScanInProgress = scanCoordinator.isWholeScanInProgress
+        guard snapshot?.source.allowsFileMutation ?? isWholeScanInProgress else { return }
 
         func restartScan() -> Bool {
             restartCurrentScanAfterTrash(target, snapshot: snapshot, onCompletion: scanCoordinator.activeScanCompletion)
@@ -2686,7 +2686,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        if isFullScanInProgress,
+        if isWholeScanInProgress,
            rootMayHaveMoved || paths.contains(where: { Self.path($0.id, isWithin: target.id) }) {
             if restartScan() { return }
             scanCoordinator.stopScan()

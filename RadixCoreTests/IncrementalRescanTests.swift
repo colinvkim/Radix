@@ -36,6 +36,47 @@ struct IncrementalRescanTests {
         }
     }
 
+    /// A folder rescan reads only that folder, but its files can share storage with others.
+    @Test(arguments: 1...6)
+    func testRescannedFolderMatchesFullScan(seed: UInt64) async throws {
+        let disk = try TestDisk(kind: seed.isMultiple(of: 2) ? .folder : .volume)
+        defer { disk.remove() }
+        var random = SplitMix(state: seed)
+        for folder in 0..<4 {
+            for file in 0..<6 { try disk.write("d\(folder)/f\(file)", bytes: Int(random.next() % 40_000)) }
+        }
+        try disk.write("d1/Other.app/Contents/binary", bytes: 30_000)
+        for file in 0..<300 { try disk.write("still/f\(file)", bytes: 0) }
+        var current = try await disk.fullScan()
+
+        var fallbackCount = 0
+        for _ in 0..<12 {
+            for _ in 0..<Int(random.next() % 5 + 1) { try disk.changeSomething(in: "d0", using: &random) }
+            let folder = ScanTarget(scannedFolder: URL(filePath: disk.path("d0"), directoryHint: .isDirectory))
+            let contents = try await finished(ScanEngine().scan(
+                target: folder, options: disk.options, preservingBehaviorOf: disk.target
+            )).snapshot
+            let updated: ScanSnapshot
+            do {
+                updated = try #require(try await ScanSnapshotTransformService().replacingNodeForSubtreeRescan(
+                    in: current, id: folder.id, with: contents.treeStore, additionalWarnings: contents.scanWarnings,
+                    volumeCapacity: nil, reconcilesVolumeCapacity: false
+                ))
+            } catch ScanSnapshotTransformError.needsRescanOfOtherFolders {
+                // The other path of a linked file can be hidden in a package.
+                let rescan = try await disk.rescan(from: current)
+                try expectSameScan(rescan.snapshot, try await disk.fullScan(), "seed \(seed)", ignoresSharingLabel: true)
+                fallbackCount += 1
+                current = rescan.snapshot
+                continue
+            }
+            // Nothing in the folder tells of a clone that was deleted again.
+            try expectSameScan(updated, try await disk.fullScan(), "seed \(seed)", ignoresSharingLabel: true)
+            current = updated
+        }
+        #expect(fallbackCount < 6, "seed \(seed)")
+    }
+
     /// These have no clones, and exFAT has no hard links either.
     @Test(
         .enabled(
@@ -755,6 +796,7 @@ struct IncrementalRescanTests {
 
     private func expectSameScan(
         _ actual: ScanSnapshot, _ expected: ScanSnapshot, _ comment: Comment? = nil,
+        ignoresSharingLabel: Bool = false,
         sourceLocation: SourceLocation = #_sourceLocation
     ) throws {
         let actualIDs = actual.treeStore.indexedNodeIndices().compactMap { actual.treeStore.node(at: $0)?.id }
@@ -763,7 +805,12 @@ struct IncrementalRescanTests {
         #expect(actualIDs.count == expectedIDs.count, comment, sourceLocation: sourceLocation)
         for id in expectedIDs {
             guard let node = actual.treeStore.node(id: id) else { continue }
-            #expect(node == expected.treeStore.node(id: id), comment, sourceLocation: sourceLocation)
+            func description(_ node: FileNodeRecord?) -> String {
+                String(describing: node).replacing("mayShareDataBlocks: true", with: "mayShareDataBlocks: false")
+            }
+            if !ignoresSharingLabel || description(node) != description(expected.treeStore.node(id: id)) {
+                #expect(node == expected.treeStore.node(id: id), comment, sourceLocation: sourceLocation)
+            }
             #expect(
                 node.unduplicatedAllocatedSize == expected.treeStore.node(id: id)?.unduplicatedAllocatedSize,
                 comment, sourceLocation: sourceLocation)
@@ -956,6 +1003,26 @@ private final class TestDisk {
             } else {
                 try move(folder, "moved\(nameCount)")
             }
+        }
+    }
+
+    /// Changes only what one folder contains, though it can share files with the others.
+    func changeSomething(in folder: String, using random: inout SplitMix) throws {
+        let everything = contents(of: "").filter { !$0.hasPrefix("still") }.sorted()
+        let inside = everything.filter { $0.hasPrefix(folder + "/") }
+        guard let source = everything.filter({ !isFolder($0) }).randomElement(using: &random),
+              let destination = ([folder] + inside.filter { isFolder($0) }).randomElement(using: &random),
+              let file = inside.filter({ !isFolder($0) }).randomElement(using: &random) else {
+            return try write(folder + "/refill", bytes: 10_000)
+        }
+        nameCount += 1
+        let new = "\(destination)/n\(nameCount)"
+        switch random.next() % 7 {
+        case 0: try write(new, bytes: Int(random.next() % 60_000))
+        case 1: try write(file, bytes: Int(random.next() % 60_000))
+        case 2, 3: try clone(source, new)
+        case 4, 5: try link(source, new)
+        default: try delete(inside.randomElement(using: &random) ?? file)
         }
     }
 

@@ -155,10 +155,12 @@ struct IncrementalScanServiceTests {
             .watchedRootChanged, .userDroppedEvents, .eventOutsideTarget,
         ]) {
             let rescan = try IncrementalRescan(
-                engine: ScanEngine(), baseline: baseline, checkpoint: history.since, options: ScanOptions(),
+                engine: ScanEngine(), baseline: baseline, options: ScanOptions(),
                 filesOpenForWriting: { _ in [] }, reportProgress: { _ in }
             )
-            guard case .needsFullScan(reason, _) = try await rescan.run(events: [event], relistingDirectoryPaths: [])
+            guard case .needsFullScan(reason, _) = try await rescan.run(
+                history: FileSystemEventHistory(since: history.since, through: history.through, events: [event]),
+                relistingDirectoryPaths: [])
             else { Issue.record("\(event) should need a full scan: \(reason)"); continue }
         }
     }

@@ -394,14 +394,21 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
             retainedWarnings.append(warning)
         }
 
-        return ScanSnapshot(
+        return replacingTree(
+            with: updatedStore,
+            warnings: Self.mergedWarnings(existing: retainedWarnings, additional: additionalWarnings)
+        )
+    }
+
+    nonisolated func replacingTree(with treeStore: FileTreeStore, warnings: [ScanWarning]) -> ScanSnapshot {
+        ScanSnapshot(
             id: id,
             target: target,
-            treeStore: updatedStore,
+            treeStore: treeStore,
             startedAt: startedAt,
             treeReadStartedAt: treeReadStartedAt,
             finishedAt: finishedAt,
-            scanWarnings: Self.mergedWarnings(existing: retainedWarnings, additional: additionalWarnings),
+            scanWarnings: warnings,
             isComplete: isComplete,
             scanOptions: scanOptions,
             volumeCapacity: volumeCapacity,

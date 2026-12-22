@@ -177,7 +177,6 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         let rescan = try IncrementalRescan(
             engine: engine,
             baseline: baseline,
-            checkpoint: history.since,
             options: options,
             filesOpenForWriting: filesOpenForWriting
         ) { progress in
@@ -204,7 +203,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
 
         var tree = baseline.treeStore
         var warnings = baseline.scanWarnings
-        switch try await rescan.run(events: history.events, relistingDirectoryPaths: relistingDirectoryPaths) {
+        switch try await rescan.run(history: history, relistingDirectoryPaths: relistingDirectoryPaths) {
         case .unchanged:
             continuation.yield(.executionMode(.incrementalNoChanges))
         case .updated(let updatedTree, let updatedWarnings):

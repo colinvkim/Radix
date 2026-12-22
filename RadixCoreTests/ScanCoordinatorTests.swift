@@ -549,114 +549,48 @@ struct ScanCoordinatorTests {
         #expect(coordinator.folderRescanState == nil)
     }
 
+    /// The changes elsewhere tell where the other path of a linked file is.
     @Test
-    func testFolderRescanFallsBackToFullScanForCloneMetadata() async throws {
+    func testFolderRescanWithUnknownCopyRescansWholeTarget() async throws {
         let service = ControlledScanService()
-        let coordinator = ScanCoordinator(
-            scanService: service,
-            progressThrottleDuration: .zero
-        )
+        let coordinator = ScanCoordinator(scanService: service, progressThrottleDuration: .zero)
         let rootTarget = makeCoordinatorTarget("/scan/shared")
         let folderTarget = makeCoordinatorTarget("/scan/shared/Changed")
-        let cloneIdentity = CloneIdentity(device: 1, cloneID: 42)
-        let changedClone = makeTestFileNode(
-            id: folderTarget.id + "/shared.dat",
-            name: "shared.dat",
-            size: 20,
-            cloneIdentity: cloneIdentity,
-            mayShareDataBlocks: true
-        )
-        let siblingClone = makeTestFileNode(
-            id: rootTarget.id + "/shared.dat",
-            name: "shared.dat",
-            size: 0,
-            unduplicatedAllocatedSize: 20,
-            cloneIdentity: cloneIdentity,
-            mayShareDataBlocks: true
-        )
-        let folder = makeTestDirectoryNode(
-            id: folderTarget.id,
-            name: "Changed",
-            children: [changedClone]
-        )
-        let root = makeTestDirectoryNode(
-            id: rootTarget.id,
-            name: "shared",
-            children: [folder, siblingClone]
-        )
-        let baselineStore = FileTreeStore(
-            root: root,
-            childrenByID: [
-                root.id: [folder, siblingClone],
-                folder.id: [changedClone],
-            ])
         let options = ScanOptions()
-        let baseline = makeCoordinatorSnapshot(
-            target: rootTarget,
-            root: root,
-            store: baselineStore,
-            scanOptions: options
-        )
+        let baseline = makeCoordinatorHomeSnapshot(
+            target: rootTarget, downloadsTarget: folderTarget, rootName: "shared", scanOptions: options)
         coordinator.restoreCompletedSnapshot(baseline)
         var starts: [String] = []
         var finishes: [(String, FolderRescanResult)] = []
         coordinator.onFolderRescanStarted = { starts.append($0) }
         coordinator.onFolderRescanFinished = { finishes.append(($0, $1)) }
 
-        #expect(coordinator.rescanFolder(id: folder.id))
-        #expect(starts == [folder.id])
-
-        let replacementFile = makeTestFileNode(
-            id: changedClone.id,
-            name: changedClone.name,
-            size: 40,
-            cloneIdentity: cloneIdentity,
-            mayShareDataBlocks: true
-        )
-        let replacementRoot = makeTestDirectoryNode(
-            id: folder.id,
-            name: folder.name,
-            children: [replacementFile]
-        )
-        service.yield(
-            .finished(
-                makeCoordinatorSnapshot(
-                    target: folderTarget,
-                    root: replacementRoot,
-                    store: FileTreeStore(
-                        root: replacementRoot,
-                        childrenByID: [replacementRoot.id: [replacementFile]]
-                    )
-                )), scanIndex: 0)
+        #expect(coordinator.rescanFolder(id: folderTarget.id))
+        #expect(starts == [folderTarget.id])
+        #expect(!coordinator.isWholeScanInProgress)
+        service.yield(.finished(makeSnapshotWithLinkedFile(in: folderTarget)), scanIndex: 0)
         service.finish(scanIndex: 0)
 
-        try await waitUntil("shared folder rescan starts full fallback") {
-            service.requests.count == 2
-                && coordinator.progress.executionMode
-                    == .fullFallback(.sharedAllocationTopologyChanged)
-        }
+        try await waitUntil("folder rescan continues with the whole target") { service.rescanRequests.count == 1 }
         #expect(finishes.isEmpty)
-        let fallbackRequest = try #require(service.requests.dropFirst().first)
-        #expect(fallbackRequest.target == rootTarget)
-        #expect(fallbackRequest.options == options)
+        #expect(coordinator.isWholeScanInProgress)
+        let request = try #require(service.rescanRequests.first)
+        #expect(request.target == rootTarget)
+        #expect(request.options == options)
+        #expect(request.baselineID == baseline.id)
         #expect(coordinator.folderRescanState == FolderRescanState(
             nodeName: rootTarget.displayName, origin: .manualFolder(nodeID: folderTarget.id)
         ))
 
-        let fullSnapshot = makeCoordinatorSnapshot(
-            target: rootTarget,
-            scanOptions: options
-        )
-        service.yield(.finished(fullSnapshot), scanIndex: 1)
+        let rescanned = makeCoordinatorSnapshot(target: rootTarget, scanOptions: options)
+        service.yield(.executionMode(.incremental), scanIndex: 1)
+        service.yield(.finished(rescanned), scanIndex: 1)
         service.finish(scanIndex: 1)
 
-        try await waitUntil("shared folder full fallback finishes") {
-            coordinator.scanCompletionNotice
-                == .fullFallback(.sharedAllocationTopologyChanged)
-        }
-        #expect(coordinator.snapshot?.id == fullSnapshot.id)
+        try await waitUntil("whole target rescanned") { coordinator.scanCompletionNotice == .incrementalUpdated }
+        #expect(coordinator.snapshot?.id == rescanned.id)
         #expect(coordinator.folderRescanState == nil)
-        #expect(finishes.map(\.0) == [folder.id])
+        #expect(finishes.map(\.0) == [folderTarget.id])
         #expect(finishes.map(\.1) == [.updated])
     }
 
@@ -1130,8 +1064,64 @@ struct ScanCoordinatorTests {
         }
     }
 
+    /// Space goes to the first path of a file, so it moves when a copy comes or goes.
+    @Test(arguments: [false, true])
+    func testFolderRescanSharesSpaceWithOtherFolders(isBackground: Bool) async throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        let first = rootURL.appending(path: "a", directoryHint: .isDirectory)
+        let second = rootURL.appending(path: "b", directoryHint: .isDirectory)
+        for folder in [first, second] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try Data(repeating: 1, count: 80_000).write(to: first.appending(path: "clone"))
+        try Data(repeating: 2, count: 160_000).write(to: first.appending(path: "link"))
+        try FileManager.default.copyItem(at: first.appending(path: "clone"), to: second.appending(path: "clone"))
+        try FileManager.default.linkItem(at: first.appending(path: "link"), to: second.appending(path: "link"))
+        let target = ScanTarget(url: rootURL)
+        let service = IncrementalScanService()
+        func fullScan() async throws -> ScanSnapshot {
+            var finished: ScanSnapshot?
+            for try await event in service.scan(target: target, options: ScanOptions()) {
+                if case .finished(let snapshot) = event { finished = snapshot }
+            }
+            return try #require(finished)
+        }
+        let coordinator = ScanCoordinator(scanService: service)
+        defer { coordinator.stopScan() }
+        coordinator.restoreCompletedSnapshot(try await fullScan())
+        #expect(coordinator.snapshot?.treeStore.node(id: second.path)?.allocatedSize == 0)
+        var results: [FolderRescanResult] = []
+        coordinator.onFolderRescanFinished = { results.append($1) }
+        func rescan(_ folder: URL) async throws {
+            let count = results.count
+            try #require(isBackground
+                ? coordinator.refreshFolderInBackground(id: folder.path) : coordinator.rescanFolder(id: folder.path))
+            try await waitUntil("folder rescanned") { results.count > count }
+            #expect(results.last == .updated)
+        }
+
+        // Its files hold space in the other folder, which is no change. The first rescan
+        // adds what is only known about the top folder of a scan.
+        try await rescan(second)
+        let contentID = coordinator.snapshot?.treeStore.contentID
+        try await rescan(second)
+        if isBackground { #expect(coordinator.snapshot?.treeStore.contentID == contentID) }
+
+        for name in ["clone", "link"] { try FileManager.default.removeItem(at: first.appending(path: name)) }
+        try await rescan(first)
+
+        let updated = try #require(coordinator.snapshot).treeStore
+        let expected = try await fullScan().treeStore
+        #expect(updated.node(id: second.path)?.allocatedSize ?? 0 >= 240_000)
+        for path in [rootURL.path, first.path, second.path, second.path + "/clone", second.path + "/link"] {
+            #expect(updated.node(id: path) == expected.node(id: path))
+        }
+        #expect(coordinator.scanCompletionNotice == (isBackground ? nil : .folderUpdated(name: "a")))
+    }
+
     @Test
-    func testBackgroundRefreshDoesNotStartFullFallbackForSharedAllocation() async throws {
+    func testBackgroundRefreshLeavesUnknownCopiesToManualRescan() async throws {
         let service = ControlledScanService()
         let coordinator = ScanCoordinator(scanService: service)
         let target = makeCoordinatorTarget("/scan/shared-background")
@@ -1146,21 +1136,9 @@ struct ScanCoordinatorTests {
         var completion: FolderRescanResult?
         coordinator.onFolderRescanFinished = { _, success in completion = success }
         #expect(coordinator.refreshFolderInBackground(id: folderTarget.id))
-        let clone = makeTestFileNode(
-            id: folderTarget.id + "/clone.dat",
-            name: "clone.dat",
-            size: 40,
-            cloneIdentity: CloneIdentity(device: 1, cloneID: 42),
-            mayShareDataBlocks: true
-        )
-        let root = makeTestDirectoryNode(id: folderTarget.id, name: "Downloads", children: [clone])
-        service.yield(.finished(makeCoordinatorSnapshot(
-            target: folderTarget,
-            root: root,
-            store: FileTreeStore(root: root, childrenByID: [root.id: [clone]])
-        )), scanIndex: 0)
+        service.yield(.finished(makeSnapshotWithLinkedFile(in: folderTarget)), scanIndex: 0)
         service.finish(scanIndex: 0)
-        try await waitUntil("background shared allocation fallback") { completion != nil }
+        try await waitUntil("background refresh gives up") { completion != nil }
         #expect(completion == .failed)
         #expect(service.requests.count == 1)
         #expect(coordinator.snapshot?.treeStore.contentID == baseline.treeStore.contentID)
@@ -1995,7 +1973,7 @@ struct ScanCoordinatorTests {
     }
 
     @Test
-    func testTrashRestartsInFlightFullFallbackWithoutRepublishingMovedFile() async throws {
+    func testTrashRestartsWholeRescanWithoutRepublishingMovedFile() async throws {
         let fixture = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: fixture) }
         let target = ScanTarget(url: fixture)
@@ -2047,7 +2025,7 @@ struct ScanCoordinatorTests {
         try await move.waitUntilStarted()
         try #require(model.scanState.rescanFolder(id: child.id))
         let changed = makeTestFileNode(
-            id: clone.id, name: clone.name, size: 40, cloneIdentity: cloneIdentity, mayShareDataBlocks: true
+            id: clone.id, name: clone.name, size: 40, fileIdentity: FileIdentity(device: 1, inode: 7), linkCount: 2
         )
         let changedRoot = makeTestDirectoryNode(id: child.id, name: child.displayName, children: [changed])
         let replacement = makeCoordinatorSnapshot(
@@ -2055,8 +2033,8 @@ struct ScanCoordinatorTests {
         )
         service.yield(.finished(replacement), scanIndex: 1)
         service.finish(scanIndex: 1)
-        try await waitUntil("manual rescan falls back to a full scan") {
-            service.requests.count == 3 && model.scanState.progress.executionMode == .fullFallback(.sharedAllocationTopologyChanged)
+        try await waitUntil("manual rescan continues with the whole target") {
+            service.requests.count == 3 && service.rescanRequests.count == 1
         }
         try #require(model.scanState.snapshot?.id == baseline.id)
 
@@ -3829,6 +3807,17 @@ private func makeCoordinatorSnapshot(
         scanOptions: scanOptions,
         incrementalCheckpoint: incrementalCheckpoint
     )
+}
+
+/// The other path of the file isn't part of any scan.
+private func makeSnapshotWithLinkedFile(in target: ScanTarget) -> ScanSnapshot {
+    let file = makeTestFileNode(
+        id: target.id + "/linked.dat", name: "linked.dat", size: 40,
+        fileIdentity: FileIdentity(device: 1, inode: 7), linkCount: 2
+    )
+    let root = makeTestDirectoryNode(id: target.id, name: target.displayName, children: [file])
+    return makeCoordinatorSnapshot(
+        target: target, root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [file]]))
 }
 
 private func makeCoordinatorHomeSnapshot(
