@@ -1094,31 +1094,6 @@ struct FileTreeStoreTests {
     }
 
     @Test
-    func testSharedAllocationMetadataIgnoresDirectoryLinkCounts() throws {
-        let ordinaryFile = makeFileNode(
-            id: "/root/ordinary.dat",
-            name: "ordinary.dat",
-            size: 4
-        )
-        let root = makeTestDirectoryNode(
-            id: "/root",
-            name: "root",
-            children: [ordinaryFile],
-            linkCount: 42
-        )
-        let store = FileTreeStore(
-            root: root,
-            childrenByID: [root.id: [ordinaryFile]]
-        )
-
-        #expect(
-            !(try store.subtreeContainsSharedAllocationMetadata(
-                rootedAt: root.id,
-                cancellationCheck: {}
-            )))
-    }
-
-    @Test
     func testSubtreeNodeCountStopsAtLimit() {
         let files = (0..<10).map { index in
             makeFileNode(

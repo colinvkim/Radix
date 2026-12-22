@@ -209,7 +209,10 @@ nonisolated struct FileNodeChildTotals {
 }
 
 extension FileNodeRecord {
-    nonisolated func replacingAllocatedSize(_ allocatedSize: Int64) -> FileNodeRecord {
+    nonisolated func replacingAllocatedSize(
+        _ allocatedSize: Int64, unduplicated unduplicatedAllocatedSize: Int64? = nil,
+        data dataAllocatedSize: Int64? = nil
+    ) -> FileNodeRecord {
         FileNodeRecord(
             id: id,
             url: explicitURL,
@@ -217,8 +220,8 @@ extension FileNodeRecord {
             isDirectory: isDirectory,
             isSymbolicLink: isSymbolicLink,
             allocatedSize: allocatedSize,
-            unduplicatedAllocatedSize: unduplicatedAllocatedSize,
-            dataAllocatedSize: dataAllocatedSize,
+            unduplicatedAllocatedSize: unduplicatedAllocatedSize ?? self.unduplicatedAllocatedSize,
+            dataAllocatedSize: dataAllocatedSize ?? self.dataAllocatedSize,
             logicalSize: logicalSize,
             descendantFileCount: descendantFileCount,
             lastModified: lastModified,

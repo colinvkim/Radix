@@ -1406,29 +1406,6 @@ nonisolated struct FileTreeStore: Sendable {
         return count
     }
 
-    nonisolated func subtreeContainsSharedAllocationMetadata(
-        rootedAt nodeID: String,
-        cancellationCheck: () throws -> Void
-    ) throws -> Bool {
-        guard let rootIndex = nodeIndex(id: nodeID) else { return false }
-        var stack = [rootIndex]
-        var visitedCount = 0
-        while let nodeIndex = stack.popLast() {
-            if visitedCount.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            visitedCount += 1
-            guard let node = node(at: nodeIndex) else { continue }
-            if node.isDirectory {
-                if summarizedAllocations[node.id] != nil { return true }
-                stack.append(contentsOf: childIndices(of: nodeIndex))
-            } else if !node.isSymbolicLink, !node.isSynthetic, node.cloneIdentity != nil || node.linkCount > 1 {
-                return true
-            }
-        }
-        return false
-    }
-
     nonisolated func indexedNodeIndices() -> [FileTreeNodeIndex] {
         activeOrderedNodeIndices
     }

@@ -14,6 +14,24 @@ nonisolated enum VolumeCapacityAccounting {
         return overlap >= minimumNewRemainder ? overlap : nil
     }
 
+    /// Replaces the warning about overlapping allocations, which depends on both the tree
+    /// and the capacity. One about access to the root itself is kept.
+    static func updatedWarnings(
+        _ warnings: [ScanWarning],
+        in treeStore: FileTreeStore,
+        target: ScanTarget,
+        capacity: VolumeCapacitySnapshot?
+    ) -> [ScanWarning] {
+        guard target.kind == .volume else { return warnings }
+        var warnings = warnings.filter { $0.path != target.id || $0.affectsCoverage }
+        if let overlappingBytes = overlappingAllocatedBytes(in: treeStore, capacity: capacity) {
+            warnings.append(ScanWarningFactory.makeAllocationOverlapWarning(
+                for: target.url, overlappingBytes: overlappingBytes
+            ))
+        }
+        return warnings
+    }
+
     static func reconciledStore(
         _ treeStore: FileTreeStore,
         target: ScanTarget,

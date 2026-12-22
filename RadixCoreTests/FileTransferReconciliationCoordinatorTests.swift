@@ -351,7 +351,7 @@ struct FileTransferReconciliationCoordinatorTests {
     }
 
     @Test
-    func volumeTransferFromAFolderWithHardLinksRescansTheVolume() async throws {
+    func volumeTransferFromAFolderWithUnknownLinkRescansTheVolume() async throws {
         let fixture = makeTransferFixture(kind: .volume)
         let harness = TransferReconciliationHarness()
         defer { harness.cleanup() }
@@ -360,7 +360,9 @@ struct FileTransferReconciliationCoordinatorTests {
         try await waitUntil("source folder refresh starts") { !harness.service.requests.isEmpty }
         try #require(harness.service.requests[0].target == fixture.sourceTarget)
 
-        let linked = makeTestFileNode(id: fixture.sourceTarget.id + "/linked.dat", name: "linked.dat", linkCount: 2)
+        let linked = makeTestFileNode(
+            id: fixture.sourceTarget.id + "/linked.dat", name: "linked.dat",
+            fileIdentity: FileIdentity(device: 1, inode: 7), linkCount: 2)
         let source = makeTestDirectoryNode(id: fixture.sourceTarget.id, name: "Source", children: [linked])
         harness.service.finish(index: 0, snapshot: makeTransferSnapshot(
             target: fixture.sourceTarget,
@@ -380,11 +382,13 @@ struct FileTransferReconciliationCoordinatorTests {
     }
 
     @Test
-    func volumeTransferFromAFolderWithKnownHardLinksRescansTheVolumeFirst() async throws {
+    func volumeTransferFromAFolderWithKnownHardLinksRescansTheFolder() async throws {
         let path = "/transfer/root"
         let sourceTarget = makeTestTarget(path + "/Source")
         let file = makeTestFileNode(id: sourceTarget.id + "/payload.dat", name: "payload.dat", size: 10)
-        let linked = makeTestFileNode(id: sourceTarget.id + "/linked.dat", name: "linked.dat", linkCount: 2)
+        let linked = makeTestFileNode(
+            id: sourceTarget.id + "/linked.dat", name: "linked.dat",
+            fileIdentity: FileIdentity(device: 1, inode: 7), linkCount: 2)
         let source = makeTestDirectoryNode(id: sourceTarget.id, name: "Source", children: [file, linked])
         let root = makeTestDirectoryNode(id: path, name: "root", children: [source])
         let snapshot = makeTransferSnapshot(
@@ -396,10 +400,19 @@ struct FileTransferReconciliationCoordinatorTests {
         defer { harness.cleanup() }
         harness.storeAndDisplay(snapshot)
         harness.reconciliation.fileTransferDidEnd(FileTransfer(snapshot: snapshot, nodes: [file], operation: .move))
-        try await waitUntil("volume refresh starts") { !harness.service.requests.isEmpty }
-        let request = try #require(harness.service.requests.first)
-        #expect(request.target == snapshot.target)
-        #expect(request.baseline?.id == snapshot.id)
+        try await waitUntil("source folder refresh starts") { !harness.service.requests.isEmpty }
+        try #require(harness.service.requests[0].target == sourceTarget)
+
+        let remaining = makeTestDirectoryNode(id: sourceTarget.id, name: "Source", children: [linked])
+        harness.service.finish(index: 0, snapshot: makeTransferSnapshot(
+            target: sourceTarget,
+            store: FileTreeStore(root: remaining, childrenByID: [remaining.id: [linked]]),
+            options: ScanOptions(includeHiddenFiles: true)
+        ))
+        try await waitUntil("volume updated") { !harness.scan.isScanOperationInProgress }
+        #expect(harness.service.requests.count == 1)
+        #expect(harness.scan.snapshot?.treeStore.node(id: file.id) == nil)
+        #expect(harness.scan.snapshot?.treeStore.node(id: linked.id) != nil)
     }
 
     @Test

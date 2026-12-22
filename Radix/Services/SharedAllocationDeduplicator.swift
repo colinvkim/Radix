@@ -57,7 +57,7 @@ nonisolated struct SharedAllocationDeduplicator {
     }
 
     /// Retains only the claims hidden inside an opaque directory and its own allocation floor.
-    nonisolated struct Summary: Sendable {
+    nonisolated struct Summary: Equatable, Sendable {
         let claims: SharedAllocationOwnerAccumulator
         let minimumAllocatedSize: Int64
 
@@ -156,7 +156,7 @@ nonisolated struct SharedAllocationDeduplicator {
 
 }
 
-nonisolated struct SharedAllocationClaim: Sendable {
+nonisolated struct SharedAllocationClaim: Equatable, Sendable {
     let hardLinkIdentity: FileIdentity?
     let cloneIdentity: CloneIdentity?
     let ownerNodeID: String

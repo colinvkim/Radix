@@ -241,11 +241,12 @@ final class ScanCoordinator: ObservableObject {
         isScanOperationInProgress && folderRescanState?.isBackground != true
     }
 
-    var isFullScanInProgress: Bool {
+    var isWholeScanInProgress: Bool {
         guard isForegroundScanOperationInProgress else { return false }
         if snapshot == nil { return true }
+        // One folder is read without an execution mode, unless that leads to the rest of the scan.
         guard case .manualFolder = folderRescanState?.origin else { return false }
-        return progress.executionMode == .fullFallback(.sharedAllocationTopologyChanged)
+        return progress.executionMode != nil
     }
 
     var canRescan: Bool {
@@ -500,13 +501,9 @@ final class ScanCoordinator: ObservableObject {
             )
         }
         let store = baseline.treeStore
-        let sourceFoldersCoverTransfer = await Task.detached(priority: .userInitiated) {
-            !paths.isEmpty && paths.allSatisfy { path in
-                guard path != store.rootID, store.node(id: path)?.isDirectory == true else { return false }
-                return (try? store.subtreeContainsSharedAllocationMetadata(rootedAt: path) {}) == false
-            }
-        }.value
-        guard sourceFoldersCoverTransfer else {
+        guard !paths.isEmpty, paths.allSatisfy({
+            $0 != store.rootID && store.node(id: $0)?.isDirectory == true
+        }) else {
             return try await rescanningVolume()
         }
         var subtreeOptions = options
@@ -543,7 +540,7 @@ final class ScanCoordinator: ObservableObject {
                     reconcilesVolumeCapacity: capacity.reconcilesTree
                 ) else { return nil }
                 refreshed = updated
-            } catch ScanSnapshotTransformError.sharedAllocationRequiresFullScan {
+            } catch ScanSnapshotTransformError.needsRescanOfOtherFolders {
                 return try await rescanningVolume()
             }
         }
@@ -747,8 +744,8 @@ final class ScanCoordinator: ObservableObject {
         context: OperationContext
     ) async {
         let rescanID = context.id
+        var contents: ScanSnapshot?
         do {
-            var replacement: ScanSnapshot?
             for try await event in stream {
                 guard activeScanID == rescanID else { return }
                 switch event {
@@ -757,14 +754,14 @@ final class ScanCoordinator: ObservableObject {
                     metrics.progressFraction = min(metrics.progressFraction * 0.95, 0.95)
                     handleProgress(metrics, operationID: rescanID)
                 case .finished(let snapshot):
-                    replacement = snapshot
+                    contents = snapshot
                 case .executionMode, .warning:
                     break
                 }
             }
 
             try Task.checkCancellation()
-            guard currentOperationContext == context, let replacement else {
+            guard currentOperationContext == context, let replacement = contents else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
@@ -837,7 +834,7 @@ final class ScanCoordinator: ObservableObject {
             )
         } catch is CancellationError {
             completeFolderRescanWithoutReplacement(id: rescanID)
-        } catch ScanSnapshotTransformError.sharedAllocationRequiresFullScan {
+        } catch ScanSnapshotTransformError.needsRescanOfOtherFolders {
             guard currentOperationContext == context else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
@@ -846,8 +843,9 @@ final class ScanCoordinator: ObservableObject {
                 backgroundRefreshManualRescanNodeIDs.insert(node.id)
                 completeFolderRescanWithoutReplacement(id: rescanID, result: .failed)
             } else {
-                await continueFolderRescanAsFullScan(
+                await continueFolderRescanAsWholeRescan(
                     baseline: baseline,
+                    contents: contents,
                     rescanID: rescanID
                 )
             }
@@ -872,15 +870,24 @@ final class ScanCoordinator: ObservableObject {
             try Task.checkCancellation()
             // File identity equality ignores evidence used to verify Trash actions.
             guard let oldNode = baseline.treeStore.node(id: id),
-                  let newNode = replacement.treeStore.node(id: id),
-                  oldNode == newNode,
+                  let newNode = replacement.treeStore.node(id: id) else { return false }
+            let oldChildren = baseline.treeStore.childIDs(of: id)
+            let newChildren = replacement.treeStore.childIDs(of: id)
+            // Space shared with other folders is only assigned in the whole tree, which can
+            // also change the order. The total of a folder depends on it, too.
+            let comparableNode = newChildren.isEmpty
+                ? oldNode.replacingAllocatedSize(newNode.allocatedSize)
+                : oldNode.replacingAllocatedSize(
+                    newNode.allocatedSize,
+                    unduplicated: newNode.unduplicatedAllocatedSize, data: newNode.dataAllocatedSize)
+            guard comparableNode == newNode,
+                  // The size of a package depends on which of its files share space.
+                  baseline.treeStore.summarizedAllocations[id] == replacement.treeStore.summarizedAllocations[id],
                   oldNode.fileIdentity?.birthTime == newNode.fileIdentity?.birthTime,
                   oldNode.fileIdentity?.trashResourceIdentifier == newNode.fileIdentity?.trashResourceIdentifier else {
                 return false
             }
-            let oldChildren = baseline.treeStore.childIDs(of: id)
-            let newChildren = replacement.treeStore.childIDs(of: id)
-            guard oldChildren == newChildren else { return false }
+            guard oldChildren == newChildren || Set(oldChildren) == Set(newChildren) else { return false }
             pending.append(contentsOf: newChildren)
             visitedCount += 1
         }
@@ -895,8 +902,10 @@ final class ScanCoordinator: ObservableObject {
         return oldWarnings == Set(replacement.scanWarnings.map(warningKey))
     }
 
-    private func continueFolderRescanAsFullScan(
+    /// Reads what changed anywhere in the scan, or everything if that isn't enough either.
+    private func continueFolderRescanAsWholeRescan(
         baseline: ScanSnapshot,
+        contents: ScanSnapshot?,
         rescanID: UUID
     ) async {
         guard activeScanID == rescanID,
@@ -905,37 +914,29 @@ final class ScanCoordinator: ObservableObject {
             return
         }
 
-        progress.executionMode = .fullFallback(.sharedAllocationTopologyChanged)
+        progress.executionMode = .preparingIncremental
         folderRescanState = folderRescanState.map {
             FolderRescanState(nodeName: baseline.target.displayName, origin: $0.origin)
         }
         scanMetrics = ScanMetrics()
         resetProgressThrottling()
         do {
-            var fullSnapshot: ScanSnapshot?
-            for try await event in scanService.scan(
-                target: baseline.target,
-                options: options,
-                materialization: .init(preserving: baseline)
-            ) {
-                guard activeScanID == rescanID else { return }
-                switch event {
-                case .progress(let metrics):
-                    handleProgress(metrics, operationID: rescanID)
-                case .finished(let snapshot):
-                    fullSnapshot = snapshot
-                case .executionMode, .warning:
-                    break
+            // The change log may not know yet about changes that were found in the folder.
+            let folderPaths = await Task.detached(priority: .userInitiated) {
+                guard let tree = contents?.treeStore else { return [String]() }
+                return tree.indexedNodeIndices().compactMap { index in
+                    tree.node(at: index).flatMap { $0.isDirectory && !$0.isSymbolicLink ? $0.id : nil }
                 }
-            }
-
-            try Task.checkCancellation()
-            guard activeScanID == rescanID,
-                  let fullSnapshot else {
+            }.value
+            guard activeScanID == rescanID else { return }
+            let rescan = scanService.rescan(
+                target: baseline.target, options: options, from: baseline, relistingDirectoryPaths: folderPaths
+            )
+            guard let snapshot = try await finishedSnapshot(of: rescan, operationID: rescanID) else {
                 completeFolderRescanWithoutReplacement(id: rescanID)
                 return
             }
-            finishScan(with: fullSnapshot, scanID: rescanID)
+            finishScan(with: snapshot, scanID: rescanID)
         } catch is CancellationError {
             completeFolderRescanWithoutReplacement(id: rescanID)
         } catch {

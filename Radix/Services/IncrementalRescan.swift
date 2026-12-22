@@ -39,7 +39,6 @@ nonisolated struct IncrementalRescan: Sendable {
 
     let engine: ScanEngine
     let baseline: ScanSnapshot
-    let checkpoint: ScanIncrementalCheckpoint
     let options: ScanOptions
     let filesOpenForWriting: OpenFileProvider
     let reportProgress: @Sendable (Progress) -> Void
@@ -56,14 +55,12 @@ nonisolated struct IncrementalRescan: Sendable {
     init(
         engine: ScanEngine,
         baseline: ScanSnapshot,
-        checkpoint: ScanIncrementalCheckpoint,
         options: ScanOptions,
-        filesOpenForWriting: @escaping OpenFileProvider,
-        reportProgress: @escaping @Sendable (Progress) -> Void
+        filesOpenForWriting: @escaping OpenFileProvider = UnloggedFileChanges.filesOpenForWriting,
+        reportProgress: @escaping @Sendable (Progress) -> Void = { _ in }
     ) throws {
         self.engine = engine
         self.baseline = baseline
-        self.checkpoint = checkpoint
         self.filesOpenForWriting = filesOpenForWriting
         self.reportProgress = reportProgress
         tree = try baseline.treeStore.materialized { try Task.checkCancellation() }
@@ -84,15 +81,42 @@ nonisolated struct IncrementalRescan: Sendable {
         self.options = folderOptions
     }
 
-    func run(events: [FileSystemEventRecord], relistingDirectoryPaths: [String]) async throws -> Outcome {
+    /// Reads the folders that changed since the last scan.
+    func run(history: FileSystemEventHistory, relistingDirectoryPaths: [String]) async throws -> Outcome {
+        try await outcome {
+            for _ in 0..<2 {
+                if let outcome = try await update(
+                    history: history, relistingDirectoryPaths: relistingDirectoryPaths
+                ) { return outcome }
+            }
+            return nil
+        }
+    }
+
+    /// Puts a new scan of one folder in the tree. Of the others, it reads only those with
+    /// another copy of a file that changed in this one.
+    func replaceFolder(
+        _ index: FileTreeNodeIndex, with contents: FileTreeStore, warnings: [ScanWarning]
+    ) async throws -> Outcome {
+        try await outcome {
+            var sharedFiles = SharedFiles(looksUpCloneSources: true)
+            let state = FolderState.current(.subtree(contents), warnings: warnings)
+            try sharedFiles.record(state, replacing: index, in: tree, cancellation: cancellation)
+            var sharing: [FileTreeNodeIndex: Bool] = [:]
+            for folder in try foldersSharing(&sharedFiles) { sharing[folder] = false }
+            return try await update(reading: sharing, states: [index: state], sharedFiles: &sharedFiles)
+        }
+    }
+
+    func folder(at path: String) -> FileTreeNodeIndex? {
+        tree.nodeIndex(id: path).flatMap { isFolder($0) ? $0 : nil }
+    }
+
+    private func outcome(of body: () async throws -> Outcome?) async throws -> Outcome {
         try await withTaskCancellationHandler {
             do {
-                for _ in 0..<2 {
-                    if let outcome = try await update(
-                        events: events, relistingDirectoryPaths: relistingDirectoryPaths
-                    ) { return outcome }
-                }
-                return .needsFullScan(.changedSubtreeUnavailable, diagnostic: "Folders moved while they were read.")
+                return try await body()
+                    ?? .needsFullScan(.changedSubtreeUnavailable, diagnostic: "Folders moved while they were read.")
             } catch let error as FullScanRequired {
                 return .needsFullScan(error.reason, diagnostic: error.diagnostic)
             } catch let error as FileTreeNodeIDTable.DuplicateID {
@@ -105,16 +129,17 @@ nonisolated struct IncrementalRescan: Sendable {
 
     /// `nil` when a folder was gone for a moment, so that it has to start over.
     private func update(
-        events: [FileSystemEventRecord],
+        history: FileSystemEventHistory,
         relistingDirectoryPaths: [String]
     ) async throws -> Outcome? {
+        let checkpoint = history.since
         var sharedFiles = SharedFiles()
-        var pending = try changedFolders(events: events, sharedFiles: &sharedFiles)
+        var pending = try changedFolders(events: history.events, since: checkpoint, sharedFiles: &sharedFiles)
         let relistedPaths = relistingDirectoryPaths.filter {
             $0 == target.id || FilePathContainment.remainder(of: $0, below: target.id) != nil
                 && !isExcluded($0, isFolder: true)
         }
-        for path in try relistedPaths + foldersOfUnloggedChanges() {
+        for path in try relistedPaths + foldersOfUnloggedChanges(since: checkpoint) {
             let index = folder(atOrAbove: path)
             pending[index] = pending[index] ?? false
         }
@@ -124,8 +149,16 @@ nonisolated struct IncrementalRescan: Sendable {
             try sharedFiles.checkAllPathsAreKnown(in: tree, replacing: tree, cancellation: cancellation)
             return .unchanged
         }
+        return try await update(reading: pending, sharedFiles: &sharedFiles)
+    }
 
-        var states: [FileTreeNodeIndex: FolderState] = [:]
+    private func update(
+        reading folders: [FileTreeNodeIndex: Bool],
+        states knownStates: [FileTreeNodeIndex: FolderState] = [:],
+        sharedFiles: inout SharedFiles
+    ) async throws -> Outcome? {
+        var pending = folders
+        var states = knownStates
         var roundCount = 0, itemCount = 0
         while true {
             pending = pending.filter {
@@ -177,6 +210,7 @@ nonisolated struct IncrementalRescan: Sendable {
     /// Folders to read again. The value tells whether to read everything below, too.
     private func changedFolders(
         events: [FileSystemEventRecord],
+        since checkpoint: ScanIncrementalCheckpoint,
         sharedFiles: inout SharedFiles
     ) throws -> [FileTreeNodeIndex: Bool] {
         let volume = VolumeFiles(target: target)
@@ -259,7 +293,7 @@ nonisolated struct IncrementalRescan: Sendable {
         }
     }
 
-    private func foldersOfUnloggedChanges() throws -> [String] {
+    private func foldersOfUnloggedChanges(since checkpoint: ScanIncrementalCheckpoint) throws -> [String] {
         let openPaths = try filesOpenForWriting(cancellation)
         var candidates: [FileTreeNodeIndex] = []
         var changedFolders = Set<String>()
@@ -586,6 +620,8 @@ nonisolated struct IncrementalRescan: Sendable {
     /// hard-linked file, though the change shows at each. Clones keep their own sizes,
     /// but whether one still has a counterpart depends on the others.
     private struct SharedFiles {
+        /// Needed without the log, which names the source of each clone.
+        var looksUpCloneSources = false
         private var changedHardLinks = Set<FileIdentity>()
         private var changedClones = Set<CloneIdentity>()
         private var unresolvedHardLinks = Set<FileIdentity>()
@@ -601,8 +637,8 @@ nonisolated struct IncrementalRescan: Sendable {
             guard case .current(let update, _, _) = state else { return }
             switch update {
             case .subtree(let store):
-                try recordFiles(under: index, in: tree, cancellation: cancellation)
-                try recordFiles(in: store, cancellation: cancellation)
+                try recordFiles(under: index, in: tree, missingFrom: store, cancellation: cancellation)
+                try recordFiles(in: store, missingFrom: tree, cancellation: cancellation)
             case .listing(_, let children):
                 var keptFolders = Set<FileTreeNodeIndex>()
                 var previousFiles: [String: FileNodeRecord] = [:]
@@ -622,13 +658,7 @@ nonisolated struct IncrementalRescan: Sendable {
                             record(node)
                             continue
                         }
-                        if previous.fileIdentity != node.fileIdentity
-                            || previous.linkCount != node.linkCount
-                            || previous.cloneIdentity != node.cloneIdentity
-                            || previous.unduplicatedAllocatedSize != node.unduplicatedAllocatedSize
-                            || previous.logicalSize != node.logicalSize
-                            || previous.lastModified != node.lastModified
-                            || previous.isSelfAccessible != node.isSelfAccessible {
+                        if !Self.isSameFile(previous, node) {
                             record(previous)
                             record(node)
                         }
@@ -638,14 +668,29 @@ nonisolated struct IncrementalRescan: Sendable {
             }
         }
 
-        private mutating func recordFiles(in store: FileTreeStore, cancellation: ParallelCancellation) throws {
+        private static func isSameFile(_ first: FileNodeRecord, _ second: FileNodeRecord) -> Bool {
+            first.fileIdentity == second.fileIdentity
+                && first.linkCount == second.linkCount
+                && first.cloneIdentity == second.cloneIdentity
+                && first.unduplicatedAllocatedSize == second.unduplicatedAllocatedSize
+                && first.logicalSize == second.logicalSize
+                && first.lastModified == second.lastModified
+                && first.isSelfAccessible == second.isSelfAccessible
+        }
+
+        private mutating func recordFiles(
+            in store: FileTreeStore,
+            missingFrom other: FileTreeStore? = nil,
+            cancellation: ParallelCancellation
+        ) throws {
             guard let root = store.nodeIndex(id: store.rootID) else { return }
-            try recordFiles(under: root, in: store, cancellation: cancellation)
+            try recordFiles(under: root, in: store, missingFrom: other, cancellation: cancellation)
         }
 
         private mutating func recordFiles(
             under root: FileTreeNodeIndex,
             in store: FileTreeStore,
+            missingFrom other: FileTreeStore? = nil,
             cancellation: ParallelCancellation
         ) throws {
             var stack = [root]
@@ -661,7 +706,9 @@ nonisolated struct IncrementalRescan: Sendable {
                 let isShared = store.withNode(at: index) { node in
                     !node.pointee.isDirectory && (node.pointee.linkCount > 1 || node.pointee.cloneIdentity != nil)
                 }
-                if isShared == true, let node = store.node(at: index) { record(node) }
+                guard isShared == true, let node = store.node(at: index) else { continue }
+                if let known = other?.node(id: node.id), Self.isSameFile(known, node) { continue }
+                record(node)
             }
         }
 
@@ -734,17 +781,49 @@ nonisolated struct IncrementalRescan: Sendable {
         guard !hardLinks.isEmpty || !clones.isEmpty else { return [] }
         // A file starts out with its own number as clone ID, so its first clone leads to it.
         // Later ones are found by number, because the log names the source of each clone.
-        let files = hardLinks.union(clones.map { FileIdentity(device: $0.device, inode: $0.cloneID) })
+        let identities = hardLinks.union(clones.map { FileIdentity(device: $0.device, inode: $0.cloneID) })
         let paths = try tree.nodeIndices(cancellation: cancellation) { node in
             guard !node.pointee.isDirectory else { return false }
             // A file with one path so far can have gained another.
-            return node.pointee.fileIdentity.map { files.contains($0.comparable) } == true
+            return node.pointee.fileIdentity.map { identities.contains($0.comparable) } == true
                 || node.pointee.cloneIdentity.map(clones.contains) == true
         }
         var folders = Set(paths.compactMap { tree.parentIndex(of: $0) })
         for (id, summary) in tree.summarizedAllocations
-        where summary.claims.summarizedHardLinks.keys.contains(where: { hardLinks.contains($0.comparable) }) {
+        where summary.claims.summarizedHardLinks.keys.contains(where: { identities.contains($0.comparable) }) {
             if let index = tree.nodeIndex(id: id) { folders.insert(index) }
+        }
+        if files.looksUpCloneSources { folders.formUnion(foldersHidingSources(of: clones, in: &files)) }
+        return folders
+    }
+
+    /// Packages and summaries with a file that was cloned for the first time. They have no
+    /// trace of it yet, so its size would count twice.
+    private func foldersHidingSources(
+        of clones: Set<CloneIdentity>, in files: inout SharedFiles
+    ) -> Set<FileTreeNodeIndex> {
+        var clones = clones
+        for summary in tree.summarizedAllocations.values where !clones.isEmpty {
+            clones.subtract(summary.claims.cloneIdentities)
+        }
+        guard !clones.isEmpty, let volume = VolumeFiles(target: target) else { return [] }
+        var folders = Set<FileTreeNodeIndex>()
+        for clone in clones {
+            guard let source = volume.path(ofFile: clone.cloneID) else { continue }
+            let path = scanPath(for: source)
+            if FilePathContainment.remainder(of: path, below: target.id) != nil, !isExcluded(path, isFolder: false) {
+                let folder = folder(atOrAbove: Self.parentPath(of: path))
+                if isOpaque(folder) {
+                    folders.insert(folder)
+                    continue
+                }
+            }
+            // Another of its paths may be the hidden one.
+            if volume.linkCount(ofFileAt: source) > 1 {
+                let identity = volume.identity(ofFile: clone.cloneID)
+                files.record(identity)
+                files.requireTrace(of: identity)
+            }
         }
         return folders
     }
@@ -807,6 +886,11 @@ private nonisolated struct VolumeFiles {
         guard lstat(path, &status) == 0 else { return true }
         return status.st_mode & S_IFMT == S_IFREG && status.st_nlink > 1
             && TimeInterval(status.st_birthtimespec.tv_sec) < date.timeIntervalSince1970
+    }
+
+    func linkCount(ofFileAt path: String) -> Int {
+        var status = stat()
+        return lstat(path, &status) == 0 ? Int(status.st_nlink) : 0
     }
 
     /// One of its paths, or `nil` when it no longer exists.

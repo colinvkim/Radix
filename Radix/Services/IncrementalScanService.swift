@@ -177,7 +177,6 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
         let rescan = try IncrementalRescan(
             engine: engine,
             baseline: baseline,
-            checkpoint: history.since,
             options: options,
             filesOpenForWriting: filesOpenForWriting
         ) { progress in
@@ -204,7 +203,7 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
 
         var tree = baseline.treeStore
         var warnings = baseline.scanWarnings
-        switch try await rescan.run(events: history.events, relistingDirectoryPaths: relistingDirectoryPaths) {
+        switch try await rescan.run(history: history, relistingDirectoryPaths: relistingDirectoryPaths) {
         case .unchanged:
             continuation.yield(.executionMode(.incrementalNoChanges))
         case .updated(let updatedTree, let updatedWarnings):
@@ -227,13 +226,9 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             capacity = try? ScanMetadataLoader()
                 .currentMetadata(for: target.url, includeVolumeDetails: true)
                 .volumeCapacity
-            // Unlike this warning, one about the root itself still holds unless the root was read.
-            warnings.removeAll { $0.path == target.id && !$0.affectsCoverage }
-            if let overlappingBytes = VolumeCapacityAccounting.overlappingAllocatedBytes(in: tree, capacity: capacity) {
-                warnings.append(ScanWarningFactory.makeAllocationOverlapWarning(
-                    for: target.url, overlappingBytes: overlappingBytes
-                ))
-            }
+            warnings = VolumeCapacityAccounting.updatedWarnings(
+                warnings, in: tree, target: target, capacity: capacity
+            )
         }
         continuation.yield(.finished(ScanSnapshot(
             target: target,
