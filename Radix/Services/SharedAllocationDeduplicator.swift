@@ -62,7 +62,7 @@ nonisolated struct SharedAllocationDeduplicator {
         let minimumAllocatedSize: Int64
 
         init?(claims: SharedAllocationOwnerAccumulator, minimumAllocatedSize: Int64?) {
-            guard !claims.summarizedMemberPaths.isEmpty, let minimumAllocatedSize else { return nil }
+            guard claims.hasSummarizedMembers, let minimumAllocatedSize else { return nil }
             self.claims = claims
             self.minimumAllocatedSize = minimumAllocatedSize
         }

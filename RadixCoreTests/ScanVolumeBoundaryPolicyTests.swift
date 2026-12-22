@@ -374,14 +374,15 @@ struct ScanVolumeBoundaryPolicyTests {
 struct RAMDiskVolume {
     private let device: String
 
-    init(mountedAt mountURL: URL) async throws {
-        let attachOutput = try await Self.run("/usr/bin/hdiutil", "attach", "-nomount", "ram://4096")
+    init(mountedAt mountURL: URL, fileSystem: String = "hfs", megabytes: Int = 2) async throws {
+        let attachOutput = try await Self.run(
+            "/usr/bin/hdiutil", "attach", "-nomount", "ram://\(megabytes * 2_048)")
         guard let device = attachOutput.split(whereSeparator: \.isWhitespace).first else {
             throw TestFixtureError("hdiutil attach printed no device: \(attachOutput)")
         }
         self.device = String(device)
         do {
-            try await Self.run("/sbin/newfs_hfs", self.device)
+            try await Self.run("/sbin/newfs_\(fileSystem)", self.device)
             try await Self.run("/usr/sbin/diskutil", "mount", "-mountPoint", mountURL.path, self.device)
         } catch {
             detach()

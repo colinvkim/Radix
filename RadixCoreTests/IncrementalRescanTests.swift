@@ -7,10 +7,10 @@ import Testing
 /// Runs one test at a time: they write many files, which would hold the threads that
 /// tests elsewhere wait for.
 @Suite(.serialized)
-struct VolumeRescanTests {
+struct IncrementalRescanTests {
     @Test(arguments: 1...6)
     func testRandomChangesMatchFullScan(seed: UInt64) async throws {
-        let disk = try TestDisk()
+        let disk = try TestDisk(kind: seed.isMultiple(of: 2) ? .folder : .volume)
         defer { disk.remove() }
         var random = SplitMix(state: seed)
         for folder in 0..<8 {
@@ -36,10 +36,46 @@ struct VolumeRescanTests {
         }
     }
 
+    /// These have no clones, and exFAT has no hard links either.
+    @Test(
+        .enabled(
+            if: ProcessInfo.processInfo.environment["RADIX_MOUNT_TESTS"] == "1",
+            "Set RADIX_MOUNT_TESTS=1 to mount a RAM disk. macOS asks for access to each new volume."),
+        arguments: ["hfs", "exfat"])
+    func testRandomChangesOnOtherFileSystems(fileSystem: String) async throws {
+        let mount = try TestDisk()
+        defer { mount.remove() }
+        let mounted = try await RAMDiskVolume(
+            mountedAt: URL(filePath: mount.target.id), fileSystem: fileSystem, megabytes: 64)
+        defer { mounted.detach() }
+        let disk = TestDisk(
+            root: URL(filePath: mount.path("folder"), directoryHint: .isDirectory), kind: .folder,
+            supportsClones: false, supportsHardLinks: fileSystem == "hfs")
+        try FileManager.default.createDirectory(atPath: disk.target.id, withIntermediateDirectories: false)
+        var random = SplitMix(state: 1)
+        for folder in 0..<8 {
+            for file in 0..<6 { try disk.write("d\(folder)/f\(file)", bytes: Int(random.next() % 40_000)) }
+        }
+        // exFAT gives an empty file another number each time it is looked up.
+        for file in 0..<300 { try disk.write("still/f\(file)", bytes: 1) }
+        var current = try await disk.fullScan()
+
+        for _ in 0..<40 {
+            for _ in 0..<Int(random.next() % 8 + 1) { try disk.changeSomething(using: &random) }
+            let (updated, modes) = try await disk.rescan(from: current)
+            #expect(modes == [.incremental])
+            let expected = try await disk.fullScan()
+            if fileSystem == "hfs" { try expectSameScan(updated, expected) }
+            // The date that exFAT gives for a folder depends on how it is read.
+            #expect(sizes(in: updated) == sizes(in: expected), "\(fileSystem)")
+            current = updated
+        }
+    }
+
     /// Folders come and go while they are read. The log tells the next rescan about it.
     @Test(arguments: 1...6)
     func testNextRescanCorrectsChangesDuringRescan(seed: UInt64) async throws {
-        let disk = try TestDisk()
+        let disk = try TestDisk(kind: seed.isMultiple(of: 2) ? .folder : .volume)
         defer { disk.remove() }
         var random = SplitMix(state: seed)
         for folder in 0..<8 {
@@ -68,9 +104,9 @@ struct VolumeRescanTests {
         }
     }
 
-    @Test
-    func testSpaceMovesToRemainingCopies() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testSpaceMovesToRemainingCopies(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         try disk.write("a/clone", bytes: 40_000)
         try disk.clone("a/clone", "b/clone")
@@ -95,7 +131,7 @@ struct VolumeRescanTests {
     /// Neither write is in the change log, as for files that stay open.
     @Test(arguments: [true, false])
     func testFindsWritesMissingFromTheLog(isKnownToBeOpen: Bool) async throws {
-        let disk = try TestDisk()
+        let disk = try TestDisk(kind: isKnownToBeOpen ? .folder : .volume)
         defer { disk.remove() }
         try disk.write("logs/open.log", bytes: 1_000)
         try disk.write("Library.photoslibrary/database", bytes: 1_000)
@@ -141,9 +177,9 @@ struct VolumeRescanTests {
         try expectSameScan(updated, try await disk.fullScan())
     }
 
-    @Test
-    func testHardLinksShareMetadata() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testHardLinksShareMetadata(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         try disk.write("a/file", bytes: 1_000)
         try disk.link("a/file", "b/file")
@@ -234,17 +270,51 @@ struct VolumeRescanTests {
         try expectSameScan(again, try await disk.fullScan())
     }
 
+    /// Part of a larger scan that already covers the folder.
     @Test
-    func testScopedScanNeedsFullScan() async throws {
-        let disk = try TestDisk()
+    func testRescansPartOfLargerScan() async throws {
+        let whole = try TestDisk()
+        defer { whole.remove() }
+        try whole.write("part/a/file", bytes: 20_000)
+        try whole.link("part/a/file", "other/link")
+        try whole.write("other/file", bytes: 1_000)
+        let part = TestDisk(
+            root: URL(filePath: whole.path("part"), directoryHint: .isDirectory), kind: .folder)
+        let baseline = try #require(try await whole.fullScan().scoped(to: part.target, cancellationCheck: {}))
+            .with(id: UUID(), incrementalCheckpoint: try await part.fullScan().incrementalCheckpoint)
+        try part.write("a/new", bytes: 1_000)
+
+        let (updated, modes) = try await part.rescan(from: baseline, relisting: [whole.path("other")])
+
+        #expect(modes == [.incremental])
+        #expect(updated.treeStore.node(id: whole.path("other")) == nil)
+        try expectSameScan(updated, try await part.fullScan())
+    }
+
+    /// Files are often moved out of folders that a scan doesn't cover.
+    @Test
+    func testRelistingElsewhereReadsNothing() async throws {
+        let disk = try TestDisk(kind: .folder)
         defer { disk.remove() }
         try disk.write("a/file", bytes: 1_000)
-        let baseline = try #require(try await disk.fullScan().scoped(to: disk.target, cancellationCheck: {}))
-        try disk.write("a/new", bytes: 1_000)
+        let baseline = try await disk.fullScan()
+
+        let elsewhere = ["/", "/private/tmp", disk.target.id + "2/a"]
+        #expect(try await disk.rescan(from: baseline, relisting: elsewhere).modes == [.incremental, .incrementalNoChanges])
+        #expect(try await disk.rescan(from: baseline, relisting: [disk.path("a")]).modes == [.incremental])
+    }
+
+    @Test
+    func testManyChangesNeedFullScan() async throws {
+        let disk = try TestDisk(kind: .folder)
+        defer { disk.remove() }
+        for index in 0..<50 { try disk.write("a/f\(index)", bytes: 0) }
+        let baseline = try await disk.fullScan()
+        try disk.write("a/new", bytes: 0)
 
         let (updated, modes) = try await disk.rescan(from: baseline)
 
-        #expect(modes == [.fullFallback(.incompleteBaseline)])
+        #expect(modes == [.incremental, .fullFallback(.incrementalWorkTooBroad)])
         try expectSameScan(updated, try await disk.fullScan())
     }
 
@@ -309,9 +379,9 @@ struct VolumeRescanTests {
         #expect(updated.treeStore.node(id: folder + "/new2") == nil)
     }
 
-    @Test
-    func testUnchangedDiskReusesTree() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testUnchangedDiskReusesTree(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         try disk.write("a/file", bytes: 1_000)
         let baseline = try await disk.fullScan()
@@ -320,15 +390,15 @@ struct VolumeRescanTests {
 
         #expect(modes == [.incremental, .incrementalNoChanges])
         #expect(updated.treeStore.contentID == baseline.treeStore.contentID)
-        #expect(updated.volumeCapacity != nil)
+        #expect((updated.volumeCapacity != nil) == (kind == .volume))
         #expect(updated.treeReadStartedAt == baseline.treeReadStartedAt)
     }
 
     /// A summarized folder keeps no record of a file with a single path, so its size
     /// would count twice once another path appears elsewhere.
-    @Test
-    func testLinkToFileHiddenInSummary() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testLinkToFileHiddenInSummary(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         for index in 0..<20 { try disk.write("top/store/f\(index)", bytes: 5_000) }
         disk.options.autoSummarizeDirectories = true
@@ -478,9 +548,9 @@ struct VolumeRescanTests {
     }
 
     /// Neither path is visible in the tree.
-    @Test
-    func testLinkBetweenPackages() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testLinkBetweenPackages(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         try disk.write("A.app/binary", bytes: 50_000)
         try disk.write("B.app/binary", bytes: 1_000)
@@ -500,9 +570,9 @@ struct VolumeRescanTests {
         try expectSameScan(again, try await disk.fullScan())
     }
 
-    @Test
-    func testWarningsFollowUnreadableFolders() async throws {
-        let disk = try TestDisk()
+    @Test(arguments: [ScanTargetKind.volume, .folder])
+    func testWarningsFollowUnreadableFolders(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         for folder in ["kept/locked", "opened/locked", "deleted/locked"] {
             try disk.write(folder + "/file", bytes: 1_000)
@@ -591,9 +661,9 @@ struct VolumeRescanTests {
     }
 
     /// Uses the change log of macOS instead of a simulated one.
-    @Test(.timeLimit(.minutes(1)))
-    func testRescanWithSystemHistory() async throws {
-        let disk = try TestDisk()
+    @Test(.timeLimit(.minutes(1)), arguments: [ScanTargetKind.volume, .folder])
+    func testRescanWithSystemHistory(kind: ScanTargetKind) async throws {
+        let disk = try TestDisk(kind: kind)
         defer { disk.remove() }
         // Old files, so that only the log can lead to them.
         for folder in 0..<4 {
@@ -619,6 +689,11 @@ struct VolumeRescanTests {
 
         #expect(modes == [.incremental])
         try expectSameScan(updated, try await disk.fullScan())
+    }
+
+    private func sizes(in snapshot: ScanSnapshot) -> [String: [Int64]] {
+        let nodes = snapshot.treeStore.indexedNodeIndices().compactMap { snapshot.treeStore.node(at: $0) }
+        return Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, [$0.allocatedSize, $0.logicalSize]) })
     }
 
     private func describe(_ warning: ScanWarning) -> String {
@@ -690,24 +765,32 @@ private struct SplitMix: RandomNumberGenerator {
     }
 }
 
-/// A folder scanned as if it were a disk, with a log of changes like the one macOS keeps.
+/// A folder, also scanned as if it were a disk, with a log of changes like the one macOS keeps.
 private final class TestDisk {
     let target: ScanTarget
     var options = ScanOptions(includeHiddenFiles: true, autoSummarizeDirectories: false)
     private let root: URL
+    private let supportsClones: Bool
+    private let supportsHardLinks: Bool
     private var events: [FileSystemEventRecord] = []
     private var lastEventID: UInt64 = 10
     private var nameCount = 0
 
-    convenience init() throws {
-        let root = URL(filePath: "/private/tmp/radix-disk-\(UUID().uuidString)", directoryHint: .isDirectory)
+    /// A folder is scanned under another path than the one macOS looks up for its files.
+    convenience init(kind: ScanTargetKind = .volume) throws {
+        let parent = kind == .volume ? "/private/tmp" : "/tmp"
+        let root = URL(filePath: "\(parent)/radix-disk-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
-        self.init(root: root)
+        self.init(root: root, kind: kind)
     }
 
-    init(root: URL) {
+    init(
+        root: URL, kind: ScanTargetKind = .volume, supportsClones: Bool = true, supportsHardLinks: Bool = true
+    ) {
+        self.supportsClones = supportsClones
+        self.supportsHardLinks = supportsHardLinks
         self.root = root
-        target = ScanTarget(id: root.path, url: root, displayName: "disk", kind: .volume)
+        target = ScanTarget(id: root.path, url: root, displayName: "disk", kind: kind)
     }
 
     func remove() { try? FileManager.default.removeItem(at: root) }
@@ -799,6 +882,9 @@ private final class TestDisk {
         nameCount += 1
         let new = "\(folder)/n\(nameCount)"
         switch random.next() % 12 {
+        case 3 where !supportsClones, 4 where !supportsClones, 11 where !supportsClones,
+             5 where !supportsHardLinks, 10 where !supportsHardLinks:
+            try write(new, bytes: Int(random.next() % 60_000))
         // The log names only the temporary path of these files.
         case 10: try withTemporaryLink(to: file) { try write($0, bytes: Int(random.next() % 60_000)) }
         case 11: try withTemporaryLink(to: file) { try clone($0, new) }
@@ -827,6 +913,7 @@ private final class TestDisk {
         from baseline: ScanSnapshot,
         openFiles: [String] = [],
         checksRecentFiles: Bool = false,
+        relisting: [String] = [],
         engine: ScanEngine = ScanEngine(),
         whileRunning change: ((TestDisk) throws -> Void)? = nil
     ) async throws -> (snapshot: ScanSnapshot, modes: [ScanExecutionMode]) {
@@ -844,7 +931,8 @@ private final class TestDisk {
             filesOpenForWriting: { _ in openPaths }
         )
         let events = service.rescan(
-            target: target, options: options, from: baseline.with(id: baseline.id, incrementalCheckpoint: since)
+            target: target, options: options, from: baseline.with(id: baseline.id, incrementalCheckpoint: since),
+            relistingDirectoryPaths: relisting
         )
         nonisolated(unsafe) let work = { [self] in try change?(self) }
         let changes = Task.detached { try work() }

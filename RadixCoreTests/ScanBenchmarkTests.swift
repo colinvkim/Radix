@@ -1241,17 +1241,6 @@ struct ScanBenchmarkTests {
         )
 
         try mutate()
-        let matcher = ScanExclusionMatcher(
-            patterns: options.exclusionPatterns,
-            rootPath: options.exclusionRootPath ?? target.url.path
-        )
-        let plan = IncrementalRescanPlanner().plan(
-            history: history,
-            target: target,
-            treeStore: baseline.treeStore,
-            exclusionMatcher: matcher
-        )
-
         let incrementalStart = ContinuousClock.now
         let incremental = try await finishedSnapshot(
             from: service.rescan(
@@ -1283,7 +1272,6 @@ struct ScanBenchmarkTests {
         print(
             """
             RADIX_BENCH_INCREMENTAL_RESULT scenario=\(name)
-            plan=\(Self.description(of: plan))
             changed_paths=\(events.count)
             baseline_nodes=\(baseline.treeStore.nodeCount)
             result_nodes=\(incremental.treeStore.nodeCount)
@@ -1396,17 +1384,6 @@ struct ScanBenchmarkTests {
             }
         }
         return nil
-    }
-
-    private static func description(of plan: IncrementalRescanPlan) -> String {
-        switch plan {
-        case .noChanges:
-            return "no_changes"
-        case .update(let relistDirectoryIDs, let rescanSubtreeIDs):
-            return "relist_\(relistDirectoryIDs.count)_subtrees_\(rescanSubtreeIDs.count)"
-        case .fullScan(let reason):
-            return "full_scan_\(reason.rawValue)"
-        }
     }
 
     private func makeAtomicProbeBenchmarkDirectory(

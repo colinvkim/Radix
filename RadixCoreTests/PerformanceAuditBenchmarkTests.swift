@@ -18,11 +18,9 @@ struct PerformanceAuditBenchmarkTests {
         let count = environment["RADIX_BENCH_DIRECTORY_FILES"].flatMap(Int.init) ?? 1_000_000
         let dense = Self.makeFlatSnapshot(fileCount: count, rootID: "/navigation/dense")
         let root = makeTestDirectoryNode(id: "/navigation", name: "navigation", children: [dense.root])
-        let store = try FileTreeStore.combining(
-            root: root,
-            childSubtrees: [try #require(FileTreeStore.SubtreeSource(store: dense.treeStore, rootedAt: dense.root.id))],
-            cancellationCheck: {}
-        )
+        let store = FileTreeStore(root: root, childrenByID: [
+            root.id: [dense.root], dense.root.id: dense.treeStore.children(of: dense.root.id),
+        ])
         let snapshot = makeTestSnapshot(root: root, store: store)
 
         func sample(_ phase: String, operation: () -> Void, ready: () -> Bool) async throws {
@@ -175,13 +173,9 @@ struct PerformanceAuditBenchmarkTests {
         let layoutRootID: String
         if scenario == "treemap_tiny" {
             let root = makeTestDirectoryNode(id: "/chart", name: "chart", children: [snapshot.root])
-            store = try FileTreeStore.combining(
-                root: root,
-                childSubtrees: [
-                    try #require(FileTreeStore.SubtreeSource(store: snapshot.treeStore, rootedAt: snapshot.root.id))
-                ],
-                cancellationCheck: {}
-            )
+            store = FileTreeStore(root: root, childrenByID: [
+                root.id: [snapshot.root], snapshot.root.id: snapshot.treeStore.children(of: snapshot.root.id),
+            ])
             layoutRootID = root.id
         } else {
             store = snapshot.treeStore

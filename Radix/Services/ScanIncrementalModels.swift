@@ -118,17 +118,13 @@ nonisolated enum IncrementalRescanFallbackReason: String, Codable, Hashable, Sen
     case eventIDsWrapped
     case watchedRootChanged
     case nestedVolumeChanged
-    case cloneTopologyChanged
     case changedScanRoot
     case eventOutsideTarget
-    case noMaterializedAncestor
-    case autoSummarizedBoundary
     case incrementalWorkTooBroad
     case sharedAllocationTopologyChanged
     case directoryRelistFailed
     case changedSubtreeUnavailable
     case subtreeRescanFailed
-    case subtreeResultUnavailable
     case treeUpdateFailed
 }
 
@@ -170,15 +166,11 @@ nonisolated extension IncrementalRescanFallbackReason {
         case .incompleteBaseline,
              .readOnlyBaseline,
              .outdatedBaseline,
-             .noMaterializedAncestor,
-             .autoSummarizedBoundary,
-             .cloneTopologyChanged,
              .sharedAllocationTopologyChanged:
             return .previousScanUnavailable
         case .directoryRelistFailed,
              .changedSubtreeUnavailable,
              .subtreeRescanFailed,
-             .subtreeResultUnavailable,
              .treeUpdateFailed:
             return .incrementalUpdateFailed
         }
@@ -193,15 +185,6 @@ nonisolated enum ScanExecutionMode: Equatable, Sendable {
     case incremental
     case incrementalNoChanges
     case fullFallback(IncrementalRescanFallbackReason)
-}
-
-nonisolated enum IncrementalRescanPlan: Equatable, Sendable {
-    case noChanges
-    case update(
-        relistDirectoryIDs: [String],
-        rescanSubtreeIDs: [String]
-    )
-    case fullScan(reason: IncrementalRescanFallbackReason)
 }
 
 nonisolated enum FileSystemEventHistoryError: LocalizedError, Sendable {
