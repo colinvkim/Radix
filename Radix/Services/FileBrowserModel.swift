@@ -151,9 +151,14 @@ final class FileBrowserModel: ObservableObject {
         refreshDisplayedNodes()
     }
 
+    /// Each scope keeps its own query. Without one, the entire scan starts with that of
+    /// the current contents. The other way, the current contents show again.
     func setSearchScope(_ scope: FileBrowserFindTarget) {
         guard searchScope != scope else { return }
         searchScope = scope
+        if scope == .entireScan, !entireScanQuery.isActive {
+            entireScanQuery = currentContentsQuery
+        }
         refreshDisplayedNodes()
     }
 

@@ -472,7 +472,7 @@ struct FileBrowserModelTests {
 
     @MainActor
     @Test
-    func testSearchScopesKeepAndClearIndependentStructuredQueries() {
+    func testSearchScopesKeepTheirQueriesAndEntireScanStartsWithTheCurrentOne() {
         let model = FileBrowserModel()
         let currentContentsQuery = FileBrowserQuery(
             itemKind: .folder,
@@ -487,7 +487,7 @@ struct FileBrowserModelTests {
 
         model.setActiveQuery(currentContentsQuery)
         model.setSearchScope(.entireScan)
-        #expect(model.activeQuery == FileBrowserQuery())
+        #expect(model.activeQuery == currentContentsQuery)
 
         model.setActiveQuery(entireScanQuery)
         model.setSearchScope(.currentContents)
@@ -498,6 +498,9 @@ struct FileBrowserModelTests {
 
         model.setSearchScope(.entireScan)
         #expect(model.activeQuery == entireScanQuery)
+
+        model.setSearchScope(.currentContents)
+        #expect(model.activeQuery == FileBrowserQuery())
     }
 
     @MainActor
