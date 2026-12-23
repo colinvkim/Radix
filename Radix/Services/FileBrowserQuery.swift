@@ -34,9 +34,9 @@ nonisolated enum FileBrowserItemKindFilter: Hashable, Sendable {
     case folder
     case package
 
-    static func classification(for node: FileNodeRecord) -> Self? {
-        guard !node.isSymbolicLink, !node.isSynthetic else { return nil }
-        if node.isPackage {
+    static func classification(for node: UnsafePointer<FileNodeRecord>) -> Self? {
+        guard !node.pointee.isSymbolicLink, !node.pointee.isSynthetic else { return nil }
+        if node.pointee.isPackage {
             return .package
         }
         return node.isDirectory ? .folder : .file
@@ -125,31 +125,10 @@ nonisolated struct PreparedFileBrowserQuery: Sendable {
         !normalizedText.isEmpty
     }
 
-    func matchesMetadata(
-        allocatedSize: Int64,
-        itemKind: FileBrowserItemKindFilter?
-    ) -> Bool {
-        if let requiredItemKind = self.itemKind,
-           requiredItemKind != itemKind {
+    func matchesMetadata(of record: UnsafePointer<FileNodeRecord>) -> Bool {
+        if let itemKind, itemKind != FileBrowserItemKindFilter.classification(for: record) {
             return false
         }
-
-        return self.allocatedSize?.matches(allocatedSize) ?? true
-    }
-
-    func matches(_ node: FileNodeRecord) -> Bool {
-        guard matchesMetadata(
-            allocatedSize: node.allocatedSize,
-            itemKind: FileBrowserItemKindFilter.classification(for: node)
-        ) else {
-            return false
-        }
-
-        return !hasText || SearchNormalizer.nodeMatches(
-            node,
-            normalizedQuery: normalizedText,
-            normalizedPathQuery: normalizedPathText,
-            includesPath: includesPath
-        )
+        return allocatedSize?.matches(record.pointee.allocatedSize) ?? true
     }
 }

@@ -26,44 +26,40 @@ struct FileBrowserDisplayContext: Equatable, Sendable {
         sortOrder: [],
         hiddenNodeIDs: []
     )
+
+    func differsOnlyInQueryOrSortOrder(from other: Self) -> Bool {
+        source == other.source && snapshotID == other.snapshotID && treeContentID == other.treeContentID
+            && hiddenNodeIDs == other.hiddenNodeIDs
+    }
 }
 
 nonisolated struct FileBrowserDisplayProjection: Sendable {
-    let nodes: [FileNodeRecord]
-    let indexesByNodeID: [FileNodeRecord.ID: Int]
+    let nodes: FileNodeList
+    let rowsByNodeID: FileNodeList.RowLookup
 
     init(nodes: [FileNodeRecord]) {
-        self.init(nodes: nodes, cancellationCheck: {})
+        self.init(nodes: FileNodeList(nodes), cancellationCheck: {})
     }
 
     init(
-        nodes: [FileNodeRecord],
+        nodes: FileNodeList,
         cancellationCheck: @Sendable () throws -> Void
     ) rethrows {
-        var indexesByNodeID: [FileNodeRecord.ID: Int] = [:]
-        indexesByNodeID.reserveCapacity(nodes.count)
-
-        for (index, node) in nodes.enumerated() {
-            if index.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            let previousIndex = indexesByNodeID.updateValue(index, forKey: node.id)
-            assert(
-                previousIndex == nil,
-                "File Browser results contain duplicate node IDs"
-            )
-        }
-        try cancellationCheck()
-
         self.nodes = nodes
-        self.indexesByNodeID = indexesByNodeID
+        rowsByNodeID = try FileNodeList.RowLookup(nodes, cancellationCheck: cancellationCheck)
     }
 }
 
 struct FileBrowserDisplayState {
-    let nodes: [FileNodeRecord]
+    /// SwiftUI takes seconds to work out what changed between long lists of rows, and
+    /// far longer as they grow, but shows a new table quickly.
+    private static let maximumRowCountToUpdate = 5_000
+
+    let nodes: FileNodeList
+    /// Changes when the table should be replaced instead of updated.
+    let tableGeneration: Int
     let context: FileBrowserDisplayContext
-    let indexesByNodeID: [FileNodeRecord.ID: Int]
+    let rowsByNodeID: FileNodeList.RowLookup
     let displayValueCache: FileBrowserDisplayValueCache
 
     init(
@@ -72,32 +68,35 @@ struct FileBrowserDisplayState {
     ) {
         self.init(
             projection: FileBrowserDisplayProjection(nodes: nodes),
-            context: context
+            context: context,
+            replacing: nil
         )
     }
 
     init(
         projection: FileBrowserDisplayProjection,
-        context: FileBrowserDisplayContext
+        context: FileBrowserDisplayContext,
+        replacing previous: FileBrowserDisplayState?
     ) {
         self.nodes = projection.nodes
+        let previousGeneration = previous?.tableGeneration ?? 0
+        let rowCount = max(projection.nodes.count, previous?.nodes.count ?? 0)
+        tableGeneration = rowCount > Self.maximumRowCountToUpdate ? previousGeneration + 1 : previousGeneration
         self.context = context
-        self.indexesByNodeID = projection.indexesByNodeID
+        self.rowsByNodeID = projection.rowsByNodeID
         self.displayValueCache = FileBrowserDisplayValueCache()
     }
 
     func node(id: FileNodeRecord.ID) -> FileNodeRecord? {
-        indexesByNodeID[id].map { nodes[$0] }
+        rowsByNodeID[id].map { nodes[$0] }
     }
 
     func firstNodeID(in ids: Set<FileNodeRecord.ID>) -> FileNodeRecord.ID? {
-        ids.lazy.compactMap { indexesByNodeID[$0] }.min().map { nodes[$0].id }
+        ids.lazy.compactMap { rowsByNodeID[$0] }.min().map { nodes[$0].id }
     }
 
     func nodes(ids: Set<FileNodeRecord.ID>) -> [FileNodeRecord] {
-        var indexes = ids.compactMap { indexesByNodeID[$0] }
-        indexes.sort()
-        return indexes.map { nodes[$0] }
+        ids.compactMap { rowsByNodeID[$0] }.sorted().map { nodes[$0] }
     }
 
     func displayValues(

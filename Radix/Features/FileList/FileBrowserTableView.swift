@@ -152,7 +152,7 @@ struct FileBrowserTableView: View {
             (model.isRefreshingCurrentContents && !model.isDisplayingCurrentResults) {
             loadingContent(String(localized: "Loading Contents…", comment: "Progress message while the current directory contents load."))
         } else if model.isShowingEntireScanResults &&
-            model.isSearchingEntireScan &&
+            model.hidesRowsWhileSearching &&
             !model.isDisplayingCurrentResults {
             loadingContent(String(localized: "Searching Entire Scan…", comment: "Progress message while the entire scan is searched."))
         } else if nodes.isEmpty && !model.isShowingEntireScanResults {
@@ -235,6 +235,7 @@ struct FileBrowserTableView: View {
                 onDragActiveChange: actions.setDiscardPileDragActive
             )
         }
+        .id(model.tableGeneration)
         .tableStyle(.inset)
         .alternatingRowBackgrounds(.enabled)
         .accessibilityLabel("Contents table")

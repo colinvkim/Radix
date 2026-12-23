@@ -1,0 +1,174 @@
+import Foundation
+
+/// The searchable text of a scan, in traversal order.
+///
+/// Almost all names are ASCII. Those are stored folded, one after another, so that a
+/// search compares bytes. Every other name is matched as a `String`.
+nonisolated struct FileSearchIndex: Sendable {
+    static let chunkSize = 32_768
+
+    struct Chunk: Sendable {
+        /// Folded names, each followed by a line feed. Names that are not plain are empty.
+        var text: [UInt8] = []
+        var ends: [UInt32] = []
+        var traits: [Traits] = []
+        /// Folded names that are not plain, by position in the chunk.
+        var otherNames: [(position: Int, name: String)] = []
+
+        func otherName(at position: Int) -> String {
+            otherNames[otherNames.partitioningIndex { $0.position >= position }].name
+        }
+
+        func nameRange(at position: Int) -> Range<Int> {
+            (position == 0 ? 0 : Int(ends[position - 1]))..<Int(ends[position]) - 1
+        }
+    }
+
+    struct Traits: Sendable {
+        let kindLabel: FileNodeKindLabel
+        let hasPlainName: Bool
+    }
+
+    let chunks: [Chunk]
+    let folding: SearchFolding
+
+    init(records: FileNodeRecords, folding: SearchFolding, cancellation: ParallelCancellation) throws {
+        self.folding = folding
+        chunks = try ParallelWork.mapRanges(
+            of: records.count,
+            size: Self.chunkSize,
+            cancellation: cancellation
+        ) { range in
+            folding.bytes.withUnsafeBufferPointer { foldedBytes in
+                var chunk = Chunk()
+                chunk.text.reserveCapacity(range.count * 24)
+                chunk.ends.reserveCapacity(range.count)
+                chunk.traits.reserveCapacity(range.count)
+                for offset in range {
+                    Self.append(records[offset], to: &chunk, foldedBytes: foldedBytes)
+                }
+                return chunk
+            }
+        }
+    }
+
+    private static func append(
+        _ record: UnsafePointer<FileNodeRecord>,
+        to chunk: inout Chunk,
+        foldedBytes: UnsafeBufferPointer<UInt8>
+    ) {
+        let start = chunk.text.count
+        var name = record.displayName
+        let isPlain = name.withUTF8 { name in
+            // Keeps the text of a chunk below 4 GB, whatever an archive contains.
+            guard name.count <= UInt16.max else { return false }
+            for byte in name {
+                let folded = foldedBytes[Int(byte)]
+                guard folded != SearchFolding.notPlain else { return false }
+                chunk.text.append(folded)
+            }
+            return true
+        }
+        if !isPlain {
+            chunk.text.removeLast(chunk.text.count - start)
+            chunk.otherNames.append((chunk.ends.count, SearchNormalizer.normalize(name)))
+        }
+        chunk.text.append(0x0A)
+        chunk.ends.append(UInt32(chunk.text.count))
+        chunk.traits.append(Traits(kindLabel: record.kindLabel, hasPlainName: isPlain))
+    }
+
+    // MARK: - Matching
+
+    /// Returns the offsets of matching records that `isIncluded` accepts. The records
+    /// must be those the index was made from. Without `paths`, a path search builds
+    /// the path of every record.
+    func matches(
+        for query: PreparedFileBrowserQuery,
+        in records: FileNodeRecords,
+        paths: FileSearchPaths? = nil,
+        cancellation: ParallelCancellation,
+        where isIncluded: @Sendable (Int) -> Bool = { _ in true }
+    ) throws -> [UInt32] {
+        let textQuery = TextQuery(query.normalizedText, folding: folding)
+        let pathQuery = query.includesPath ? FileSearchPathQuery(query.normalizedPathText, paths: paths) : nil
+        return try ParallelWork.mapRanges(
+            of: records.count,
+            size: Self.chunkSize,
+            cancellation: cancellation
+        ) { range in
+            var isMatch = [Bool](repeating: false, count: range.count)
+            let chunk = chunks[range.lowerBound / Self.chunkSize]
+            try textQuery.markMatches(in: chunk, &isMatch, cancellation: cancellation)
+            try pathQuery?.markMatches(in: range, of: self, records: records, &isMatch, cancellation: cancellation)
+            return range.compactMap { offset in
+                isMatch[offset - range.lowerBound]
+                    && query.matchesMetadata(of: records[offset])
+                    && isIncluded(offset) ? UInt32(offset) : nil
+            }
+        }.flatMap { $0 }
+    }
+
+    private struct TextQuery: Sendable {
+        let text: String
+        /// The text as bytes if plain names can match it.
+        let bytes: [UInt8]?
+        /// By raw value of `FileNodeKindLabel`.
+        let matchesKind: [Bool]
+        let crossesLines: Bool
+        let folding: SearchFolding
+
+        init(_ text: String, folding: SearchFolding) {
+            self.text = text
+            self.folding = folding
+            crossesLines = text.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
+            matchesKind = folding.kindLabels.map { $0.contains(text) }
+            // Some characters outside ASCII are canonically equivalent to one in it.
+            let composed = Array(text.precomposedStringWithCanonicalMapping.utf8)
+            bytes = composed.allSatisfy { $0 < 0x80 } ? composed : nil
+        }
+
+        func markMatches(
+            in chunk: Chunk,
+            _ isMatch: inout [Bool],
+            cancellation: ParallelCancellation
+        ) throws {
+            guard !crossesLines else {
+                // Rare enough to build the text that joins the name and the kind.
+                for (position, traits) in chunk.traits.enumerated() {
+                    if position.isMultiple(of: 1_024) { try cancellation.check() }
+                    let name = traits.hasPlainName
+                        ? String(decoding: chunk.text[chunk.nameRange(at: position)], as: UTF8.self)
+                        : chunk.otherName(at: position)
+                    let label = folding.kindLabels[traits.kindLabel.rawValue]
+                    isMatch[position] = "\(name)\n\(label)".contains(text)
+                }
+                return
+            }
+            if matchesKind.contains(true) {
+                for (position, traits) in chunk.traits.enumerated() where matchesKind[traits.kindLabel.rawValue] {
+                    isMatch[position] = true
+                }
+            }
+            if let bytes { markNames(containing: bytes, in: chunk, &isMatch) }
+            for (offset, other) in chunk.otherNames.enumerated() {
+                if offset.isMultiple(of: 1_024) { try cancellation.check() }
+                if !isMatch[other.position], other.name.contains(text) { isMatch[other.position] = true }
+            }
+        }
+
+        private func markNames(containing bytes: [UInt8], in chunk: Chunk, _ isMatch: inout [Bool]) {
+            chunk.text.withUnsafeBytes { text in
+                guard let base = text.baseAddress else { return }
+                var start = 0
+                var position = 0
+                while let hit = memmem(base + start, text.count - start, bytes, bytes.count) {
+                    let hitOffset = base.distance(to: UnsafeRawPointer(hit))
+                    while Int(chunk.ends[position]) <= hitOffset { position += 1 }
+                    isMatch[position] = true
+                    start = Int(chunk.ends[position])
+                }
+            }
+        }
+    }
+}

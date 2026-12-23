@@ -89,7 +89,7 @@ struct FileBrowserModelTests {
         let service = FileSearchService()
         let snapshotID = UUID()
         let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
-        let currentContentsResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let currentContentsResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             nodes,
             query: FileBrowserQuery(text: query),
             sortOrder: sortOrder,
@@ -122,7 +122,7 @@ struct FileBrowserModelTests {
         let root = makeTestDirectoryNode(id: "/root", name: "root", children: [file])
         let store = FileTreeStore(root: root, childrenByID: [root.id: [file]])
         let query = FileBrowserQuery(text: "/x")
-        let currentContentsResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let currentContentsResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             [file],
             query: query,
             sortOrder: [],
@@ -160,7 +160,7 @@ struct FileBrowserModelTests {
             childrenByID: [root.id: [outer], outer.id: [inner], inner.id: [file]]
         )
         let query = FileBrowserQuery(text: queryText)
-        let currentContentsResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let currentContentsResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             [file], query: query, sortOrder: [], fileTreeStore: store
         )
         let entireScanResults = try await FileSearchService().search(
@@ -328,7 +328,7 @@ struct FileBrowserModelTests {
         )
         let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
 
-        let currentContentsResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let currentContentsResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             nodes,
             query: query,
             sortOrder: sortOrder,
@@ -595,7 +595,7 @@ struct FileBrowserModelTests {
         let alphaA = makeTestFileNode(id: "/root/a-alpha.txt", name: "Alpha.txt", size: 10)
         let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
 
-        let currentContents = FileBrowserResults.filteredAndSortedCurrentContents(
+        let currentContents = try FileBrowserResults.filteredAndSortedCurrentContents(
             [beta, alphaB, alphaA],
             query: FileBrowserQuery(),
             sortOrder: sortOrder
@@ -616,7 +616,7 @@ struct FileBrowserModelTests {
     }
 
     @Test
-    func testSortsByDisplayedFileCountAndModifiedDateColumns() {
+    func testSortsByDisplayedFileCountAndModifiedDateColumns() throws {
         let older = Date(timeIntervalSince1970: 10)
         let newer = Date(timeIntervalSince1970: 20)
         let packagePayloads = [
@@ -649,7 +649,7 @@ struct FileBrowserModelTests {
         let newFile = makeTestFileNode(id: "/root/new.txt", name: "new.txt", lastModified: newer)
         let unknownFile = makeTestFileNode(id: "/root/unknown.txt", name: "unknown.txt")
 
-        let fileCountResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let fileCountResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             [smallFolder, largeFolder, hiddenPackage, oldFile],
             query: FileBrowserQuery(),
             sortOrder: [FileNodeTableComparator(field: .descendantFileCount, order: .reverse)]
@@ -667,7 +667,7 @@ struct FileBrowserModelTests {
                 root.id: [hiddenPackage, largeFolder, oldFile],
                 hiddenPackage.id: packagePayloads,
             ])
-        let visibleFileCountResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let visibleFileCountResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             [largeFolder, hiddenPackage, oldFile],
             query: FileBrowserQuery(),
             sortOrder: [FileNodeTableComparator(field: .descendantFileCount, order: .reverse)],
@@ -675,7 +675,7 @@ struct FileBrowserModelTests {
         )
         #expect(visibleFileCountResults.map(\.id) == [hiddenPackage.id, largeFolder.id, oldFile.id])
 
-        let modifiedResults = FileBrowserResults.filteredAndSortedCurrentContents(
+        let modifiedResults = try FileBrowserResults.filteredAndSortedCurrentContents(
             [newFile, unknownFile, oldFile],
             query: FileBrowserQuery(),
             sortOrder: [FileNodeTableComparator(field: .lastModified)]
@@ -692,34 +692,31 @@ struct FileBrowserModelTests {
 
         #expect(throws: CancellationError.self) {
             try FileBrowserDisplayProjection(
-                nodes: nodes,
+                nodes: FileNodeList(nodes),
                 cancellationCheck: probe.check
             )
         }
     }
 
-    @Test(arguments: [600, 20_000])
-    func testNodeSortingHonorsCancellationAtEarlyMiddleAndFinalPolls(count: Int) throws {
+    @Test(arguments: [600, 20_000], [[], [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]])
+    func testNodeSortingHonorsCancellation(count: Int, sortOrder: [FileNodeTableComparator]) {
         let nodes = (0..<count).map { index in
-            makeTestFileNode(
-                id: "/root/file-\(index).txt",
-                name: "file-\(index).txt",
-                size: Int64(index)
-            )
+            makeTestFileNode(id: "/root/file-\(index).txt", name: "file-\(index).txt", size: Int64(index))
         }
-        let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
-        let completed = CancellationProbe(throwOnCheck: .max)
-        _ = try FileBrowserResults.sorted(nodes, sortOrder: sortOrder, cancellationCheck: completed.check)
-        for poll in [1, completed.checkCount / 2, completed.checkCount] {
-            let cancelled = CancellationProbe(throwOnCheck: poll)
-            #expect(throws: CancellationError.self) {
-                try FileBrowserResults.sorted(nodes, sortOrder: sortOrder, cancellationCheck: cancelled.check)
-            }
+        let cancellation = ParallelCancellation()
+        cancellation.cancel()
+
+        #expect(throws: CancellationError.self) {
+            try FileBrowserResults.sorted(
+                nodes,
+                sortOrder: sortOrder,
+                cancellation: cancellation
+            )
         }
     }
 
     @Test
-    func testLargeSortPreservesOrderAcrossSortedRuns() {
+    func testLargeSortPreservesOrderAcrossSortedRuns() throws {
         let nodes = (0..<20_000).map { index in
             if index.isMultiple(of: 3) {
                 return makeTestSummarizedDirectoryNode(
@@ -736,7 +733,7 @@ struct FileBrowserModelTests {
             )
         }
 
-        let sortedNodes = FileBrowserResults.sorted(
+        let sortedNodes = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
         )
@@ -757,11 +754,11 @@ struct FileBrowserModelTests {
             }
             return false  // Allocated sizes are unique in this fixture.
         }
-        #expect(FileBrowserResults.sorted(nodes, sortOrder: sortOrder).map(\.id) == expected.map(\.id))
+        #expect(try FileBrowserResults.sorted(nodes, sortOrder: sortOrder).map(\.id) == expected.map(\.id))
     }
 
     @Test
-    func testSortOrderMatchesTableComparators() {
+    func testSortOrderMatchesTableComparators() throws {
         let older = Date(timeIntervalSince1970: 10)
         let newer = Date(timeIntervalSince1970: 20)
         let alpha = makeTestFileNode(id: "/root/alpha.txt", name: "alpha.txt", size: 10, lastModified: newer)
@@ -776,31 +773,31 @@ struct FileBrowserModelTests {
         )
         let nodes = [folder, beta, alpha]
 
-        let nameResults = FileBrowserResults.sorted(
+        let nameResults = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .name)]
         )
         #expect(nameResults.map(\.id) == [alpha.id, beta.id, folder.id])
 
-        let sizeResults = FileBrowserResults.sorted(
+        let sizeResults = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
         )
         #expect(sizeResults.map(\.id) == [beta.id, folder.id, alpha.id])
 
-        let kindResults = FileBrowserResults.sorted(
+        let kindResults = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .itemKind)]
         )
         #expect(kindResults.map(\.id) == [alpha.id, beta.id, folder.id])
 
-        let countResults = FileBrowserResults.sorted(
+        let countResults = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .descendantFileCount, order: .reverse)]
         )
         #expect(countResults.map(\.id) == [folder.id, alpha.id, beta.id])
 
-        let modifiedResults = FileBrowserResults.sorted(
+        let modifiedResults = try FileBrowserResults.sorted(
             nodes,
             sortOrder: [FileNodeTableComparator(field: .lastModified)]
         )
@@ -808,7 +805,7 @@ struct FileBrowserModelTests {
     }
 
     @Test
-    func testSortOrderUsesSecondaryDescriptorBeforeDeterministicFallback() {
+    func testSortOrderUsesSecondaryDescriptorBeforeDeterministicFallback() throws {
         let older = Date(timeIntervalSince1970: 10)
         let newer = Date(timeIntervalSince1970: 20)
         let alpha = makeTestFileNode(
@@ -824,14 +821,14 @@ struct FileBrowserModelTests {
             lastModified: newer
         )
 
-        let secondaryResult = FileBrowserResults.sorted(
+        let secondaryResult = try FileBrowserResults.sorted(
             [alpha, zeta],
             sortOrder: [
                 FileNodeTableComparator(field: .allocatedSize, order: .reverse),
                 FileNodeTableComparator(field: .lastModified, order: .reverse),
             ]
         )
-        let fallbackResult = FileBrowserResults.sorted(
+        let fallbackResult = try FileBrowserResults.sorted(
             [zeta, alpha],
             sortOrder: [
                 FileNodeTableComparator(field: .allocatedSize, order: .reverse)
@@ -843,7 +840,7 @@ struct FileBrowserModelTests {
     }
 
     @Test
-    func testNameOrderMatchesLocalizedStandardCompare() {
+    func testNameOrderMatchesLocalizedStandardCompare() throws {
         let names = [
             "file2", "file10", "file02", "File2", "FILE10", "1.10", "1.9", "v1.2.10", "v1.2.9",
             "readme", "README", "ReadMe", "e", "é", "e\u{301}", "É", "è", "Ä", "A\u{308}", "a", "ä",
@@ -872,7 +869,7 @@ struct FileBrowserModelTests {
                 }
                 return result == .orderedAscending
             }
-            let sortedIDs = FileBrowserResults.sorted(nodes, sortOrder: [comparator]).map(\.id)
+            let sortedIDs = try FileBrowserResults.sorted(nodes, sortOrder: [comparator]).map(\.id)
             #expect(sortedIDs == expected.map(\.id))
         }
     }
@@ -1212,7 +1209,7 @@ struct FileBrowserModelTests {
                 query: query,
                 sortOrder: []
             )
-            #expect(repeatedResults == warmedResults)
+            #expect(repeatedResults.map(\.id) == warmedResults.map(\.id))
         }
     }
 
@@ -1430,6 +1427,69 @@ struct FileBrowserModelTests {
         #expect(!(model.isSearchingEntireScan))
         #expect(model.isDisplayingCurrentResults)
         #expect(model.displayedNodes.map(\.id) == ["/root/folder/latest.txt"])
+    }
+
+    @MainActor
+    @Test
+    func testTableIsReplacedWhenRowsBeforeOrAfterAreMany() {
+        func state(rowCount: Int, replacing previous: FileBrowserDisplayState?) -> FileBrowserDisplayState {
+            let nodes = (0..<rowCount).map { makeTestFileNode(id: "/root/\($0)", name: "\($0)") }
+            return FileBrowserDisplayState(
+                projection: FileBrowserDisplayProjection(nodes: nodes),
+                context: .empty,
+                replacing: previous
+            )
+        }
+
+        let small = state(rowCount: 10, replacing: nil)
+        let otherSmall = state(rowCount: 20, replacing: small)
+        let large = state(rowCount: 6_000, replacing: otherSmall)
+        let smallAgain = state(rowCount: 10, replacing: large)
+
+        #expect(otherSmall.tableGeneration == small.tableGeneration)
+        #expect(large.tableGeneration != otherSmall.tableGeneration)
+        #expect(smallAgain.tableGeneration != large.tableGeneration)
+    }
+
+    @MainActor
+    @Test
+    func testRowsStayVisibleUntilSearchIsSlow() async throws {
+        let first = makeTestFileNode(id: "/root/first.txt", name: "first.txt")
+        let second = makeTestFileNode(id: "/root/second.txt", name: "second.txt")
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [first, second])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: [first, second]])
+        let snapshot = makeTestSnapshot(root: root, store: store)
+        let service = DelayedFileSearchService(
+            delayedQuery: "second",
+            delayedIDs: [second.id],
+            immediateIDsByQuery: ["first": [first.id]]
+        )
+        defer { Task { try? await service.releaseDelayedResults() } }
+        let model = FileBrowserModel(
+            searchService: service,
+            searchDebounceDuration: .zero,
+            slowSearchDelay: .milliseconds(100)
+        )
+        defer { model.cleanup() }
+        model.updateContent(makeBrowserTestNavigation(snapshot: snapshot).browserContent())
+
+        // The folder's rows are not results of any search.
+        model.setSearchScope(.entireScan)
+        model.setActiveSearchText("first")
+        #expect(model.hidesRowsWhileSearching)
+        try await waitForSearchToFinish(model)
+        #expect(!model.hidesRowsWhileSearching)
+
+        model.setActiveSearchText("second")
+        #expect(!model.hidesRowsWhileSearching)
+        #expect(model.displayedNodes.map(\.id) == [first.id])
+        try await waitUntil("rows to hide") { model.hidesRowsWhileSearching }
+
+        try await service.waitUntilStarted("second")
+        try await service.releaseDelayedResults()
+        try await waitForSearchToFinish(model)
+        #expect(!model.hidesRowsWhileSearching)
+        #expect(model.displayedNodes.map(\.id) == [second.id])
     }
 
     @MainActor
@@ -1782,7 +1842,7 @@ private actor DelayedFileSearchService: FileSearching {
         query: FileBrowserQuery,
         sortOrder: [FileNodeTableComparator],
         excludingSubtreesRootedAt hiddenNodeIDs: Set<FileNodeRecord.ID>
-    ) async throws -> [FileNodeRecord] {
+    ) async throws -> FileNodeList {
         let normalizedQuery = query.prepared().normalizedText
         markStarted(normalizedQuery)
 
@@ -1795,11 +1855,11 @@ private actor DelayedFileSearchService: FileSearching {
             matchedIDs = immediateIDsByQuery[normalizedQuery] ?? []
         }
 
-        return FileBrowserResults.sorted(
+        return FileNodeList(try FileBrowserResults.sorted(
             matchedIDs.compactMap { treeStore.nodesByID[$0] },
             sortOrder: sortOrder,
             fileTreeStore: treeStore
-        )
+        ))
     }
 
     func pruneIndexes(keeping snapshotID: UUID?) async {}

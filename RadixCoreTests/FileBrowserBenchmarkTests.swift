@@ -54,7 +54,7 @@ struct FileBrowserBenchmarkTests {
             }
             #expect(measurement.value.count == phase.count)
             if !phase.order.isEmpty, measurement.value.count > 1 {
-                Self.assertSorted(measurement.value, using: phase.order)
+                Self.assertSorted(Array(measurement.value), using: phase.order)
             }
             Self.report(
                 phase: phase.name,
@@ -66,7 +66,7 @@ struct FileBrowserBenchmarkTests {
                     startRSS: measurement.startRSS,
                     endRSS: measurement.endRSS,
                     phasePeakRSS: measurement.peakRSS,
-                    extra: "scenario=\(scenario) fingerprint=\(Self.fingerprint(measurement.value))"
+                    extra: "scenario=\(scenario) fingerprint=\(Self.fingerprint(Array(measurement.value)))"
                 )
             )
         }
@@ -275,12 +275,12 @@ struct FileBrowserBenchmarkTests {
             sortOrder: []
         )
         #expect(filterSamples.allSatisfy { $0.resultCount == fixture.fileCount })
-        let largeResults = try await searchService.search(
+        let largeResults = Array(try await searchService.search(
             snapshotID: snapshotID,
             treeStore: fixture.store,
             query: filterQuery,
             sortOrder: []
-        )
+        ))
         Self.reportSamples(
             phase: "filter_large",
             samples: filterSamples,
@@ -289,7 +289,7 @@ struct FileBrowserBenchmarkTests {
 
         let sortOrder = [FileNodeTableComparator(field: .allocatedSize, order: .reverse)]
         let sortingMeasurement = await Self.measureAsyncWithMemory {
-            FileBrowserResults.sorted(
+            try! FileBrowserResults.sorted(
                 largeResults,
                 sortOrder: sortOrder,
                 fileTreeStore: fixture.store
@@ -541,14 +541,17 @@ struct FileBrowserBenchmarkTests {
         baselineSortSeconds: Double
     ) async throws -> BenchmarkCancellationMeasurement {
         let task = Task.detached {
-            _ = try FileBrowserResults.sorted(
-                nodes,
-                sortOrder: sortOrder,
-                fileTreeStore: store,
-                cancellationCheck: {
-                    try Task.checkCancellation()
-                }
-            )
+            let cancellation = ParallelCancellation()
+            _ = try await withTaskCancellationHandler {
+                try FileBrowserResults.sorted(
+                    nodes,
+                    sortOrder: sortOrder,
+                    fileTreeStore: store,
+                    cancellation: cancellation
+                )
+            } onCancel: {
+                cancellation.cancel()
+            }
             return ContinuousClock.now
         }
         let delaySeconds = min(max(baselineSortSeconds * 0.5, 0.01), 1.5)

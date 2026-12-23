@@ -15,13 +15,14 @@ nonisolated struct ScanComparisonSearchIndex: Equatable, Sendable {
         try cancellationCheck()
         var entryByRowID: [ScanComparisonRow.ID: Entry] = [:]
         entryByRowID.reserveCapacity(rows.count)
+        let folding = SearchFolding()
         for (offset, row) in rows.enumerated() {
             if offset.isMultiple(of: 256) {
                 try cancellationCheck()
             }
             entryByRowID[row.id] = Entry(
-                name: SearchNormalizer.normalize(row.name),
-                relativePath: SearchNormalizer.normalize(row.relativePath)
+                name: folding.normalize(row.name),
+                relativePath: folding.normalize(row.relativePath)
             )
         }
         self.entryByRowID = entryByRowID

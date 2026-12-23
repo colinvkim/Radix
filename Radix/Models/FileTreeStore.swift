@@ -979,6 +979,33 @@ nonisolated struct FileTreeStore: Sendable {
         return try nodeRecords.withUnsafeBufferPointer { try body($0.baseAddress! + offset) }
     }
 
+    /// Gives threads direct access to many records at once. `withNode(at:)` updates
+    /// reference counts that all threads share, which can cost more than the read.
+    /// The indices must belong to this store.
+    nonisolated func withRecords<Value>(
+        at indices: [FileTreeNodeIndex],
+        _ body: (FileNodeRecords) throws -> Value
+    ) rethrows -> Value {
+        try nodeRecords.withUnsafeBufferPointer { records in
+            try indices.withUnsafeBufferPointer { indices in
+                guard let base = records.baseAddress, !indices.isEmpty else {
+                    return try body(FileNodeRecords([].withUnsafeBufferPointer { $0 }))
+                }
+                guard let replacements = logicalScope?.replacementRecords, !replacements.isEmpty else {
+                    return try body(FileNodeRecords(base: base, indices: indices))
+                }
+                return try Array(replacements.values).withUnsafeBufferPointer { values in
+                    var pointers: [FileTreeNodeIndex: UnsafePointer<FileNodeRecord>] = [:]
+                    for (offset, index) in replacements.keys.enumerated() {
+                        pointers[index] = values.baseAddress! + offset
+                    }
+                    let resolved = indices.map { pointers[$0] ?? base + Int($0.rawValue) }
+                    return try resolved.withUnsafeBufferPointer { try body(FileNodeRecords(pointers: $0)) }
+                }
+            }
+        }
+    }
+
     /// Replaces existing records while preserving node membership and parent links.
     /// The supplied child order must contain exactly the parent's current children.
     nonisolated func replacingRecordsPreservingTopology(

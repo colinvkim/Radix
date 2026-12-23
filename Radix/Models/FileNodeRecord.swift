@@ -21,7 +21,7 @@ nonisolated private struct FileNodeLocation: Equatable, Sendable {
 }
 
 nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
-    private let location: FileNodeLocation
+    fileprivate let location: FileNodeLocation
     let name: String
     let isSymbolicLink: Bool
     let allocatedSize: Int64
@@ -106,23 +106,9 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         }
     }
 
-    var itemKind: String {
-        if isSynthetic {
-            return String(localized: "System Data", comment: "Kind label for storage that cannot be attributed to a regular file.")
-        }
-        if isAutoSummarized {
-            return String(localized: "Summarized", comment: "Kind label for a directory whose contents are summarized for performance.")
-        }
-        if isSymbolicLink {
-            return String(localized: "Alias", comment: "Kind label for a symbolic link.")
-        }
-        if isPackage {
-            return String(localized: "Package", comment: "Kind label for an app bundle or package.")
-        }
-        return isDirectory
-            ? String(localized: "Folder", comment: "Kind label for a directory.")
-            : String(localized: "File", comment: "Kind label for a regular file.")
-    }
+    var itemKind: String { kindLabel.title }
+
+    var kindLabel: FileNodeKindLabel { withUnsafePointer(to: self) { $0.kindLabel } }
 
     func itemKind(activeTarget: ScanTarget?) -> String {
         if let activeTarget,
@@ -289,4 +275,44 @@ extension FileNodeRecord {
         return nil
     }
 
+}
+
+/// The computed properties of a record, read without copying all of it. Going through
+/// `pointee` makes that copy, which dominates loops over millions of records.
+nonisolated extension UnsafePointer<FileNodeRecord> {
+    var id: String { pointee.location.id }
+    var isDirectory: Bool { pointee.location.isDirectory }
+
+    var displayName: String {
+        pointee.isSynthetic ? pointee.displayName : pointee.name
+    }
+
+    var kindLabel: FileNodeKindLabel {
+        if pointee.isSynthetic { return .systemData }
+        if pointee.isAutoSummarized { return .summarized }
+        if pointee.isSymbolicLink { return .alias }
+        if pointee.isPackage { return .package }
+        return isDirectory ? .folder : .file
+    }
+}
+
+nonisolated enum FileNodeKindLabel: Int, CaseIterable, Sendable {
+    case systemData, summarized, alias, package, folder, file
+
+    var title: String {
+        switch self {
+        case .systemData:
+            String(localized: "System Data", comment: "Kind label for storage that cannot be attributed to a regular file.")
+        case .summarized:
+            String(localized: "Summarized", comment: "Kind label for a directory whose contents are summarized for performance.")
+        case .alias:
+            String(localized: "Alias", comment: "Kind label for a symbolic link.")
+        case .package:
+            String(localized: "Package", comment: "Kind label for an app bundle or package.")
+        case .folder:
+            String(localized: "Folder", comment: "Kind label for a directory.")
+        case .file:
+            String(localized: "File", comment: "Kind label for a regular file.")
+        }
+    }
 }
