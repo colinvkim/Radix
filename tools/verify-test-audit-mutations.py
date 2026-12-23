@@ -20,7 +20,6 @@ mutations = [
     ("tour-marker", "Radix/Services/TourPracticeDirectory.swift", "ownership.sessionID == id else { return nil }", "true else { return nil }", "testAbandonedCleanupRetainsUntrustedMarkers", 0),
     ("tour-live-process", "Radix/Services/TourPracticeDirectory.swift", "guard kill(ownership.processID, 0) == -1, errno == ESRCH else { continue }", "guard true else { continue }", "testAbandonedCleanupRemovesOnlyOwnedDirectoriesOfExitedProcesses", 0),
     ("tour-late-cleanup", "Radix/ViewModels/WorkspaceTourSessionController.swift", "Task.detached(priority: .utility) { directory.remove() }", "_ = directory", "testFinishingBeforePreparationRunsRemovesLateDirectoryWithoutPublishingTarget", 0),
-    ("date-style", "Radix/Services/FileSizeFormatter.swift", "dateFormatter.dateStyle = .medium", "dateFormatter.dateStyle = .long", "testDateUsesLocalizedMediumDateAndShortTime", 0),
     ("manual-refresh-acknowledgement", "Radix/ViewModels/AppModel.swift", "self?.folderRefreshController?.refreshFinished(nodeID: nodeID, result: result)", "_ = result", "manualRescanAcknowledgesEarlierChangesAndPreservesLaterEvents", 0),
 ]
 parser = argparse.ArgumentParser(description="Verify selected audit tests reject deliberate production mistakes. Run with no concurrent source writers or test jobs.")

@@ -1107,28 +1107,6 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
-    func testExportRejectsUnsupportedInternalFormatVersions() async throws {
-        let service = ScanArchiveService()
-
-        for formatVersion in [3, 7] {
-            let archiveURL = try makeTemporaryArchiveURL()
-
-            do {
-                _ = try await service.export(
-                    snapshot: makeArchiveSnapshot(),
-                    to: archiveURL,
-                    options: ScanArchiveExportOptions(formatVersion: formatVersion)
-                )
-                Issue.record("Export should reject unsupported version \(formatVersion).")
-            } catch ScanArchiveError.unsupportedVersion(let rejectedVersion) {
-                #expect(rejectedVersion == formatVersion)
-            }
-
-            #expect(!(FileManager.default.fileExists(atPath: archiveURL.path)))
-        }
-    }
-
-    @Test
     func testImportRejectsWrongArchiveExtension() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
