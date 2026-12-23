@@ -1568,8 +1568,8 @@ struct AppModelDependencyTests {
         #expect(model.discardPile.nodeIDs == [firstQueued.id, secondQueued.id])
     }
 
-    @Test
-    func testContextTrashRejectsAncestorOfDiscardPileNode() {
+    @Test(arguments: [false, true])
+    func testTrashRejectsAncestorOfDiscardPileNode(usesPrimarySelection: Bool) {
         let recorder = AppModelActionRecorder()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
@@ -1593,41 +1593,12 @@ struct AppModelDependencyTests {
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
 
         #expect(model.addNodesToDiscardPile([queued]))
-        #expect(!(model.requestMoveNodesToTrash([folder])))
-
-        #expect(model.pendingTrashSelection == nil)
-        #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.discardPile.nodeIDs == [queued.id])
-        #expect(model.lastErrorMessage == "This item does not support that action.")
-    }
-
-    @Test
-    func testPrimaryTrashRejectsAncestorOfDiscardPileNode() {
-        let recorder = AppModelActionRecorder()
-        var actions = AppSystemActions.inert
-        actions.fileExists = { _ in true }
-        actions.moveToTrash = {
-            recorder.movedToTrashURLs.append($0.url)
-            return TrashMoveOutcome(.matches)
+        if usesPrimarySelection {
+            model.select(nodeID: folder.id)
+            model.requestMovePrimarySelectionToTrash()
+        } else {
+            #expect(!(model.requestMoveNodesToTrash([folder])))
         }
-        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
-        let queued = makeTestFileNode(id: "/selection/folder/queued.txt", name: "queued.txt", size: 40)
-        let sibling = makeTestFileNode(id: "/selection/folder/sibling.txt", name: "sibling.txt", size: 80)
-        let folder = makeTestDirectoryNode(id: "/selection/folder", name: "folder", children: [queued, sibling])
-        let root = makeTestDirectoryNode(id: "/selection", name: "selection", children: [folder])
-        let store = FileTreeStore(
-            root: root,
-            childrenByID: [
-                root.id: [folder],
-                folder.id: [queued, sibling],
-            ])
-        let snapshot = makeTestSnapshot(root: root, store: store)
-        model.scanState.restoreCompletedSnapshot(snapshot)
-        model.navigation.reconcileAfterSnapshotApplied(snapshot)
-
-        #expect(model.addNodesToDiscardPile([queued]))
-        model.select(nodeID: folder.id)
-        model.requestMovePrimarySelectionToTrash()
 
         #expect(model.pendingTrashSelection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
