@@ -167,48 +167,11 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
-    func testVersionFiveUsesCompressedBodySectionsAndReadableManifest() async throws {
-        let service = ScanArchiveService()
-        let snapshot = makeLargeArchiveSnapshot(childCount: 1_000)
-        let archiveURL = try makeTemporaryArchiveURL()
-
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: ScanArchiveExportOptions(appVersion: "Tests", formatVersion: 5)
-        )
-
-        let manifestURL = archiveURL.appending(path: "manifest.json")
-        let manifestData = try Data(contentsOf: manifestURL)
-        let manifest = try ScanArchiveService.makeJSONDecoder().decode(
-            ScanArchiveDocument.self,
-            from: manifestData
-        )
-        let nodesData = try Data(contentsOf: archiveURL.appending(path: manifest.sections.nodes))
-        let topologyData = try Data(
-            contentsOf: archiveURL.appending(path: #require(manifest.sections.topology))
-        )
-
-        #expect(manifest.formatVersion == 5)
-        #expect(manifest.createdBy.swiftSchema == "ScanArchiveV5")
-        #expect(manifest.sectionEncodings == ScanArchiveSectionEncodings(
-            nodes: .lzfse, topology: .lzfse, warnings: .identity, stats: .identity))
-        #expect(manifest.sectionByteCounts?.nodes == Int64(nodesData.count))
-        #expect(manifest.sectionByteCounts?.topology == Int64(topologyData.count))
-        #expect(manifest.sections.nodes == "nodes.jsonl.lzfse")
-        #expect(manifest.sections.topology == "topology.json.lzfse")
-    }
-
-    @Test
     func testVersionFivePreviewDoesNotReadCompressedTreeSections() async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: ScanArchiveExportOptions(appVersion: "Tests", formatVersion: 5)
-        )
+        try OlderArchiveWriter.write(snapshot, to: archiveURL, formatVersion: 5)
         let manifest = try readManifest(from: archiveURL)
         try FileManager.default.removeItem(
             at: archiveURL.appending(path: manifest.sections.nodes)
@@ -272,7 +235,7 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
-    func testLZFSESectionStreamRoundTripsChunkedDecodedBytes() throws {
+    func testLZFSESectionReaderDecodesInChunks() throws {
         var pseudoRandomState: UInt64 = 0xD1CE_BA5E_F00D_CAFE
         let incompressiblePayload = Data(
             (0..<(2 * 1_024 * 1_024)).map { _ in
@@ -291,18 +254,7 @@ struct ScanArchiveServiceTests {
             let fileURL = FileManager.default.temporaryDirectory
                 .appending(path: UUID().uuidString)
             temporaryFiles.track(fileURL)
-            #expect(FileManager.default.createFile(atPath: fileURL.path, contents: nil))
-            let handle = try FileHandle(forWritingTo: fileURL)
-            var writer = try ScanArchiveSectionWriter(
-                fileHandle: handle,
-                encoding: .lzfse
-            )
-            for offset in stride(from: 0, to: payload.count, by: 777) {
-                let end = min(offset + 777, payload.count)
-                try writer.append(payload.subdata(in: offset..<end))
-            }
-            let checksum = try writer.finish()
-            try handle.close()
+            try OlderArchiveWriter.compressed(payload).write(to: fileURL)
 
             let reader = try ScanArchiveSectionReader(url: fileURL, encoding: .lzfse)
             defer { reader.close() }
@@ -314,7 +266,6 @@ struct ScanArchiveServiceTests {
             }
 
             #expect(decoded == payload)
-            #expect(checksum == Data(SHA256.hash(data: payload)).base64EncodedString())
         }
     }
 
@@ -337,11 +288,7 @@ struct ScanArchiveServiceTests {
 
         for mutation in mutations {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeLargeArchiveSnapshot(childCount: childCount),
-                to: archiveURL,
-                options: ScanArchiveExportOptions(formatVersion: 5)
-            )
+            try OlderArchiveWriter.write(makeLargeArchiveSnapshot(childCount: childCount), to: archiveURL, formatVersion: 5)
             let manifest = try readManifest(from: archiveURL)
             let sectionName = section == .nodes ? manifest.sections.nodes : try #require(manifest.sections.topology)
             let sectionURL = archiveURL.appending(path: sectionName)
@@ -384,11 +331,7 @@ struct ScanArchiveServiceTests {
 
         for section in ["nodes", "topology"] {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeArchiveSnapshot(),
-                to: archiveURL,
-                options: ScanArchiveExportOptions(formatVersion: 5)
-            )
+            try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
             let manifest = try readManifest(from: archiveURL)
             let sectionName =
                 section == "nodes"
@@ -411,11 +354,7 @@ struct ScanArchiveServiceTests {
     func testVersionFivePreviewAndImportVerifyStatsChecksum() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: ScanArchiveExportOptions(formatVersion: 5)
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
         let statsURL = archiveURL.appending(path: "stats.json")
         try rewriteJSONObject(at: statsURL) { object in
             object["totalAllocatedSize"] = 1
@@ -444,11 +383,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
         for mutation in 0...1 {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeArchiveSnapshot(),
-                to: archiveURL,
-                options: ScanArchiveExportOptions(formatVersion: 5)
-            )
+            try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
             let manifestURL = archiveURL.appending(path: "manifest.json")
             try rewriteJSONObject(at: manifestURL) { object in
                 if mutation == 0 {
@@ -474,11 +409,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
         for mutation in 0...3 {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeArchiveSnapshot(),
-                to: archiveURL,
-                options: ScanArchiveExportOptions(formatVersion: 5)
-            )
+            try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
             let manifestURL = archiveURL.appending(path: "manifest.json")
             try rewriteJSONObject(at: manifestURL) { object in
                 switch mutation {
@@ -515,11 +446,7 @@ struct ScanArchiveServiceTests {
     func testVersionFiveImportVerifiesWarningsChecksum() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: ScanArchiveExportOptions(formatVersion: 5)
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
         let warningsURL = archiveURL.appending(path: "warnings.json")
         let originalData = try Data(contentsOf: warningsURL)
         let originalText = String(decoding: originalData, as: UTF8.self)
@@ -542,19 +469,11 @@ struct ScanArchiveServiceTests {
     func testVersionFiveDecodedTopologyLimitAppliesAfterDecompression() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: ScanArchiveExportOptions(formatVersion: 5)
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
         let manifest = try readManifest(from: archiveURL)
         let topologyURL = try archiveURL.appending(path: #require(manifest.sections.topology))
         let oversizedDecodedData = Data(repeating: 0x20, count: 128 * 1_024)
-        let checksum = try writeSection(
-            oversizedDecodedData,
-            to: topologyURL,
-            encoding: .lzfse
-        )
+        let checksum = try writeCompressedSection(oversizedDecodedData, to: topologyURL)
         try rewriteManifestChecksum(checksum, key: "topology", in: archiveURL)
         try rewriteManifestByteCount(
             Int64(try topologyURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0),
@@ -574,19 +493,11 @@ struct ScanArchiveServiceTests {
     func testVersionFiveDecodedNodeLineLimitAppliesAfterDecompression() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: ScanArchiveExportOptions(formatVersion: 5)
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 5)
         let manifest = try readManifest(from: archiveURL)
         let nodesURL = archiveURL.appending(path: manifest.sections.nodes)
         let oversizedDecodedLine = Data(repeating: 0x7B, count: 2 * 1_024 * 1_024)
-        let checksum = try writeSection(
-            oversizedDecodedLine,
-            to: nodesURL,
-            encoding: .lzfse
-        )
+        let checksum = try writeCompressedSection(oversizedDecodedLine, to: nodesURL)
         try rewriteManifestChecksum(checksum, key: "nodes", in: archiveURL)
         try rewriteManifestByteCount(
             Int64(try nodesURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0),
@@ -628,11 +539,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: versionFourOptions(appVersion: "Tests")
-        )
+        try OlderArchiveWriter.write(snapshot, to: archiveURL, formatVersion: 4)
         let inOrder = try await service.importSnapshot(from: archiveURL).snapshot
 
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
@@ -650,7 +557,7 @@ struct ScanArchiveServiceTests {
 
         let topologyURL = archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
         let topology = try JSONDecoder().decode(
-            ScanArchiveTopology.self,
+            OlderArchiveWriter.Topology.self,
             from: Data(contentsOf: topologyURL)
         )
         let lastOrdinal = nodeLines.count - 1
@@ -661,7 +568,7 @@ struct ScanArchiveServiceTests {
                 }
         )
         try encodeArchiveJSON(
-            ScanArchiveTopology(
+            OlderArchiveWriter.Topology(
                 rootOrdinal: lastOrdinal - topology.rootOrdinal,
                 childOrdinalsByOrdinal: reversedChildren
             ),
@@ -683,9 +590,9 @@ struct ScanArchiveServiceTests {
         let root = makeTestSummarizedDirectoryNode(id: "/scan", name: "scan", size: 4096, descendantFileCount: 7)
         let snapshot = makeTestSnapshot(root: root, store: FileTreeStore(root: root))
         let service = ScanArchiveService()
-        let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
+        let archiveURL = try makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
         try encodeArchiveJSON(
-            ScanArchiveTopology(rootOrdinal: 0, childOrdinalsByOrdinal: ["0": []]),
+            OlderArchiveWriter.Topology(rootOrdinal: 0, childOrdinalsByOrdinal: ["0": []]),
             to: archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
         )
 
@@ -698,7 +605,7 @@ struct ScanArchiveServiceTests {
     func testImportSupportsLegacyVersionThreeFullPathNodes() async throws {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
-        let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: true)
+        let archiveURL = try makeUncompressedArchive(snapshot: snapshot, legacy: true)
 
         let result = try await service.importSnapshot(from: archiveURL)
 
@@ -876,11 +783,7 @@ struct ScanArchiveServiceTests {
 
         for field in fields {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeArchiveSnapshot(),
-                to: archiveURL,
-                options: versionFourOptions()
-            )
+            try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
             let statsURL = archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)
             try rewriteJSONObject(at: statsURL) { object in
                 object[field] = -1
@@ -906,11 +809,7 @@ struct ScanArchiveServiceTests {
     func testPreviewAndImportRejectOversizedStatsBeforeDecoding() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
         let statsURL = archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)
         try Data(repeating: 0x20, count: (256 * 1_024) + 1).write(to: statsURL, options: [.atomic])
 
@@ -933,11 +832,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsOversizedTopologyBeforeDecoding() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
         let topologyURL = archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
         try Data(repeating: 0x20, count: 128 * 1_024).write(to: topologyURL, options: [.atomic])
 
@@ -953,11 +848,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsOversizedWarningsBeforeDecoding() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
         let warningsURL = archiveURL.appending(path: "warnings.json", directoryHint: .notDirectory)
         try Data(repeating: 0x20, count: 192 * 1_024).write(to: warningsURL, options: [.atomic])
 
@@ -1014,28 +905,6 @@ struct ScanArchiveServiceTests {
         } catch ScanArchiveError.nodes(let detail) {
             #expect(detail.contains("manifest expected"))
         }
-    }
-
-    @Test
-    func testExportWritesOrdinalTopology() async throws {
-        let service = ScanArchiveService()
-        let snapshot = makeArchiveSnapshot()
-        let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: versionFourOptions()
-        )
-
-        let topologyURL = archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
-        let topologyData = try Data(contentsOf: topologyURL)
-        let topologyObject = try #require(JSONSerialization.jsonObject(with: topologyData) as? [String: Any])
-        let childMap = try #require(topologyObject["c"] as? [String: Any])
-        let encodedTopology = try #require(String(data: topologyData, encoding: .utf8))
-
-        #expect(topologyObject["r"] as? Int == 0)
-        #expect(childMap["0"] as? [Int] != nil)
-        #expect(!(encodedTopology.contains("/archive")))
     }
 
     @Test
@@ -1151,8 +1020,8 @@ struct ScanArchiveServiceTests {
         }
     }
 
-    @Test(arguments: [5, 6])
-    func testCancelledExportKeepsExistingArchiveAndRemovesTemporaryPackage(formatVersion: Int) async throws {
+    @Test
+    func testCancelledExportKeepsExistingArchiveAndRemovesTemporaryPackage() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
         let originalSnapshot = makeArchiveSnapshot()
@@ -1176,7 +1045,6 @@ struct ScanArchiveServiceTests {
                 to: archiveURL,
                 options: ScanArchiveExportOptions(
                     appVersion: "Cancelled",
-                    formatVersion: formatVersion,
                     progressReporter: progressReporter
                 )
             )
@@ -1223,11 +1091,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsNodesChecksumMismatch() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
         let handle = try FileHandle(forWritingTo: nodesURL)
@@ -1247,11 +1111,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsMissingNodeSectionAsArchiveError() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
         try FileManager.default.removeItem(at: archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory))
 
         do {
@@ -1296,7 +1156,7 @@ struct ScanArchiveServiceTests {
     @Test(arguments: [false, true])
     func testImportRejectsMissingNodeRecords(legacy: Bool) async throws {
         let service = ScanArchiveService()
-        let archiveURL = try await makeUncompressedArchive(snapshot: makeArchiveSnapshot(), legacy: legacy)
+        let archiveURL = try makeUncompressedArchive(snapshot: makeArchiveSnapshot(), legacy: legacy)
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
         let data = try Data(contentsOf: nodesURL)
         let firstRecord = Data(data.prefix { $0 != 0x0A })
@@ -1315,11 +1175,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsNodePayloadExceedingManifestCountEarly() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let checksum = try appendArchiveNode(
             [
@@ -1340,11 +1196,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsOversizedNodeLineBeforeDecoding() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let nodesURL = archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory)
         try Data(repeating: 0x7B, count: 2 * 1024 * 1024).write(to: nodesURL, options: [.atomic])
@@ -1365,15 +1217,15 @@ struct ScanArchiveServiceTests {
         let rootKey = String(rootOrdinal)
         let firstChildOrdinal = 1
         let nodeCount = snapshot.treeStore.nodeCount
-        let cases: [(name: String, topology: ScanArchiveTopology, expectedDetail: String)] = [
+        let cases: [(name: String, topology: OlderArchiveWriter.Topology, expectedDetail: String)] = [
             (
                 "missing root",
-                ScanArchiveTopology(rootOrdinal: nodeCount, childOrdinalsByOrdinal: [:]),
+                OlderArchiveWriter.Topology(rootOrdinal: nodeCount, childOrdinalsByOrdinal: [:]),
                 "root ordinal"
             ),
             (
                 "out-of-range child",
-                ScanArchiveTopology(
+                OlderArchiveWriter.Topology(
                     rootOrdinal: rootOrdinal,
                     childOrdinalsByOrdinal: [rootKey: [nodeCount]]
                 ),
@@ -1381,7 +1233,7 @@ struct ScanArchiveServiceTests {
             ),
             (
                 "duplicate child",
-                ScanArchiveTopology(
+                OlderArchiveWriter.Topology(
                     rootOrdinal: rootOrdinal,
                     childOrdinalsByOrdinal: [rootKey: [firstChildOrdinal, firstChildOrdinal]]
                 ),
@@ -1389,7 +1241,7 @@ struct ScanArchiveServiceTests {
             ),
             (
                 "self cycle",
-                ScanArchiveTopology(
+                OlderArchiveWriter.Topology(
                     rootOrdinal: rootOrdinal,
                     childOrdinalsByOrdinal: [rootKey: [rootOrdinal]]
                 ),
@@ -1397,7 +1249,7 @@ struct ScanArchiveServiceTests {
             ),
             (
                 "unreachable",
-                ScanArchiveTopology(
+                OlderArchiveWriter.Topology(
                     rootOrdinal: rootOrdinal,
                     childOrdinalsByOrdinal: [:]
                 ),
@@ -1406,7 +1258,7 @@ struct ScanArchiveServiceTests {
         ]
 
         for testCase in cases {
-            let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
+            let archiveURL = try makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
             try encodeArchiveJSON(
                 testCase.topology,
                 to: archiveURL.appending(path: "topology.json", directoryHint: .notDirectory)
@@ -1427,11 +1279,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsNodePathMismatch() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let checksum = try rewriteArchiveNodes(in: archiveURL) { node in
             if archiveNodeName(node) == "hard-link-a.bin" {
@@ -1453,11 +1301,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
         for component in ["..", "unsafe\0name"] {
             let archiveURL = try makeTemporaryArchiveURL()
-            _ = try await service.export(
-                snapshot: makeArchiveSnapshot(),
-                to: archiveURL,
-                options: versionFourOptions()
-            )
+            try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
             let checksum = try rewriteArchiveNodes(in: archiveURL) { node in
                 if archiveNodeName(node) == "hard-link-a.bin" {
@@ -1503,11 +1347,7 @@ struct ScanArchiveServiceTests {
     func testImportRejectsChildOutsideParentPath() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let newID = "/tmp/other.txt"
         let checksum = try rewriteArchiveNodes(in: archiveURL) { node in
@@ -1589,7 +1429,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
 
         for legacy in [false, true] {
-            let archiveURL = try await makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
+            let archiveURL = try makeUncompressedArchive(snapshot: snapshot, legacy: legacy)
 
             do {
                 _ = try await service.importSnapshot(from: archiveURL)
@@ -1653,11 +1493,7 @@ struct ScanArchiveServiceTests {
     func testImportRepairsMismatchedStatsAndRecordsWarning() async throws {
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: makeArchiveSnapshot(),
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(makeArchiveSnapshot(), to: archiveURL, formatVersion: 4)
 
         let statsURL = archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)
         try rewriteJSONObject(at: statsURL) { object in
@@ -1683,7 +1519,7 @@ struct ScanArchiveServiceTests {
         }
         let service = ScanArchiveService()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(snapshot: snapshot([file, addedFile]), to: archiveURL, options: versionFourOptions())
+        try OlderArchiveWriter.write(snapshot([file, addedFile]), to: archiveURL, formatVersion: 4)
         try rewriteJSONObject(at: archiveURL.appending(path: "stats.json", directoryHint: .notDirectory)) { object in
             object["totalAllocatedSize"] = 1
         }
@@ -1730,11 +1566,7 @@ struct ScanArchiveServiceTests {
         let service = ScanArchiveService()
         let snapshot = makeArchiveSnapshot()
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: versionFourOptions()
-        )
+        try OlderArchiveWriter.write(snapshot, to: archiveURL, formatVersion: 4)
         let expectedFolder = try #require(snapshot.treeStore.node(id: "/archive/folder"))
 
         let checksum = try rewriteArchiveNodes(in: archiveURL) { node in
@@ -1776,28 +1608,17 @@ struct ScanArchiveServiceTests {
         return directoryURL.appending(path: "Export.radixscan", directoryHint: .isDirectory)
     }
 
-    private func versionFourOptions(
-        appVersion: String? = nil,
-        progressReporter: ScanArchiveProgressReporter? = nil
-    ) -> ScanArchiveExportOptions {
-        ScanArchiveExportOptions(
-            appVersion: appVersion,
-            formatVersion: 4,
-            progressReporter: progressReporter
-        )
-    }
-
     private func exportAndImport(
         _ snapshot: ScanSnapshot,
         formatVersion: Int,
         service: ScanArchiveService
     ) async throws -> ScanSnapshot {
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: ScanArchiveExportOptions(formatVersion: formatVersion)
-        )
+        if formatVersion == ScanArchiveService.currentFormatVersion {
+            _ = try await service.export(snapshot: snapshot, to: archiveURL)
+        } else {
+            try OlderArchiveWriter.write(snapshot, to: archiveURL, formatVersion: formatVersion)
+        }
         return try await service.importSnapshot(from: archiveURL).snapshot
     }
 
@@ -1864,20 +1685,9 @@ struct ScanArchiveServiceTests {
         )
     }
 
-    private func writeSection(
-        _ data: Data,
-        to url: URL,
-        encoding: ScanArchiveSectionEncoding
-    ) throws -> String {
-        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
-        var writer = try ScanArchiveSectionWriter(
-            fileHandle: handle,
-            encoding: encoding
-        )
-        try writer.append(data)
-        return try writer.finish()
+    private func writeCompressedSection(_ data: Data, to url: URL) throws -> String {
+        try OlderArchiveWriter.compressed(data).write(to: url)
+        return OlderArchiveWriter.checksum(data)
     }
 
     private func rewriteManifestChecksum(
@@ -2173,39 +1983,9 @@ struct ScanArchiveServiceTests {
         }
     }
 
-    private func legacyNodeData(for snapshot: ScanSnapshot) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        var data = Data()
-        for nodeID in snapshot.treeStore.indexedNodeIDs() {
-            let node = try #require(snapshot.treeStore.node(id: nodeID))
-            data.append(try encoder.encode(ScanArchiveNode(node)))
-            data.append(Data("\n".utf8))
-        }
-        return data
-    }
-
-    private func makeUncompressedArchive(snapshot: ScanSnapshot, legacy: Bool) async throws -> URL {
+    private func makeUncompressedArchive(snapshot: ScanSnapshot, legacy: Bool) throws -> URL {
         let archiveURL = try makeTemporaryArchiveURL()
-        _ = try await ScanArchiveService().export(snapshot: snapshot, to: archiveURL, options: versionFourOptions())
-        guard legacy else { return archiveURL }
-
-        let nodeData = try legacyNodeData(for: snapshot)
-        try nodeData.write(
-            to: archiveURL.appending(path: "nodes.jsonl", directoryHint: .notDirectory),
-            options: [.atomic]
-        )
-        let checksum = Data(SHA256.hash(data: nodeData)).base64EncodedString()
-        let manifestURL = archiveURL.appending(path: "manifest.json", directoryHint: .notDirectory)
-        try rewriteJSONObject(at: manifestURL) { object in
-            object["formatVersion"] = 3
-            var createdBy = object["createdBy"] as? [String: Any] ?? [:]
-            createdBy["swiftSchema"] = "ScanArchiveV3"
-            object["createdBy"] = createdBy
-            var integrity = object["integrity"] as? [String: Any] ?? [:]
-            integrity["nodes"] = checksum
-            object["integrity"] = integrity
-        }
+        try OlderArchiveWriter.write(snapshot, to: archiveURL, formatVersion: legacy ? 3 : 4)
         return archiveURL
     }
 
