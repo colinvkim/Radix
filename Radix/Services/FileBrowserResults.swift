@@ -56,15 +56,20 @@ enum FileBrowserResults {
         let preparedQuery = query.prepared()
         return try nodes.withUnsafeBufferPointer { nodes in
             guard let base = nodes.baseAddress else { return [] }
-            let records = FileNodeRecords(nodes)
-            let matches = if preparedQuery.hasText {
-                try FileSearchIndex(records: records, folding: SearchFolding(), cancellation: cancellation)
-                    .matches(for: preparedQuery, in: records, cancellation: cancellation)
-            } else {
-                nodes.indices.filter { preparedQuery.matchesMetadata(of: records[$0]) }.map { UInt32($0) }
+            // Checked first, because reading names and paths takes much longer.
+            var matches = nodes.indices.compactMap { offset in
+                preparedQuery.matchesMetadata(of: base + offset) ? FileTreeNodeIndex(rawValue: UInt32(offset)) : nil
+            }
+            if preparedQuery.hasText, !matches.isEmpty {
+                matches = try matches.withUnsafeBufferPointer { candidates in
+                    let records = FileNodeRecords(base: base, indices: candidates)
+                    return try FileSearchIndex(records: records, folding: SearchFolding(), cancellation: cancellation)
+                        .matches(for: preparedQuery, in: records, cancellation: cancellation)
+                        .map { candidates[Int($0)] }
+                }
             }
             guard !matches.isEmpty else { return [] }
-            return try matches.map { FileTreeNodeIndex(rawValue: $0) }.withUnsafeBufferPointer { matches in
+            return try matches.withUnsafeBufferPointer { matches in
                 try FileNodeSorting.sortedOffsets(
                     of: FileNodeRecords(base: base, indices: matches),
                     sortOrder: sortOrder,

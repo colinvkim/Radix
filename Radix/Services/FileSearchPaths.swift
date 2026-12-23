@@ -60,7 +60,9 @@ nonisolated struct FileSearchPaths: Sendable {
                 }
             }
         }
-        guard isJoined, hasPath(node, equalTo: &id) else { return false }
+        // In an ID that ends with "/", that can still be part of a longer character.
+        guard isJoined, parentID.utf8.last != 0x2F || parentID.hasSuffix("/"),
+              hasPath(node, equalTo: &id) else { return false }
         // Between ASCII characters, a "/" is always a character by itself.
         let prefix = parentPathPrefix(for: parentID)
         let isAfterASCII = prefix.utf8.last.map { $0 < 0x80 } ?? true
@@ -150,6 +152,9 @@ nonisolated struct FileSearchPathQuery: Sendable {
     private let whole: PathPattern
     private let parent: PathPattern
     private let namePrefix: String
+    /// The prefix as plain names have it. Some characters outside ASCII are canonically
+    /// equivalent to one in it.
+    private let plainNamePrefix: [UInt8]
 
     /// The text must contain a "/". Without `paths`, this builds the path of every record.
     init(_ text: String, paths: FileSearchPaths?) {
@@ -162,6 +167,7 @@ nonisolated struct FileSearchPathQuery: Sendable {
         whole = PathPattern(alphabet.symbols(of: text))
         parent = PathPattern(alphabet.symbols(of: parentText))
         namePrefix = String(text.unicodeScalars[separator...].dropFirst())
+        plainNamePrefix = Array(namePrefix.precomposedStringWithCanonicalMapping.utf8)
     }
 
     func markMatches(
@@ -177,7 +183,7 @@ nonisolated struct FileSearchPathQuery: Sendable {
             if position.isMultiple(of: 256) { try cancellation.check() }
             guard !isMatch[position] else { continue }
             guard let parentOffset = parentOffset(of: offset) else {
-                isMatch[position] = SearchNormalizer.normalize(records[offset].pointee.url.path).contains(text)
+                isMatch[position] = matches(completePath: records[offset].pointee.url.path)
                 continue
             }
             let progress = progress(at: parentOffset, of: index, records: records, memo: &memo)
@@ -185,10 +191,29 @@ nonisolated struct FileSearchPathQuery: Sendable {
                 isMatch[position] = true
             } else if parent.isComplete(progress.parent) {
                 isMatch[position] = chunk.traits[position].hasPlainName
-                    ? chunk.text[chunk.nameRange(at: position)].starts(with: namePrefix.utf8)
+                    ? chunk.text[chunk.nameRange(at: position)].starts(with: plainNamePrefix)
                     : chunk.otherName(at: position).hasPrefix(namePrefix)
             }
         }
+    }
+
+    /// Folding can join a "/" with the character before it. To match like the paths
+    /// that are followed from parent to child, this folds each part by itself.
+    private func matches(completePath path: String) -> Bool {
+        guard paths != nil, let separator = path.lastIndex(of: "/"),
+              separator == path.unicodeScalars.lastIndex(of: "/") else {
+            return SearchNormalizer.normalize(path).contains(text)
+        }
+        var progress = Progress()
+        for (offset, component) in path[..<separator].split(separator: "/", omittingEmptySubsequences: false).enumerated() {
+            if offset > 0 { advance(&progress, by: 0x2F) }
+            for symbol in alphabet.symbols(of: SearchNormalizer.normalize(String(component))) {
+                advance(&progress, by: symbol)
+            }
+        }
+        return whole.isComplete(progress.whole)
+            || parent.isComplete(progress.parent)
+            && SearchNormalizer.normalize(String(path[separator...].dropFirst())).hasPrefix(namePrefix)
     }
 
     private func parentOffset(of offset: Int) -> Int? {
@@ -278,12 +303,15 @@ nonisolated private struct PathAlphabet: Sendable {
     private var symbolsByCharacter: [Character: UInt32] = [:]
 
     init(_ texts: [String]) {
-        for character in texts.joined() where symbolsByCharacter[character] == nil {
-            // Some characters outside ASCII are canonically equivalent to one in it.
-            let composed = String(character).precomposedStringWithCanonicalMapping.utf8
-            symbolsByCharacter[character] = composed.count == 1
-                ? UInt32(composed.first!)
-                : 0x80 + UInt32(symbolsByCharacter.count)
+        // One text at a time, because joining them could join characters.
+        for text in texts {
+            for character in text where symbolsByCharacter[character] == nil {
+                // Some characters outside ASCII are canonically equivalent to one in it.
+                let composed = String(character).precomposedStringWithCanonicalMapping.utf8
+                symbolsByCharacter[character] = composed.count == 1
+                    ? UInt32(composed.first!)
+                    : 0x80 + UInt32(symbolsByCharacter.count)
+            }
         }
     }
 

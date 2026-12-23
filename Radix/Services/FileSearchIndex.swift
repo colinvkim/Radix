@@ -6,6 +6,7 @@ import Foundation
 /// search compares bytes. Every other name is matched as a `String`.
 nonisolated struct FileSearchIndex: Sendable {
     static let chunkSize = 32_768
+    private static let batchSize = 256
 
     struct Chunk: Sendable {
         /// Folded names, each followed by a line feed. Names that are not plain are empty.
@@ -39,13 +40,15 @@ nonisolated struct FileSearchIndex: Sendable {
             size: Self.chunkSize,
             cancellation: cancellation
         ) { range in
-            folding.bytes.withUnsafeBufferPointer { foldedBytes in
+            try folding.bytes.withUnsafeBufferPointer { foldedBytes in
                 var chunk = Chunk()
                 chunk.text.reserveCapacity(range.count * 24)
                 chunk.ends.reserveCapacity(range.count)
                 chunk.traits.reserveCapacity(range.count)
-                for offset in range {
-                    Self.append(records[offset], to: &chunk, foldedBytes: foldedBytes)
+                for start in stride(from: range.lowerBound, to: range.upperBound, by: Self.batchSize) {
+                    try cancellation.check()
+                    let batch = start..<min(start + Self.batchSize, range.upperBound)
+                    Self.append(batch, of: records, to: &chunk, foldedBytes: foldedBytes)
                 }
                 return chunk
             }
@@ -53,15 +56,42 @@ nonisolated struct FileSearchIndex: Sendable {
     }
 
     private static func append(
-        _ record: UnsafePointer<FileNodeRecord>,
+        _ batch: Range<Int>,
+        of records: FileNodeRecords,
         to chunk: inout Chunk,
         foldedBytes: UnsafeBufferPointer<UInt8>
     ) {
+        let otherNames = batch.compactMap { offset -> String? in
+            var name = records[offset].displayName
+            let isPlain = name.withUTF8 { $0.allSatisfy { foldedBytes[Int($0)] != SearchFolding.notPlain } }
+            return isPlain ? nil : name
+        }
+        var foldedNames = SearchNormalizer.normalize(otherNames).makeIterator()
+        for offset in batch {
+            let record = records[offset]
+            if !append(record.displayName, to: &chunk, foldedBytes: foldedBytes) {
+                // Most accented names are plain once folded.
+                let name = foldedNames.next()!
+                if !append(name, to: &chunk, foldedBytes: foldedBytes) {
+                    chunk.otherNames.append((chunk.ends.count, name))
+                }
+            }
+            let isPlain = chunk.otherNames.last?.position != chunk.ends.count
+            chunk.text.append(0x0A)
+            chunk.ends.append(UInt32(chunk.text.count))
+            chunk.traits.append(Traits(kindLabel: record.kindLabel, hasPlainName: isPlain))
+        }
+    }
+
+    /// Adds the name to the text if it is plain.
+    private static func append(
+        _ name: String,
+        to chunk: inout Chunk,
+        foldedBytes: UnsafeBufferPointer<UInt8>
+    ) -> Bool {
         let start = chunk.text.count
-        var name = record.displayName
+        var name = name
         let isPlain = name.withUTF8 { name in
-            // Keeps the text of a chunk below 4 GB, whatever an archive contains.
-            guard name.count <= UInt16.max else { return false }
             for byte in name {
                 let folded = foldedBytes[Int(byte)]
                 guard folded != SearchFolding.notPlain else { return false }
@@ -69,13 +99,8 @@ nonisolated struct FileSearchIndex: Sendable {
             }
             return true
         }
-        if !isPlain {
-            chunk.text.removeLast(chunk.text.count - start)
-            chunk.otherNames.append((chunk.ends.count, SearchNormalizer.normalize(name)))
-        }
-        chunk.text.append(0x0A)
-        chunk.ends.append(UInt32(chunk.text.count))
-        chunk.traits.append(Traits(kindLabel: record.kindLabel, hasPlainName: isPlain))
+        if !isPlain { chunk.text.removeLast(chunk.text.count - start) }
+        return isPlain
     }
 
     // MARK: - Matching

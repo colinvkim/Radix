@@ -5,6 +5,30 @@ enum SearchNormalizer {
         value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
+    /// The result of `normalize` for each name. Folding a short text costs mostly the
+    /// call itself, so this folds many names as one text.
+    nonisolated static func normalize(_ names: [String]) -> [String] {
+        guard names.count > 1, names.allSatisfy(isUnaffectedByPreviousLine) else {
+            return names.map { normalize($0) }
+        }
+        let folded = normalize(names.joined(separator: "\n")).utf8
+            .split(separator: 0x0A, omittingEmptySubsequences: false)
+        guard folded.count == names.count else { return names.map { normalize($0) } }
+        return folded.map { String(Substring($0)) }
+    }
+
+    /// Whether the name is a single line that starts with a character of its own.
+    private nonisolated static func isUnaffectedByPreviousLine(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first else { return true }
+        if first.value >= 0x80 {
+            switch first.properties.generalCategory {
+            case .nonspacingMark, .spacingMark, .enclosingMark, .format: return false
+            default: break
+            }
+        }
+        return !name.utf8.contains { $0 == 0x0A || $0 == 0x0D }
+    }
+
     nonisolated static func queryIncludesPath(_ query: String) -> Bool {
         query.contains("/") || query.contains("\\")
     }

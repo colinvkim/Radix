@@ -18,7 +18,10 @@ nonisolated struct FileNodeList: RandomAccessCollection, Sendable {
 
     /// The indices must belong to the store and be unique.
     init(_ nodeIndices: [FileTreeNodeIndex], in treeStore: FileTreeStore) {
-        rows = .nodes(nodeIndices, in: treeStore)
+        // A few rows should not keep a whole scan in memory after another one opens.
+        rows = nodeIndices.count > 512
+            ? .nodes(nodeIndices, in: treeStore)
+            : .records(nodeIndices.map { treeStore.node(at: $0)! })
         count = nodeIndices.count
     }
 

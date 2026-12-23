@@ -10,7 +10,7 @@ struct FileSearchReferenceTests {
         "a", "A", "ab", "B", "b", "file", "older", "Z", "z", "0", "1", "02", "10", "2", ".", "-", "_", " ", "~",
     ]
     private static let unusualPieces = [
-        "é", "e\u{301}", "ö", "한", "\u{1112}\u{1161}\u{11AB}", "ß", "ﬁ", "İ", "ı", "Σ", "ς", "\u{212A}",
+        "é", "e\u{301}", "ö", "한", "\u{1112}\u{1161}\u{11AB}", "ß", "ﬁ", "İ", "ı", "Σ", "ς", "\u{212A}", "\u{037E}",
         "\u{200D}", "\u{034F}", "\u{FE0F}", "👩‍💻", "👍🏽", "\r", "\n", "\\", "%41", "#", ";", "\t",
         "12345678901234567890",
     ]
@@ -116,17 +116,47 @@ struct FileSearchReferenceTests {
     func testSeparatorThatFoldingJoinsStillMatches() async throws {
         let child = makeTestFileNode(id: "/root/a\u{0600}\u{0301}/x", name: "x")
         let accented = makeTestFileNode(id: "/root/a\u{0600}\u{0301}/xé", name: "xé")
-        let folder = makeTestDirectoryNode(id: "/root/a\u{0600}\u{0301}", name: "a\u{0600}\u{0301}", children: [child, accented])
+        let renamed = makeTestFileNode(id: "/root/a\u{0600}\u{0301}/xy", name: "other")
+        let folder = makeTestDirectoryNode(id: "/root/a\u{0600}\u{0301}", name: "a\u{0600}\u{0301}", children: [child, accented, renamed])
         let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder])
-        let store = FileTreeStore(root: root, childrenByID: [root.id: [folder], folder.id: [child, accented]])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: [folder], folder.id: [child, accented, renamed]])
 
         for (text, expected) in [
-            ("/x", [child, accented]), ("/xé", [accented]), ("/a\u{0600}\u{0301}/x", [child, accented]),
+            ("/x", [child, accented, renamed]), ("/xé", [accented]),
+            ("/a\u{0600}\u{0301}/x", [child, accented, renamed]),
         ] {
             let results = try await FileSearchService().search(
                 snapshotID: UUID(), treeStore: store, query: FileBrowserQuery(text: text), sortOrder: []
             )
             #expect(Set(results.map(\.id)) == Set(expected.map(\.id)), "\(text.debugDescription)")
+        }
+    }
+
+    /// Two regional indicators in a row are one character, a flag.
+    @Test
+    func testCharactersThatJoinAcrossTheSeparatorDoNotMatchOthers() async throws {
+        let child = makeTestFileNode(id: "/🇨/猫/x", name: "x")
+        let cat = makeTestDirectoryNode(id: "/🇨/猫", name: "猫", children: [child])
+        let folder = makeTestDirectoryNode(id: "/🇨", name: "🇨", children: [cat])
+        let root = makeTestDirectoryNode(id: "/", name: "/", children: [folder])
+        let store = FileTreeStore(root: root, childrenByID: ["/": [folder], folder.id: [cat], cat.id: [child]])
+
+        for (text, expected) in [("🇨/🇦", []), ("🇨/猫", [cat, child])] {
+            let results = try await FileSearchService().search(
+                snapshotID: UUID(), treeStore: store, query: FileBrowserQuery(text: text), sortOrder: []
+            )
+            #expect(Set(results.map(\.id)) == Set(expected.map(\.id)), "\(text)")
+        }
+    }
+
+    @Test(arguments: 0..<4)
+    func testNamesFoldTogetherLikeAlone(seed: UInt64) {
+        var random = SplitMix(state: seed)
+        for _ in 0..<200 {
+            let names = (0..<20).map { _ in Self.randomText(maximumPieceCount: 3, using: &random) }
+                .filter { seed.isMultiple(of: 2) || !$0.contains { $0.isNewline } }
+            let folded = SearchNormalizer.normalize(names)
+            #expect(folded.map { Array($0.utf8) } == names.map { Array(SearchNormalizer.normalize($0).utf8) })
         }
     }
 
