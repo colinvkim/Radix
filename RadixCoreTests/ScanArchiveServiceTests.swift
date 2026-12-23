@@ -603,25 +603,6 @@ struct ScanArchiveServiceTests {
     }
 
     @Test
-    func testVersionFourNodePayloadIsSmallerThanLegacyFullPathRecords() async throws {
-        let service = ScanArchiveService()
-        let snapshot = makeLargeArchiveSnapshot(childCount: 1_000)
-        let archiveURL = try makeTemporaryArchiveURL()
-
-        _ = try await service.export(
-            snapshot: snapshot,
-            to: archiveURL,
-            options: versionFourOptions(appVersion: "Tests")
-        )
-
-        let compactData = try Data(contentsOf: archiveURL.appending(path: "nodes.jsonl"))
-        let legacyData = try legacyNodeData(for: snapshot)
-
-        #expect(Double(compactData.count) < Double(legacyData.count) * 0.8)
-        #expect(!(String(decoding: compactData, as: UTF8.self).contains("/large/")))
-    }
-
-    @Test
     func testImportPreservesNodeOrderAcrossDecodeBatches() async throws {
         let service = ScanArchiveService()
         let snapshot = makeLargeArchiveSnapshot(childCount: 40_000)

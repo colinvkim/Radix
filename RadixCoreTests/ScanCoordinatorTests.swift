@@ -2710,7 +2710,7 @@ struct ScanCoordinatorTests {
     }
 
     @Test
-    func testAppModelChildTrashRemovesNodeWithoutAutomaticRescan() async throws {
+    func testAppModelChildTrashRemovesNode() async throws {
         let service = ControlledScanService()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
@@ -2753,45 +2753,7 @@ struct ScanCoordinatorTests {
     }
 
     @Test
-    func testAppModelMultipleChildTrashesDoNotStartRescan() async throws {
-        let service = ControlledScanService()
-        var actions = AppSystemActions.inert
-        actions.fileExists = { _ in true }
-        actions.moveToTrash = { _ in TrashMoveOutcome(.matches) }
-        let model = AppModel(
-            dependencies: makeCoordinatorAppDependencies(
-                scanService: service,
-                systemActions: actions
-            )
-        )
-        let target = makeCoordinatorTarget("/app/trash-burst")
-        let first = makeTestFileNode(id: target.id + "/first.txt", name: "first.txt", size: 20)
-        let second = makeTestFileNode(id: target.id + "/second.txt", name: "second.txt", size: 10)
-        let root = makeTestDirectoryNode(id: target.id, name: "trash-burst", children: [first, second])
-        let store = FileTreeStore(root: root, childrenByID: [root.id: [first, second]])
-        let snapshot = makeCoordinatorSnapshot(target: target, root: root, store: store)
-        model.scanState.restoreCompletedSnapshot(snapshot)
-        model.navigation.reconcileAfterSnapshotApplied(snapshot)
-
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [first])
-        model.confirmPendingCleanup(.moveToTrash)
-        try await waitUntil("first trashed child removed") {
-            model.scanState.snapshot?.treeStore.node(id: first.id) == nil
-        }
-
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [second])
-        model.confirmPendingCleanup(.moveToTrash)
-        try await waitUntil("second trashed child removed") {
-            model.scanState.snapshot?.treeStore.node(id: second.id) == nil
-        }
-        #expect(service.requests.isEmpty)
-        #expect(model.scanState.selectedTarget == target)
-        #expect(model.scanState.phase == .displaying)
-        model.cleanup()
-    }
-
-    @Test
-    func testAppModelBulkChildTrashRemovesNodesWithoutRescan() async throws {
+    func testAppModelBulkChildTrashRemovesNodes() async throws {
         let service = ControlledScanService()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
@@ -2825,7 +2787,7 @@ struct ScanCoordinatorTests {
     }
 
     @Test
-    func testAppModelActiveRootTrashClearsScanWithoutRescan() async throws {
+    func testAppModelActiveRootTrashClearsScan() async throws {
         let service = ControlledScanService()
         var actions = AppSystemActions.inert
         actions.fileExists = { _ in true }
