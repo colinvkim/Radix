@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 
 @testable import RadixCore
 
@@ -129,21 +130,26 @@ struct FileSearchReferenceTests {
         }
     }
 
+    /// Cancels in the middle of sorting the first parts, each of which takes about
+    /// 100,000 comparisons.
     @Test
-    func testSortingStopsSoonAfterCancellation() async throws {
-        let nodes = (0..<150_000).map { makeTestFileNode(id: "/root/\($0 % 977)/\($0)", name: "\($0 % 977)") }
-        let sortOrder = [FileNodeTableComparator(field: .name)]
-        let clock = ContinuousClock()
-        let fullDuration = try clock.measure { _ = try FileBrowserResults.sorted(nodes, sortOrder: sortOrder) }
+    func testParallelSortStopsSoonAfterCancellation() {
+        var numbers = (0..<150_000).map { $0 &* 7_919 % 150_001 }
         let cancellation = ParallelCancellation()
-        let task = Task.detached {
-            _ = #expect(throws: CancellationError.self) {
-                try FileBrowserResults.sorted(nodes, sortOrder: sortOrder, cancellation: cancellation)
+        let comparisonCount = OSAllocatedUnfairLock(initialState: 0)
+
+        #expect(throws: CancellationError.self) {
+            try ParallelWork.sort(&numbers, cancellation: cancellation) { lhs, rhs in
+                let count = comparisonCount.withLock { count in
+                    count += 1
+                    return count
+                }
+                if count == 1_000 { cancellation.cancel() }
+                return lhs < rhs
             }
         }
-        try await Task.sleep(for: fullDuration / 4)
-        cancellation.cancel()
-        await task.value
+
+        #expect(comparisonCount.withLock { $0 } < 50_000)
     }
 
     // MARK: - Reference
