@@ -181,23 +181,14 @@ nonisolated final class IncrementalScanService: ScanEventStreaming, Sendable {
             filesOpenForWriting: filesOpenForWriting
         ) { progress in
             var metrics = ScanMetrics()
-            switch progress {
-            case .reading(let path, let completed, let total):
-                metrics.currentPath = path
-                metrics.discoveredItems = total
-                metrics.completedItems = completed
-                metrics.directoriesVisited = completed
-                // Updating the tree takes about as long as reading the folders.
-                metrics.progressFraction = Double(completed) / Double(max(total, 1)) * 0.5
-            case .updatingTree(let readFolderCount):
-                metrics.directoriesVisited = readFolderCount
-                metrics.currentPath = String(
-                    localized: "Summarizing results…",
-                    comment: "Progress text shown while a scan is finalizing."
-                )
-                metrics.progressFraction = 0.5
-                metrics.isFinalizing = true
-            }
+            metrics.filesVisited = progress.filesRead
+            metrics.directoriesVisited = progress.foldersRead
+            metrics.progressFraction = progress.fraction
+            metrics.isFinalizing = progress.isUpdatingTree
+            metrics.currentPath = progress.isUpdatingTree ? String(
+                localized: "Summarizing results…",
+                comment: "Progress text shown while a scan is finalizing."
+            ) : progress.path
             continuation.yield(.progress(metrics))
         }
 

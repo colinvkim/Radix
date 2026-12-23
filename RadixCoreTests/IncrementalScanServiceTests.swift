@@ -854,7 +854,7 @@ struct IncrementalScanServiceTests {
 
         try assertEquivalent(incremental, full)
         #expect(incremental.incrementalCheckpoint?.eventID == 20)
-        #expect(incrementalResult.progressMetrics.map(\.directoriesVisited).max() == 1)
+        #expect(incrementalResult.progressMetrics.map(\.directoriesVisited).max() == 2)
         #expect(incrementalResult.progressMetrics.last?.progressFraction ?? 0 > 0)
     }
 
@@ -1536,9 +1536,13 @@ struct IncrementalScanServiceTests {
 
         #expect(result.executionModes == [.incremental])
         #expect(directoryCounts == directoryCounts.sorted())
-        #expect(readingProgress.map(\.progressFraction) == readingProgress.map(\.progressFraction).sorted())
+        let fractions = result.progressMetrics.map(\.progressFraction)
+        #expect(fractions == fractions.sorted())
+        #expect(fractions.last ?? 0 > 0.5)
         #expect(directoryCounts.last ?? 0 >= 2)
-        // The count stays on screen while the tree is updated.
+        #expect(readingProgress.last?.filesVisited == directoryURLs.count * 4)
+        // The counts stay on screen while the tree is updated.
+        #expect(result.progressMetrics.last?.filesVisited == readingProgress.last?.filesVisited)
         #expect(result.progressMetrics.last?.isFinalizing == true)
         #expect(result.progressMetrics.last?.directoriesVisited == directoryCounts.last)
     }

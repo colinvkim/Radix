@@ -11,12 +11,16 @@ nonisolated struct IncrementalRescan: Sendable {
         case needsFullScan(IncrementalRescanFallbackReason, diagnostic: String? = nil)
     }
 
-    enum Progress: Sendable {
-        case reading(path: String, completed: Int, total: Int)
-        case updatingTree(readFolderCount: Int)
+    struct Progress: Sendable {
+        var path = ""
+        var filesRead = 0
+        var foldersRead = 0
+        /// Updating the tree of a whole disk takes about as long as reading its changed folders.
+        var fraction = 0.0
+        var isUpdatingTree = false
     }
 
-    private enum FolderState: Sendable {
+    fileprivate enum FolderState: Sendable {
         /// `changedFolders` are folders within it that changed without an event.
         case current(FileTreeFolderUpdate, warnings: [ScanWarning], changedFolders: [FileTreeNodeIndex] = [])
         case missing
@@ -160,6 +164,7 @@ nonisolated struct IncrementalRescan: Sendable {
         var pending = folders
         var states = knownStates
         var roundCount = 0, itemCount = 0
+        var progress = Progress()
         while true {
             pending = pending.filter {
                 states[$0.key] == nil && !isInsideRescannedFolder($0.key, pending: pending, states: states)
@@ -170,7 +175,7 @@ nonisolated struct IncrementalRescan: Sendable {
             guard roundCount <= Self.maximumRoundCount, itemCount < workLimit else {
                 throw FullScanRequired(reason: .incrementalWorkTooBroad)
             }
-            let refreshed = try await refresh(pending, completedCount: states.count)
+            let refreshed = try await refresh(pending, completedCount: states.count, progress: &progress)
             pending = [:]
             for (index, state) in refreshed {
                 states[index] = state
@@ -199,8 +204,11 @@ nonisolated struct IncrementalRescan: Sendable {
                 }
             }
         }
-        reportProgress(.updatingTree(readFolderCount: states.count))
-        let updated = try tree.applying(updates, cancellation: cancellation)
+        progress.isUpdatingTree = true
+        let updated = try tree.applying(updates, cancellation: cancellation) { fraction in
+            progress.fraction = 0.5 + fraction * 0.5
+            reportProgress(progress)
+        }
         try sharedFiles.checkAllPathsAreKnown(in: updated, replacing: tree, cancellation: cancellation)
         return .updated(updated, warnings: warnings(after: states))
     }
@@ -437,7 +445,8 @@ nonisolated struct IncrementalRescan: Sendable {
 
     private func refresh(
         _ folders: [FileTreeNodeIndex: Bool],
-        completedCount: Int
+        completedCount: Int,
+        progress: inout Progress
     ) async throws -> [(FileTreeNodeIndex, FolderState)] {
         let folders = Array(folders)
         var states: [(FileTreeNodeIndex, FolderState)] = []
@@ -464,9 +473,13 @@ nonisolated struct IncrementalRescan: Sendable {
             for _ in 0..<ScanEngine.shallowRelistWorkerLimit(for: options) { addNext() }
             while let (index, path, state) = try await group.next() {
                 states.append((index, state))
-                reportProgress(.reading(
-                    path: path, completed: completedCount + states.count, total: completedCount + folders.count
-                ))
+                progress.include(state, at: path)
+                // Folders found along the way add to the total, but the bar never moves back.
+                progress.fraction = max(
+                    progress.fraction,
+                    Double(completedCount + states.count) / Double(completedCount + folders.count) * 0.5
+                )
+                reportProgress(progress)
                 addNext()
             }
         }
@@ -899,5 +912,30 @@ private nonisolated struct VolumeFiles {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fsgetpath(&buffer, buffer.count, &fileSystemID, fileID) > 0 else { return nil }
         return buffer.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+    }
+}
+
+nonisolated private extension IncrementalRescan.Progress {
+    mutating func include(_ state: IncrementalRescan.FolderState, at path: String) {
+        self.path = path
+        guard case .current(let update, _, _) = state else { return }
+        switch update {
+        case .subtree(let contents):
+            include(contents)
+        case .listing(_, let children):
+            foldersRead += 1
+            for child in children {
+                switch child {
+                case .existing: continue
+                case .node(let node): if !node.isDirectory { filesRead += 1 }
+                case .subtree(let contents): include(contents)
+                }
+            }
+        }
+    }
+
+    private mutating func include(_ contents: FileTreeStore) {
+        filesRead += contents.aggregateStats.fileCount
+        foldersRead += contents.aggregateStats.directoryCount
     }
 }

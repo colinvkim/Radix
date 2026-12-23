@@ -1731,7 +1731,8 @@ nonisolated struct FileTreeStore: Sendable {
     /// other updated folders. Shared storage is assigned again across the whole tree.
     nonisolated func applying(
         _ updates: [FileTreeNodeIndex: FileTreeFolderUpdate],
-        cancellation: ParallelCancellation
+        cancellation: ParallelCancellation,
+        reportProgress: (Double) -> Void = { _ in }
     ) throws -> FileTreeStore {
         precondition(logicalScope == nil, "Folder updates refer to the indices of an unscoped tree.")
         guard !updates.isEmpty else { return self }
@@ -1767,6 +1768,10 @@ nonisolated struct FileTreeStore: Sendable {
         ]
         while var entry = stack.popLast() {
             if nodes.count.isMultiple(of: 1_024) { try cancellation.check() }
+            if nodes.count.isMultiple(of: 65_536) {
+                // The shares of the three steps come from timing a disk with 4.7 million items.
+                reportProgress(min(Double(nodes.count) / Double(nodeRecords.count), 1) * 0.6)
+            }
             let rawIndex = UInt32(nodes.count)
             var listing: (folder: FileNodeRecord, children: [FileTreeFolderUpdate.Child])?
             if case .existing(let index) = entry.source, isUpdated.contains(index), let update = updates[index] {
@@ -1816,6 +1821,7 @@ nonisolated struct FileTreeStore: Sendable {
             if entry.isChanged { changedIndices.append(FileTreeNodeIndex(rawValue: rawIndex)) }
         }
 
+        reportProgress(0.6)
         let allocatedSizes = try allocations.allocatedSizeReplacements(
             nodeAt: { nodes[Int($0.rawValue)] },
             cancellationCheck: cancellation.check
@@ -1826,6 +1832,7 @@ nonisolated struct FileTreeStore: Sendable {
             changedIndices.append(index)
         }
 
+        reportProgress(0.75)
         // Every folder above a change needs its totals and child order again, and so
         // does an updated folder itself, whose children were listed in disk order.
         var isAffected = Array(repeating: false, count: nodes.count)
