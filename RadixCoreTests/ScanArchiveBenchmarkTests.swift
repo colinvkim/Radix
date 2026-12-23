@@ -17,57 +17,47 @@ struct ScanArchiveBenchmarkTests {
         let iterations = Self.integer(from: environment["RADIX_BENCH_ARCHIVE_ITERATIONS"], defaultValue: 3)
         let cases = Self.benchmarkCases(environment: environment)
         let service = ScanArchiveService()
-        let formatVersions =
-            environment["RADIX_BENCH_ARCHIVE_COMPARE_FORMATS"] == "1"
-            ? [4, 5, ScanArchiveService.currentFormatVersion]
-            : [ScanArchiveService.currentFormatVersion]
 
         for benchmarkCase in cases {
             let snapshot = benchmarkCase.makeSnapshot()
 
-            for formatVersion in formatVersions {
-                for iteration in 1...iterations {
-                    let archiveURL = try makeTemporaryArchiveURL(
-                        caseName: "\(benchmarkCase.name)-v\(formatVersion)",
-                        iteration: iteration
+            for iteration in 1...iterations {
+                let archiveURL = try makeTemporaryArchiveURL(
+                    caseName: benchmarkCase.name,
+                    iteration: iteration
+                )
+                let exportMeasurement = try await Self.measureMemoryAndTime {
+                    try await service.export(
+                        snapshot: snapshot,
+                        to: archiveURL,
+                        options: ScanArchiveExportOptions(appVersion: "ArchiveBenchmark")
                     )
-                    let exportMeasurement = try await Self.measureMemoryAndTime {
-                        try await service.export(
-                            snapshot: snapshot,
-                            to: archiveURL,
-                            options: ScanArchiveExportOptions(
-                                appVersion: "ArchiveBenchmark",
-                                formatVersion: formatVersion
-                            )
-                        )
-                    }
-                    let archiveSize = try Self.directoryLogicalSize(archiveURL)
-                    let sectionSizes = try Self.sectionSizes(archiveURL)
-
-                    let importMeasurement = try await Self.measureMemoryAndTime {
-                        try await service.importSnapshot(from: archiveURL)
-                    }
-
-                    let importedSnapshot = importMeasurement.value.snapshot
-                    #expect(importedSnapshot.treeStore.nodeCount == snapshot.treeStore.nodeCount)
-                    #expect(importedSnapshot.treeStore.childIDsByID == snapshot.treeStore.childIDsByID)
-                    #expect(
-                        importedSnapshot.aggregateStats.totalAllocatedSize == snapshot.aggregateStats.totalAllocatedSize
-                    )
-                    #expect(importedSnapshot.aggregateStats.fileCount == snapshot.aggregateStats.fileCount)
-
-                    print(
-                        Self.resultLine(
-                            benchmarkCase: benchmarkCase,
-                            formatVersion: formatVersion,
-                            iteration: iteration,
-                            snapshot: snapshot,
-                            export: exportMeasurement,
-                            imported: importMeasurement,
-                            archiveSize: archiveSize,
-                            sectionSizes: sectionSizes
-                        ))
                 }
+                let archiveSize = try Self.directoryLogicalSize(archiveURL)
+                let sectionSizes = try Self.sectionSizes(archiveURL)
+
+                let importMeasurement = try await Self.measureMemoryAndTime {
+                    try await service.importSnapshot(from: archiveURL)
+                }
+
+                let importedSnapshot = importMeasurement.value.snapshot
+                #expect(importedSnapshot.treeStore.nodeCount == snapshot.treeStore.nodeCount)
+                #expect(importedSnapshot.treeStore.childIDsByID == snapshot.treeStore.childIDsByID)
+                #expect(
+                    importedSnapshot.aggregateStats.totalAllocatedSize == snapshot.aggregateStats.totalAllocatedSize
+                )
+                #expect(importedSnapshot.aggregateStats.fileCount == snapshot.aggregateStats.fileCount)
+
+                print(
+                    Self.resultLine(
+                        benchmarkCase: benchmarkCase,
+                        iteration: iteration,
+                        snapshot: snapshot,
+                        export: exportMeasurement,
+                        imported: importMeasurement,
+                        archiveSize: archiveSize,
+                        sectionSizes: sectionSizes
+                    ))
             }
         }
     }
@@ -574,7 +564,6 @@ struct ScanArchiveBenchmarkTests {
 
     private static func resultLine(
         benchmarkCase: BenchmarkCase,
-        formatVersion: Int,
         iteration: Int,
         snapshot: ScanSnapshot,
         export: Measurement<ScanArchiveExportResult>,
@@ -588,7 +577,7 @@ struct ScanArchiveBenchmarkTests {
             .map { "section_\($0.key.replacingOccurrences(of: ".", with: "_"))=\($0.value)" }
             .joined(separator: " ")
         return """
-            RADIX_ARCHIVE_BENCH_RESULT case=\(benchmarkCase.name) format_version=\(formatVersion) \
+            RADIX_ARCHIVE_BENCH_RESULT case=\(benchmarkCase.name) format_version=\(ScanArchiveService.currentFormatVersion) \
             detail=\(benchmarkCase.detail) iteration=\(iteration) \
             nodes=\(snapshot.treeStore.nodeCount) files=\(snapshot.aggregateStats.fileCount) directories=\(snapshot.aggregateStats.directoryCount) \
             warnings=\(snapshot.scanWarnings.count) export=\(secondsString(export.elapsedSeconds)) import=\(secondsString(imported.elapsedSeconds)) \

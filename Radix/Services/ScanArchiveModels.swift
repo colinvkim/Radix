@@ -207,7 +207,7 @@ nonisolated struct ScanArchiveIntegrity: Codable, Sendable {
     }
 }
 
-nonisolated struct ScanArchiveNode: Codable, Sendable {
+nonisolated struct ScanArchiveNode: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id = "i"
         case path = "p"
@@ -252,36 +252,7 @@ nonisolated struct ScanArchiveNode: Codable, Sendable {
     let isSynthetic: Bool
     let isAutoSummarized: Bool
 
-    init(
-        _ node: FileNodeRecord,
-        includesLocation: Bool = true,
-        includesName: Bool = true
-    ) {
-        self.id = includesLocation ? node.id : ""
-        self.path = includesLocation && (node.isSynthetic || node.url.path != node.id)
-            ? node.url.path
-            : nil
-        self.name = includesName ? node.name : ""
-        self.isDirectory = node.isDirectory
-        self.isSymbolicLink = node.isSymbolicLink
-        self.allocatedSize = node.allocatedSize
-        self.unduplicatedAllocatedSize = node.unduplicatedAllocatedSize
-        self.dataAllocatedSize = node.dataAllocatedSize
-        self.logicalSize = node.logicalSize
-        self.descendantFileCount = node.descendantFileCount
-        self.lastModified = node.lastModified
-        self.fileIdentity = node.fileIdentity.map(ScanArchiveFileIdentity.init)
-        self.linkCount = node.linkCount
-        self.cloneIdentity = node.cloneIdentity.map(ScanArchiveCloneIdentity.init)
-        self.mayShareDataBlocks = node.mayShareDataBlocks
-        self.isPackage = node.isPackage
-        self.isAccessible = node.isAccessible
-        self.isSelfAccessible = node.isSelfAccessible
-        self.isSynthetic = node.isSynthetic
-        self.isAutoSummarized = node.isAutoSummarized
-    }
-
-    /// What a line may hold. Exports omit every value that equals its default.
+    /// What a line may hold. Values equal to their default were omitted.
     struct Fields {
         var id: String?
         var path: String?
@@ -356,69 +327,6 @@ nonisolated struct ScanArchiveNode: Codable, Sendable {
         self.init(fields, allocatedSize: try container.decode(Int64.self, forKey: .allocatedSize))
     }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        if !id.isEmpty {
-            try container.encode(id, forKey: .id)
-        }
-        if !name.isEmpty {
-            try container.encode(name, forKey: .name)
-        }
-        if let path {
-            try container.encode(path, forKey: .path)
-        }
-        if isDirectory {
-            try container.encode(true, forKey: .isDirectory)
-        }
-        if isSymbolicLink {
-            try container.encode(true, forKey: .isSymbolicLink)
-        }
-        try container.encode(allocatedSize, forKey: .allocatedSize)
-        if unduplicatedAllocatedSize != allocatedSize {
-            try container.encode(unduplicatedAllocatedSize, forKey: .unduplicatedAllocatedSize)
-        }
-        if dataAllocatedSize != unduplicatedAllocatedSize {
-            try container.encode(dataAllocatedSize, forKey: .dataAllocatedSize)
-        }
-        if logicalSize != allocatedSize {
-            try container.encode(logicalSize, forKey: .logicalSize)
-        }
-        let defaultDescendantFileCount = isDirectory ? 0 : 1
-        if descendantFileCount != defaultDescendantFileCount {
-            try container.encode(descendantFileCount, forKey: .descendantFileCount)
-        }
-        if let lastModified {
-            try container.encode(lastModified.timeIntervalSince1970, forKey: .lastModified)
-        }
-        if let fileIdentity {
-            try container.encode(fileIdentity, forKey: .fileIdentity)
-        }
-        if linkCount != 1 {
-            try container.encode(linkCount, forKey: .linkCount)
-        }
-        if let cloneIdentity {
-            try container.encode(cloneIdentity, forKey: .cloneIdentity)
-        }
-        if mayShareDataBlocks {
-            try container.encode(true, forKey: .mayShareDataBlocks)
-        }
-        if isPackage {
-            try container.encode(true, forKey: .isPackage)
-        }
-        if !isAccessible {
-            try container.encode(false, forKey: .isAccessible)
-        }
-        if isSelfAccessible != isAccessible {
-            try container.encode(isSelfAccessible, forKey: .isSelfAccessible)
-        }
-        if isSynthetic {
-            try container.encode(true, forKey: .isSynthetic)
-        }
-        if isAutoSummarized {
-            try container.encode(true, forKey: .isAutoSummarized)
-        }
-    }
-
     func modelNode(
         resolvedID: String? = nil,
         resolvedPath: String? = nil,
@@ -479,7 +387,7 @@ nonisolated struct ScanArchiveNode: Codable, Sendable {
     }
 }
 
-nonisolated struct ScanArchiveCloneIdentity: Codable, Sendable {
+nonisolated struct ScanArchiveCloneIdentity: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case device = "d"
         case cloneID = "c"
@@ -487,11 +395,6 @@ nonisolated struct ScanArchiveCloneIdentity: Codable, Sendable {
 
     let device: UInt64
     let cloneID: UInt64
-
-    init(_ identity: CloneIdentity) {
-        self.device = identity.device
-        self.cloneID = identity.cloneID
-    }
 
     func modelIdentity() -> CloneIdentity {
         CloneIdentity(device: device, cloneID: cloneID)
@@ -501,7 +404,7 @@ nonisolated struct ScanArchiveCloneIdentity: Codable, Sendable {
 /// Version-4 node envelope. Ordinary nodes store one path component and their
 /// parent's ordinal instead of repeating their absolute ID on every JSONL line.
 /// Explicit locations are reserved for synthetic and otherwise nonstandard nodes.
-nonisolated struct ScanArchiveCompactNode: Codable, Sendable {
+nonisolated struct ScanArchiveCompactNode: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case relativePath = "x"
         case explicitID = "i"
@@ -513,51 +416,10 @@ nonisolated struct ScanArchiveCompactNode: Codable, Sendable {
     let explicitID: String?
     let explicitPath: String?
     let payload: ScanArchiveNode
-
-    init(relativePath: String?, explicitID: String?, explicitPath: String?, payload: ScanArchiveNode) {
-        self.relativePath = relativePath
-        self.explicitID = explicitID
-        self.explicitPath = explicitPath
-        self.payload = payload
-    }
-
-    init(
-        _ node: FileNodeRecord,
-        parent: FileNodeRecord?
-    ) {
-        guard let parent else {
-            self.relativePath = nil
-            self.explicitID = nil
-            self.explicitPath = nil
-            self.payload = ScanArchiveNode(node, includesLocation: false)
-            return
-        }
-
-        let component = node.url.lastPathComponent
-        let derivedPath = parent.url.appending(
-            path: component,
-            directoryHint: node.isDirectory ? .isDirectory : .notDirectory
-        ).path
-        if !node.isSynthetic, node.id == node.url.path, derivedPath == node.id {
-            self.relativePath = component
-            self.explicitID = nil
-            self.explicitPath = nil
-            self.payload = ScanArchiveNode(
-                node,
-                includesLocation: false,
-                includesName: node.name != component
-            )
-        } else {
-            self.relativePath = nil
-            self.explicitID = node.id
-            self.explicitPath = node.url.path
-            self.payload = ScanArchiveNode(node, includesLocation: false)
-        }
-    }
 }
 
-nonisolated struct ScanArchiveFileIdentity: Codable, Sendable {
-    nonisolated enum Kind: Int, Codable, Sendable {
+nonisolated struct ScanArchiveFileIdentity: Decodable, Sendable {
+    nonisolated enum Kind: Int, Decodable, Sendable {
         case resourceIdentifier = 0
         case fileSystem = 1
     }
@@ -576,31 +438,6 @@ nonisolated struct ScanArchiveFileIdentity: Codable, Sendable {
     let inode: UInt64?
     let volumeToken: UInt64?
 
-    init(kind: Kind, resourceIdentifier: String?, device: UInt64?, inode: UInt64?, volumeToken: UInt64?) {
-        self.kind = kind
-        self.resourceIdentifier = resourceIdentifier
-        self.device = device
-        self.inode = inode
-        self.volumeToken = volumeToken
-    }
-
-    init(_ identity: FileIdentity) {
-        switch identity {
-        case .resourceIdentifier(let data, _, _):
-            self.kind = .resourceIdentifier
-            self.resourceIdentifier = data.base64EncodedString()
-            self.device = nil
-            self.inode = nil
-            self.volumeToken = nil
-        case .fileSystem(let device, let inode, _, _):
-            self.kind = .fileSystem
-            self.resourceIdentifier = nil
-            self.device = device
-            self.inode = inode
-            self.volumeToken = identity.darwinIdentity?.volumeToken
-        }
-    }
-
     func modelIdentity() throws -> FileIdentity {
         switch kind {
         case .resourceIdentifier:
@@ -618,7 +455,7 @@ nonisolated struct ScanArchiveFileIdentity: Codable, Sendable {
     }
 }
 
-nonisolated struct ScanArchiveTopology: Codable, Sendable {
+nonisolated struct ScanArchiveTopology: Decodable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case rootOrdinal = "r"
         case childOrdinalsByOrdinal = "c"

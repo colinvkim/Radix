@@ -2,7 +2,7 @@ import Foundation
 
 /// A bulk part of an archive before version 6, which stored trees as JSON.
 nonisolated protocol ScanArchiveExportedJSON: Decodable, Sendable {
-    /// Reads JSON in the exact form Radix exports it, many times faster than
+    /// Reads JSON in the exact form Radix exported it, many times faster than
     /// `JSONDecoder`. Returns `nil` for anything else, valid or not, so that the
     /// decoder remains the only judge of unusual and malformed input.
     init?(exportedJSON json: UnsafeBufferPointer<UInt8>)
@@ -224,7 +224,7 @@ nonisolated struct ScanArchiveJSONScanner {
             }
         }
         guard isComplete, let device, let cloneID else { return false }
-        value = ScanArchiveCloneIdentity(CloneIdentity(device: device, cloneID: cloneID))
+        value = ScanArchiveCloneIdentity(device: device, cloneID: cloneID)
         return true
     }
 

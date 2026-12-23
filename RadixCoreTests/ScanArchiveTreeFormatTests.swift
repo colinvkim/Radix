@@ -11,17 +11,12 @@ struct ScanArchiveTreeFormatTests {
 
     // MARK: Archives written by released versions
 
-    @Test(arguments: [4, 5])
+    @Test(arguments: [3, 4, 5])
     func testImportsArchiveWrittenByOlderRelease(formatVersion: Int) async throws {
-        let archiveURL = try makeArchiveURL()
-        try FileManager.default.createDirectory(at: archiveURL, withIntermediateDirectories: false)
-        for (name, contents) in try #require(GoldenArchives.files[formatVersion]) {
-            let data = try #require(Data(base64Encoded: contents))
-            try data.write(to: archiveURL.appending(path: name))
-        }
+        let archiveURL = try makeGoldenArchive(formatVersion: formatVersion)
 
         let preview = try await service.previewSnapshot(from: archiveURL)
-        #expect(preview.appVersion == "1.8.0")
+        #expect(preview.appVersion == (formatVersion == 3 ? "1.4.1" : "1.8.0"))
         #expect(preview.nodeCount == 8)
 
         let result = try await service.importSnapshot(from: archiveURL)
@@ -47,12 +42,19 @@ struct ScanArchiveTreeFormatTests {
         #expect(hardLink.linkCount == 2)
         #expect(hardLink.lastModified == Date(timeIntervalSince1970: 1_700_000_123.5))
         #expect(hardLink.fileIdentity == FileIdentity(device: 10, inode: 20))
-        #expect(hardLink.fileIdentity?.darwinIdentity?.volumeToken == 77)
+        #expect(hardLink.fileIdentity?.darwinIdentity?.volumeToken == (formatVersion == 3 ? nil : 77))
         let clone = try #require(tree.node(id: "/golden/sub/résumé-文件-🙂.txt"))
         #expect(clone.fileIdentity == FileIdentity(resourceIdentifier: Data([1, 2, 3, 4])))
-        #expect(clone.cloneIdentity == CloneIdentity(device: 10, cloneID: 30))
-        #expect(clone.dataAllocatedSize == 64)
-        #expect(clone.mayShareDataBlocks)
+        if formatVersion == 3 {
+            // Release 1.4.1 did not record clones or volume tokens yet.
+            #expect(clone.cloneIdentity == nil)
+            #expect(clone.dataAllocatedSize == 80)
+            #expect(!clone.mayShareDataBlocks)
+        } else {
+            #expect(clone.cloneIdentity == CloneIdentity(device: 10, cloneID: 30))
+            #expect(clone.dataAllocatedSize == 64)
+            #expect(clone.mayShareDataBlocks)
+        }
         #expect(tree.node(id: "/golden/alias")?.name == "Alias Name")
         #expect(tree.node(id: "/golden/alias")?.isSymbolicLink == true)
         #expect(tree.node(id: "/golden/cache")?.isAutoSummarized == true)
@@ -63,6 +65,47 @@ struct ScanArchiveTreeFormatTests {
         // Re-exporting an old archive must not change anything in it.
         let reexported = try await roundTrip(snapshot)
         try expectIdentical(reexported.treeStore, tree)
+    }
+
+    /// Other tests rely on this writer to stand in for the older releases.
+    @Test(arguments: [3, 4, 5])
+    func testOlderArchiveWriterMatchesRealReleases(formatVersion: Int) async throws {
+        let goldenURL = try makeGoldenArchive(formatVersion: formatVersion)
+        let writtenURL = try makeArchiveURL()
+        let golden = try await service.importSnapshot(from: goldenURL)
+        try OlderArchiveWriter.write(golden.snapshot, to: writtenURL, formatVersion: formatVersion)
+
+        let written = try readManifest(from: writtenURL)
+        #expect(written.createdBy.swiftSchema == golden.manifest.createdBy.swiftSchema)
+        #expect(written.sectionEncodings == golden.manifest.sectionEncodings)
+        #expect(written.integrity.domain == golden.manifest.integrity.domain)
+        #expect(
+            try FileManager.default.contentsOfDirectory(atPath: writtenURL.path).sorted()
+                == FileManager.default.contentsOfDirectory(atPath: goldenURL.path).sorted()
+        )
+        for section in [golden.manifest.sections.nodes, try #require(golden.manifest.sections.topology)] {
+            #expect(
+                try jsonLines(at: writtenURL.appending(path: section)) == jsonLines(at: goldenURL.appending(path: section))
+            )
+        }
+    }
+
+    private func makeGoldenArchive(formatVersion: Int) throws -> URL {
+        let archiveURL = try makeArchiveURL()
+        try FileManager.default.createDirectory(at: archiveURL, withIntermediateDirectories: false)
+        for (name, contents) in try #require(GoldenArchives.files[formatVersion]) {
+            let data = try #require(Data(base64Encoded: contents))
+            try data.write(to: archiveURL.appending(path: name))
+        }
+        return archiveURL
+    }
+
+    private func jsonLines(at url: URL) throws -> [NSDictionary] {
+        var data = try Data(contentsOf: url)
+        if url.pathExtension == "lzfse" { data = try (data as NSData).decompressed(using: .lzfse) as Data }
+        return try data.split(separator: 0x0A).map {
+            try #require(JSONSerialization.jsonObject(with: Data($0)) as? NSDictionary)
+        }
     }
 
     // MARK: Round trips
@@ -635,18 +678,18 @@ struct ScanArchiveTreeFormatTests {
     }
 
     private func scanned(_ line: String) throws -> String? {
-        try Data(line.utf8).withUnsafeBytes { ScanArchiveCompactNode(exportedJSON: $0.bindMemory(to: UInt8.self)) }
-            .map(canonicalJSON)
+        Data(line.utf8).withUnsafeBytes { ScanArchiveCompactNode(exportedJSON: $0.bindMemory(to: UInt8.self)) }
+            .map(contents)
     }
 
     private func decoded(_ line: String) throws -> String? {
-        try canonicalJSON(JSONDecoder().decode(ScanArchiveCompactNode.self, from: Data(line.utf8)))
+        try contents(JSONDecoder().decode(ScanArchiveCompactNode.self, from: Data(line.utf8)))
     }
 
-    private func canonicalJSON(_ node: ScanArchiveCompactNode) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return String(decoding: try encoder.encode(node), as: UTF8.self)
+    private func contents(_ node: ScanArchiveCompactNode) -> String {
+        var text = ""
+        dump(node, to: &text)
+        return text
     }
 
     @Test
@@ -829,10 +872,51 @@ struct ScanArchiveTreeFormatTests {
     }
 }
 
-/// One small scan exported in each older format by the code that preceded
-/// version 6. Do not regenerate these with current code.
+/// One small scan exported in each older format: version 3 by release 1.4.1, the
+/// others by the code that preceded version 6. Do not regenerate these with
+/// current code.
 private enum GoldenArchives {
     static let files: [Int: [String: String]] = [
+        3: [
+            "manifest.json": """
+                eyJmb3JtYXRWZXJzaW9uIjozLCJleHBvcnRlZEF0IjoiMjAyNi0xMi0yM1QwNTozMjoyOFoiLCJmb3JtYXQiOiJkZXYuY29saW5raW0ucmFk\
+                aXguc2NhbiIsInNuYXBzaG90Ijp7InNjYW5PcHRpb25zRmluZ2VycHJpbnQiOiJYRWtldnZTVjJKWllWNG5aOWlwZi9QYkFob2ZXaVBrbGd1\
+                NENqelE2TnhVPSIsInRhcmdldCI6eyJkaXNwbGF5TmFtZSI6IkdvbGRlbiIsImtpbmQiOiJmb2xkZXIiLCJwYXRoIjoiL2dvbGRlbiJ9LCJz\
+                Y2FuT3B0aW9ucyI6eyJpQ2xvdWREcml2ZVJvb3RQYXRoIjoiL1VzZXJzL2NvbGluL0xpYnJhcnkvTW9iaWxlIERvY3VtZW50cyIsInRyZWF0\
+                UGFja2FnZXNBc0RpcmVjdG9yaWVzIjpmYWxzZSwiaW5jbHVkZUNsb3VkU3RvcmFnZSI6ZmFsc2UsImluY2x1ZGVIaWRkZW5GaWxlcyI6ZmFs\
+                c2UsImNsb3VkU3RvcmFnZVJvb3RQYXRoIjoiL1VzZXJzL2NvbGluL0xpYnJhcnkvQ2xvdWRTdG9yYWdlIiwiYXV0b1N1bW1hcml6ZURpcmVj\
+                dG9yaWVzIjp0cnVlLCJleGNsdXNpb25QYXR0ZXJucyI6W119LCJyb290SUQiOiIvZ29sZGVuIiwicGF0aE1vZGUiOiJhYnNvbHV0ZSIsImlz\
+                Q29tcGxldGUiOnRydWUsInN0YXJ0ZWRBdCI6IjE5NzAtMDEtMDFUMDA6MDA6MTBaIiwiaWQiOiIxMTExMTExMS0yMjIyLTMzMzMtNDQ0NC01\
+                NTU1NTU1NTU1NTUiLCJ3YXJuaW5nQ291bnQiOjEsImZpbmlzaGVkQXQiOiIxOTcwLTAxLTAxVDAwOjAwOjIwWiIsIm5vZGVDb3VudCI6OH0s\
+                ImNyZWF0ZWRCeSI6eyJhcHBWZXJzaW9uIjoiMS40LjEiLCJzd2lmdFNjaGVtYSI6IlNjYW5BcmNoaXZlVjMiLCJhcHAiOiJSYWRpeCJ9LCJp\
+                bnRlZ3JpdHkiOnsiYWxnb3JpdGhtIjoic2hhMjU2Iiwibm9kZXMiOiJlMWhzVGxwUlllU1FUamxBK2gvRGpOQi9oUElIaGxyZmpkblZtck5r\
+                N3RrPSJ9LCJzZWN0aW9ucyI6eyJ3YXJuaW5ncyI6Indhcm5pbmdzLmpzb24iLCJzdGF0cyI6InN0YXRzLmpzb24iLCJ0b3BvbG9neSI6InRv\
+                cG9sb2d5Lmpzb24iLCJub2RlcyI6Im5vZGVzLmpzb25sIn19
+                """,
+            "nodes.jsonl": """
+                eyJyIjpmYWxzZSwiYSI6MjcwLCJsIjozMDAsIm4iOiJnb2xkZW4iLCJjIjo0MDMsIm0iOjE3MDAwMDAwMDAsImQiOnRydWUsImkiOiIvZ29s\
+                ZGVuIiwicSI6dHJ1ZX0KeyJhIjoyMzAsImkiOiIvZ29sZGVuL3N1YiIsImMiOjMsIm0iOjE3MDAwMDAwMDAsImQiOnRydWUsInEiOnRydWUs\
+                InIiOmZhbHNlLCJuIjoic3ViIiwibCI6MjUwfQp7ImYiOnsiayI6MSwiaSI6MjAsImQiOjEwfSwibiI6ImhhcmQuYmluIiwiYSI6MTAwLCJs\
+                IjoxMjAsIm0iOjE3MDAwMDAxMjMuNSwiayI6MiwiaSI6Ii9nb2xkZW4vc3ViL2hhcmQuYmluIiwidSI6NDB9CnsiZiI6eyJrIjowLCJyIjoi\
+                QVFJREJBPT0ifSwiaSI6Ii9nb2xkZW4vc3ViL3LDqXN1bcOpLeaWh+S7ti3wn5mCLnR4dCIsImEiOjgwLCJuIjoicmXMgXN1bWXMgS3mlofk\
+                u7Yt8J+Zgi50eHQiLCJtIjoxNzAwMDAwMTIzLjV9CnsiaSI6Ii9nb2xkZW4vc3ViL2xvY2tlZCIsInIiOmZhbHNlLCJtIjoxNzAwMDAwMTIz\
+                LjUsImEiOjUwLCJuIjoibG9ja2VkIn0KeyJhIjozMCwiaSI6Ii9nb2xkZW4vY2FjaGUiLCJjIjo0MDAsImQiOnRydWUsInoiOnRydWUsIm4i\
+                OiJjYWNoZSIsImwiOjM1fQp7InAiOiIvZ29sZGVuIiwibiI6IlN5c3RlbSAmIFVuYXR0cmlidXRlZCIsImkiOiIvZ29sZGVuI3N5c3RlbS11\
+                bmF0dHJpYnV0ZWQiLCJhIjoxMCwiYyI6MCwieSI6dHJ1ZX0KeyJhIjowLCJsIjo1LCJzIjp0cnVlLCJjIjowLCJuIjoiQWxpYXMgTmFtZSIs\
+                Im0iOjE3MDAwMDAxMjMuNSwiaSI6Ii9nb2xkZW4vYWxpYXMifQo=
+                """,
+            "stats.json": """
+                eyJmaWxlQ291bnQiOjQwMywiaW5hY2Nlc3NpYmxlSXRlbUNvdW50IjozLCJkaXJlY3RvcnlDb3VudCI6MywiYWNjZXNzaWJsZUl0ZW1Db3Vu\
+                dCI6NSwidG90YWxBbGxvY2F0ZWRTaXplIjoyNzAsInRvdGFsTG9naWNhbFNpemUiOjMwMH0=
+                """,
+            "topology.json": """
+                eyJjIjp7IjAiOlsxLDUsNiw3XSwiMSI6WzIsMyw0XX0sInIiOjB9
+                """,
+            "warnings.json": """
+                W3sibWVzc2FnZSI6IlBlcm1pc3Npb24gZGVuaWVkIiwiY2F0ZWdvcnkiOiJwZXJtaXNzaW9uRGVuaWVkIiwicGF0aCI6Ii9nb2xkZW4vc3Vi\
+                L2xvY2tlZCJ9XQ==
+                """,
+        ],
         4: [
             "manifest.json": """
                 eyJzZWN0aW9ucyI6eyJub2RlcyI6Im5vZGVzLmpzb25sIiwidG9wb2xvZ3kiOiJ0b3BvbG9neS5qc29uIiwic3RhdHMiOiJzdGF0cy5qc29u\

@@ -1109,9 +1109,7 @@ struct ScanComparisonServiceTests {
         for version in [4, 5] {
             let archiveURL = archivesURL.appending(path: "v\(version).radixscan")
             let service = ScanArchiveService()
-            _ = try await service.export(
-                snapshot: after, to: archiveURL, options: ScanArchiveExportOptions(formatVersion: version)
-            )
+            try OlderArchiveWriter.write(after, to: archiveURL, formatVersion: version)
             let imported = try await service.importSnapshot(from: archiveURL).snapshot
             #expect(imported.root.fileIdentity?.darwinIdentity == after.root.fileIdentity?.darwinIdentity)
             afterSnapshots.append(imported)
