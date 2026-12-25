@@ -12,9 +12,12 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
     /// Says that part of this item couldn't be read. Only VoiceOver says it here, because
     /// the window title shows the warnings.
     var coverage: String?
+    /// The folders between the open folder and the item. Only the treemap says it, because
+    /// its tiles don't show as clearly as rings what they are inside.
+    var location: String?
 
     var accessibilityDescription: String {
-        [title, size, detail, status, coverage].compactMap { $0 }.joined(separator: ", ")
+        [title, size, detail, status, coverage, location].compactMap { $0 }.joined(separator: ", ")
     }
 
     static func folder(
@@ -62,14 +65,33 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
     static func smallerItems(
         label: String,
         size: Int64,
+        count: Int? = nil,
         discardPileRole: DiscardPileVisualizationOverlayRole? = nil
     ) -> DiskMapReadout {
         DiskMapReadout(
             title: label,
             size: RadixFormatters.size(size),
-            detail: String(localized: "Too small to show individually", comment: "Chart detail explaining why grouped items are combined."),
+            detail: count.map {
+                String(localized: "\($0) grouped items", comment: "Tooltip metadata counting items represented by an aggregate segment.")
+            } ?? String(localized: "Too small to show individually", comment: "Chart detail explaining why grouped items are combined."),
             status: discardPileRole?.statusText
         )
+    }
+
+    /// The folders from the open folder down to `containerID`, or nil when that is the open folder.
+    static func location(
+        inContainer containerID: String?,
+        openFolderID: String,
+        treeStore: DiskMapTreeStore
+    ) -> String? {
+        var names: [String] = []
+        var next = containerID
+        while let id = next, id != openFolderID, let folder = treeStore.node(id: id) {
+            names.append(folder.displayName)
+            // With free space shown, the disk's root is there twice. Stop below both.
+            next = treeStore.isChild(id, of: openFolderID) ? nil : treeStore.parentID(of: id)
+        }
+        return names.isEmpty ? nil : names.reversed().joined(separator: " › ")
     }
 
     private static func share(of size: Int64, inFolder folder: FileNodeRecord) -> String? {

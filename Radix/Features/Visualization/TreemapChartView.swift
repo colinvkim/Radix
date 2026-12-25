@@ -75,11 +75,14 @@ struct TreemapChartView: View {
         if let nodeID = segment.nodeID, let node = treeStore.node(id: nodeID) {
             return itemReadout(for: node)
         }
-        return .smallerItems(
+        var readout = DiskMapReadout.smallerItems(
             label: segment.label,
             size: segment.totalSize,
+            count: segment.groupedItemCount,
             discardPileRole: discardPileOverlay.role(for: nil, aggregateContainerNodeID: segment.containerNodeID)
         )
+        readout.location = location(inContainer: segment.containerNodeID)
+        return readout
     }
 
     /// Only spoken. On screen the list and the inspector already show the selection.
@@ -90,12 +93,20 @@ struct TreemapChartView: View {
     }
 
     private func itemReadout(for node: FileNodeRecord) -> DiskMapReadout {
-        .item(
+        var readout = DiskMapReadout.item(
             node,
             inFolder: rootNode,
             treeStore: treeStore,
             discardPileRole: discardPileOverlay.role(for: node.id)
         )
+        readout.location = treeStore.isChild(node.id, of: rootNode.id)
+            ? nil
+            : location(inContainer: treeStore.parentID(of: node.id))
+        return readout
+    }
+
+    private func location(inContainer containerID: String?) -> String? {
+        DiskMapReadout.location(inContainer: containerID, openFolderID: rootNode.id, treeStore: treeStore)
     }
 
     private var discardPileOverlay: DiscardPileVisualizationOverlay {

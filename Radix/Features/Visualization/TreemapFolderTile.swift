@@ -57,16 +57,43 @@ struct TreemapFolderTile: View, Equatable {
         .frame(width: width)
     }
 
-    /// Leaves out the detail when it doesn't fit as a whole, and only then shortens the name.
+    /// Uses the first version that fits: everything, no detail, a shortened location, then
+    /// only the name and size.
     private func line(_ readout: DiskMapReadout, font: Font, nameWeight: Font.Weight, detail: String?) -> some View {
         let name = Text(readout.title).font(font.weight(nameWeight))
         let size = Text(readout.size).font(font).monospacedDigit()
+        let location = readout.location.map { Text("\($0) ›").font(font).foregroundStyle(.secondary) }
         return ViewThatFits(in: .horizontal) {
             if let detail {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    name
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        location
+                        name
+                    }
                     size
-                    Text(detail).foregroundStyle(.secondary)
+                    // The free space detail has two lines.
+                    Text(detail.replacing("\n", with: " · ")).foregroundStyle(.secondary)
+                }
+            }
+
+            if let location {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        location
+                        name
+                    }
+                    size
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        // The innermost folders say the most.
+                        location
+                            .truncationMode(.head)
+                            .frame(minWidth: 80, idealWidth: 80, maxWidth: .infinity, alignment: .trailing)
+                        name.fixedSize()
+                    }
+                    size.fixedSize()
                 }
             }
 

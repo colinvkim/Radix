@@ -38,6 +38,42 @@ struct DiskMapReadoutTests {
         #expect(readout.detail == "40.0% of Disk")
     }
 
+    @Test(arguments: [false, true])
+    func testLocationLeavesOutTheOpenFolder(showsFreeSpace: Bool) {
+        let file = makeTestFileNode(id: "/disk/Library/Caches/data", name: "data", size: 400)
+        let caches = makeTestDirectoryNode(id: "/disk/Library/Caches", name: "Caches", children: [file])
+        let library = makeTestDirectoryNode(id: "/disk/Library", name: "Library", children: [caches])
+        let root = makeTestDirectoryNode(id: "/disk", name: "Disk", children: [library])
+        let snapshot = ScanSnapshot(
+            target: ScanTarget(id: root.id, url: root.url, displayName: "Disk", kind: .volume),
+            treeStore: FileTreeStore(root: root, childrenByID: [
+                root.id: [library], library.id: [caches], caches.id: [file]
+            ]),
+            startedAt: .now,
+            finishedAt: .now,
+            scanWarnings: [],
+            isComplete: true,
+            volumeCapacity: VolumeCapacitySnapshot(totalCapacity: 1_000, availableCapacity: 400)
+        )
+        let input = DiskMapFreeSpaceVisualization.input(
+            snapshot: snapshot, focusNode: root, showFreeSpace: showsFreeSpace)
+        func location(_ containerID: String, in folderID: String) -> String? {
+            DiskMapReadout.location(
+                inContainer: containerID, openFolderID: folderID, treeStore: input.treeStore)
+        }
+
+        #expect(location(caches.id, in: input.rootNode.id) == "Library › Caches")
+        #expect(location(library.id, in: input.rootNode.id) == "Library")
+        #expect(location(input.rootNode.id, in: input.rootNode.id) == nil)
+        #expect(location(caches.id, in: library.id) == "Caches")
+    }
+
+    @Test
+    func testSmallerItemsAreCountedWhenTheCountIsKnown() {
+        #expect(DiskMapReadout.smallerItems(label: "Smaller", size: 1, count: 12).detail == "12 grouped items")
+        #expect(DiskMapReadout.smallerItems(label: "Smaller", size: 1).detail == "Too small to show individually")
+    }
+
     @Test
     func testUnreadContentsAndDiscardPileAreSaid() {
         let locked = makeTestFileNode(id: "/disk/locked", name: "locked", size: 1, isAccessible: false)
