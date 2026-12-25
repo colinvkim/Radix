@@ -10,9 +10,46 @@ nonisolated protocol TreemapLayouting: Sendable {
         depthLimit: Int,
         size: CGSize
     ) async throws -> TreemapChartLayout
+
+    /// Returns nil when the layout would hold up the current frame.
+    func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout?
+}
+
+nonisolated extension TreemapLayouting {
+    func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        nil
+    }
 }
 
 actor TreemapLayoutService: TreemapLayouting {
+    nonisolated func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        ImmediateChartLayout.run { cancellationCheck in
+            let segments = try TreemapLayout.segments(
+                in: treeStore,
+                rootID: rootID,
+                depthLimit: depthLimit,
+                size: size,
+                cancellationCheck: cancellationCheck
+            )
+            return try TreemapChartLayout(segments: segments, cancellationCheck: cancellationCheck)
+        }
+    }
+
     func layout(
         in treeStore: DiskMapTreeStore,
         rootID: String,
@@ -141,6 +178,22 @@ final class TreemapChartModel: ObservableObject {
         size currentSize: @autoclosure () -> CGSize,
         layoutID: String
     ) async -> Bool {
+        if layoutReadiness.renderedLayoutID != layoutID {
+            let size = currentSize()
+            if let layout = layoutService.immediateLayout(
+                in: treeStore, rootID: rootID, depthLimit: depthLimit, size: size
+            ) {
+                layoutRequests.cancel()
+                resizeRefreshDeadline = nil
+                layoutReadiness.start()
+                layoutReadiness.succeed(layoutID: layoutID)
+                apply(layout)
+                // The frame isn't over, so the size can still change.
+                try? await sleep(Self.resizeSettleDelay)
+                guard !Task.isCancelled, currentSize() != size else { return true }
+            }
+        }
+
         while true {
             var finishesWhenCancelled = false
             // Only the size changed. The current tiles stretch to fit meanwhile, so

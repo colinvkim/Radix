@@ -128,6 +128,11 @@ final class FileBrowserModel: ObservableObject {
         searchScope == .currentContents && currentContentsQuery.isActive
     }
 
+    /// Whether the rows come from this content, not from the folder before it.
+    func isShowing(_ refreshID: BrowserContent.RefreshID) -> Bool {
+        content.refreshID == refreshID
+    }
+
     func updateContent(_ content: BrowserContent) {
         let nextSnapshotID = content.snapshotID
         let previousSnapshotID = snapshotID

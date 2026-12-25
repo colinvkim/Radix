@@ -632,6 +632,42 @@ struct TreemapChartModelTests {
     }
 
     @Test
+    func testQuickLayoutIsReadyBeforeTheFrameEnds() async {
+        var size = CGSize(width: 600, height: 300)
+        let service = ImmediateSizeTreemapLayoutService()
+        var versionDuringWait: Int?
+        var model: TreemapChartModel!
+        model = TreemapChartModel(layoutService: service, sleep: { _ in
+            // Nothing waited for the background, and the chart still grows in this frame.
+            versionDuringWait = versionDuringWait ?? model.renderedLayoutVersion
+            size.height = 400
+        })
+        let store = makeTreemapStore()
+
+        #expect(await model.loadLayout(
+            treeStore: store, rootID: store.rootID, depthLimit: 1, size: size, layoutID: "layout"
+        ))
+        #expect(versionDuringWait == 1)
+        #expect(await service.backgroundSizes == [CGSize(width: 600, height: 400)])
+        #expect(model.layoutReadiness.renderedLayoutID == "layout")
+        #expect(!model.layoutReadiness.isPending)
+    }
+
+    @Test
+    func testImmediateLayoutGivesUpAtItsTimeLimit() {
+        let quick = ImmediateChartLayout.run(timeLimit: .seconds(60)) { check in
+            try check()
+            return 1
+        }
+        let slow = ImmediateChartLayout.run(timeLimit: .zero) { check in
+            try check()
+            return 1
+        }
+        #expect(quick == 1)
+        #expect(slow == nil)
+    }
+
+    @Test
     func testLayoutEndsAtTheLastSizeWithoutAnotherLoad() async {
         let service = SizeRecordingTreemapLayoutService()
         var size = CGSize(width: 600, height: 300)
@@ -746,6 +782,29 @@ private actor SizeRecordingTreemapLayoutService: TreemapLayouting {
     ) async throws -> TreemapChartLayout {
         sizes.append(size)
         await onLayout()
+        return try TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
+    }
+}
+
+private actor ImmediateSizeTreemapLayoutService: TreemapLayouting {
+    private(set) var backgroundSizes: [CGSize] = []
+
+    nonisolated func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        try? TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
+    }
+
+    func layout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) async throws -> TreemapChartLayout {
+        backgroundSizes.append(size)
         return try TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
     }
 }

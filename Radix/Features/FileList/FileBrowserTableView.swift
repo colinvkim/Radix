@@ -21,14 +21,15 @@ struct FileBrowserTableView: View {
     @ObservedObject var navigation: WorkspaceNavigationModel
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
     @Binding var showsTable: Bool
-    /// Its legend colors the rows. It changes once per map layout, not on hover.
-    @ObservedObject var link: DiskMapLink
+    let link: DiskMapLink
     let hiddenNodeIDs: Set<FileNodeRecord.ID>
     let discardPileRootNodeIDs: Set<FileNodeRecord.ID>
     let fileDragController: FileDragController
     let actions: FileBrowserActions
 
     @StateObject private var model: FileBrowserModel
+    /// The map's colors for the rows on screen. The map changes before the rows do.
+    @State private var legend = DiskMapLegend.empty
     @FocusState private var isSearchFieldFocused: Bool
     @State private var presentedSharedStorageNodeID: FileNodeRecord.ID?
 
@@ -144,9 +145,15 @@ struct FileBrowserTableView: View {
         )
         .onExitCommand(perform: handleExitCommand)
         .task(id: browserContent.refreshID) {
-            await Task.yield()
+            // Replacing the rows takes longer than everything else that changes with the folder,
+            // so the title and the map go first.
+            await MainRunLoop.nextDrawing()
             guard !Task.isCancelled else { return }
             updateModelContent()
+        }
+        .onReceive(link.$legend) { nextLegend in
+            guard model.isShowing(browserContent.refreshID) else { return }
+            legend = nextLegend
         }
         .onDisappear {
             presentedSharedStorageNodeID = nil
@@ -200,7 +207,7 @@ struct FileBrowserTableView: View {
             return tree.isNodeOrDescendant(id, of: markedNodes)
         }
 
-        let legend = link.legend
+        let legend = self.legend
 
         return Table(model.displayedNodes, selection: tableSelection, sortOrder: sortOrderBinding) {
             TableColumn("Name", sortUsing: FileNodeTableComparator(field: .name)) { node in
@@ -294,6 +301,7 @@ struct FileBrowserTableView: View {
 
     private func updateModelContent() {
         model.updateContent(browserContent)
+        legend = link.legend
     }
 
     private func subtitle(for node: FileNodeRecord) -> String? {

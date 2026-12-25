@@ -9,9 +9,41 @@ nonisolated protocol SunburstLayouting: Sendable {
         rootID: String,
         depthLimit: Int
     ) async throws -> [SunburstSegment]
+
+    /// Returns nil when the layout would hold up the current frame.
+    func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]?
+}
+
+nonisolated extension SunburstLayouting {
+    func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]? {
+        nil
+    }
 }
 
 actor SunburstLayoutService: SunburstLayouting {
+    nonisolated func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]? {
+        ImmediateChartLayout.run { cancellationCheck in
+            try SunburstLayout.segments(
+                in: treeStore,
+                rootID: rootID,
+                depthLimit: depthLimit,
+                cancellationCheck: cancellationCheck
+            )
+        }
+    }
+
     func segments(
         in treeStore: DiskMapTreeStore,
         rootID: String,
@@ -178,6 +210,14 @@ final class SunburstChartModel: ObservableObject {
         depthLimit: Int,
         layoutID: String
     ) async -> Bool {
+        if let segments = layoutService.immediateSegments(in: treeStore, rootID: rootID, depthLimit: depthLimit) {
+            layoutRequests.cancel()
+            layoutReadiness.start()
+            layoutReadiness.succeed(layoutID: layoutID)
+            apply(segments)
+            return true
+        }
+
         let request = layoutRequests.start { [layoutService] in
             try await layoutService.segments(
                 in: treeStore,
