@@ -131,45 +131,52 @@ final class TreemapChartModel: ObservableObject {
         )
     }
 
+    /// Reads `size` again after each wait and each layout. SwiftUI can lay the chart out several
+    /// times in one frame and leaves out the later changes, so the last size may not start a load.
     @discardableResult
     func loadLayout(
         treeStore: DiskMapTreeStore,
         rootID: String,
         depthLimit: Int,
-        size: CGSize,
+        size currentSize: @autoclosure () -> CGSize,
         layoutID: String
     ) async -> Bool {
-        var finishesWhenCancelled = false
-        // Only the size changed. The current tiles stretch to fit meanwhile, so
-        // a resize in progress doesn't pay for a layout and a second redraw each time.
-        if layoutReadiness.renderedLayoutID == layoutID {
-            let start = now()
-            let deadline = resizeRefreshDeadline ?? start + Self.resizeRefreshInterval
-            resizeRefreshDeadline = deadline
-            let timeLeft = max(.zero, deadline - start)
-            try? await sleep(min(Self.resizeSettleDelay, timeLeft))
-            guard !Task.isCancelled else { return false }
-            // The next size cancels this call, probably before a large layout is done.
-            // Without an end, the tiles would never follow a fast resize.
-            finishesWhenCancelled = timeLeft < Self.resizeSettleDelay
-        }
-        resizeRefreshDeadline = nil
+        while true {
+            var finishesWhenCancelled = false
+            // Only the size changed. The current tiles stretch to fit meanwhile, so
+            // a resize in progress doesn't pay for a layout and a second redraw each time.
+            if layoutReadiness.renderedLayoutID == layoutID {
+                let start = now()
+                let deadline = resizeRefreshDeadline ?? start + Self.resizeRefreshInterval
+                resizeRefreshDeadline = deadline
+                let timeLeft = max(.zero, deadline - start)
+                try? await sleep(min(Self.resizeSettleDelay, timeLeft))
+                guard !Task.isCancelled else { return false }
+                // The next size cancels this call, probably before a large layout is done.
+                // Without an end, the tiles would never follow a fast resize.
+                finishesWhenCancelled = timeLeft < Self.resizeSettleDelay
+            }
+            resizeRefreshDeadline = nil
 
-        let request = layoutRequests.start { [layoutService] in
-            try await layoutService.layout(
-                in: treeStore,
-                rootID: rootID,
-                depthLimit: depthLimit,
-                size: size
-            )
-        }
-        setHoveredSegmentID(nil)
-        layoutReadiness.start()
+            let size = currentSize()
+            let request = layoutRequests.start { [layoutService] in
+                try await layoutService.layout(
+                    in: treeStore,
+                    rootID: rootID,
+                    depthLimit: depthLimit,
+                    size: size
+                )
+            }
+            setHoveredSegmentID(nil)
+            layoutReadiness.start()
 
-        if finishesWhenCancelled {
-            return await Task { await finish(request, layoutID: layoutID) }.value
+            let isLoaded = if finishesWhenCancelled {
+                await Task { await finish(request, layoutID: layoutID) }.value
+            } else {
+                await finish(request, layoutID: layoutID)
+            }
+            guard isLoaded, !Task.isCancelled, currentSize() != size else { return isLoaded }
         }
-        return await finish(request, layoutID: layoutID)
     }
 
     private func finish(_ request: ChartLayoutRequest<TreemapChartLayout>, layoutID: String) async -> Bool {

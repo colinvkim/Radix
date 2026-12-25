@@ -632,6 +632,38 @@ struct TreemapChartModelTests {
     }
 
     @Test
+    func testLayoutEndsAtTheLastSizeWithoutAnotherLoad() async {
+        let service = SizeRecordingTreemapLayoutService()
+        var size = CGSize(width: 600, height: 300)
+        // The chart grows during the wait, then again once the first layout is under way.
+        var sizesDuringWaits = [CGSize(width: 800, height: 300), CGSize(width: 800, height: 400)]
+        let model = TreemapChartModel(layoutService: service, sleep: { _ in
+            if !sizesDuringWaits.isEmpty { size = sizesDuringWaits.removeFirst() }
+        })
+        let store = makeTreemapStore()
+        func load() async -> Bool {
+            await model.loadLayout(
+                treeStore: store,
+                rootID: store.rootID,
+                depthLimit: 1,
+                size: size,
+                layoutID: "layout"
+            )
+        }
+
+        #expect(await load())
+        await service.setOnLayout { @MainActor in
+            if size.height == 300 { size.height = 350 }
+        }
+        #expect(await load())
+        #expect(await service.sizes == [
+            CGSize(width: 600, height: 300),
+            CGSize(width: 800, height: 300),
+            CGSize(width: 800, height: 400)
+        ])
+    }
+
+    @Test
     func testTilesFollowAResizeThatKeepsGoing() async {
         let service = ControllableTreemapLayoutService(resumesOnCancellation: true)
         let start = ContinuousClock.now
@@ -695,6 +727,26 @@ struct TreemapChartModelTests {
         #expect(delays.last == .milliseconds(120))
         next.cancel()
         #expect(await !next.value)
+    }
+}
+
+private actor SizeRecordingTreemapLayoutService: TreemapLayouting {
+    private(set) var sizes: [CGSize] = []
+    private var onLayout: @Sendable () async -> Void = {}
+
+    func setOnLayout(_ action: @escaping @Sendable () async -> Void) {
+        onLayout = action
+    }
+
+    func layout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) async throws -> TreemapChartLayout {
+        sizes.append(size)
+        await onLayout()
+        return try TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
     }
 }
 

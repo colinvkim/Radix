@@ -22,6 +22,7 @@ struct TreemapChartView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var chartModel: TreemapChartModel
     @State private var isHoveringHeader = false
+    @State private var latestSize = TreemapLatestSize()
     private var viewport = ChartViewportState()
     @State private var layoutRetryGeneration = 0
 
@@ -109,6 +110,7 @@ struct TreemapChartView: View {
         GeometryReader { geometry in
             let tileLayout = TreemapFolderTileLayout(size: geometry.size)
             let baseChartFrame = tileLayout.content
+            let _ = latestSize.value = baseChartFrame.size
             let viewportContentFrame = viewportContentFrame(in: baseChartFrame)
             let layoutTaskID = TreemapLayoutTaskID(
                 layoutID: layoutID,
@@ -272,7 +274,7 @@ struct TreemapChartView: View {
                     treeStore: treeStore,
                     rootID: rootNode.id,
                     depthLimit: depthLimit,
-                    size: baseChartFrame.size,
+                    size: latestSize.value,
                     layoutID: layoutRequestID
                 )
             }
@@ -526,6 +528,12 @@ struct TreemapChartView: View {
         chartModel.setHoveredSegmentID(nil)
         link.setMapHover(nil)
     }
+}
+
+/// The size the chart was last laid out at. Not observed, so writing it never updates the view.
+@MainActor
+private final class TreemapLatestSize {
+    var value = CGSize.zero
 }
 
 private struct TreemapLayoutTaskID: Hashable {
