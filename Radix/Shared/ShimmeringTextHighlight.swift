@@ -1,6 +1,10 @@
+import AppKit
 import SwiftUI
 
-struct ShimmeringTextHighlight: View {
+/// A band of light that sweeps across text laid out the same way below it.
+///
+/// The render server moves the band, so the app does no work while it sweeps.
+struct ShimmeringTextHighlight: NSViewRepresentable {
     let text: String
     var font: Font?
     var lineLimit = 1
@@ -9,44 +13,87 @@ struct ShimmeringTextHighlight: View {
     var truncationMode: Text.TruncationMode = .tail
     var frameAlignment: Alignment = .leading
 
-    private let cycleDuration = 1.7
+    func makeNSView(context: Context) -> ShimmeringTextView {
+        ShimmeringTextView(rootView: highlight(in: context.environment))
+    }
 
-    var body: some View {
-        TimelineView(.animation) { timeline in
-            GeometryReader { proxy in
-                let width = max(proxy.size.width, 1)
-                let height = max(proxy.size.height, 1)
-                let highlightWidth = min(max(width * 0.42, 48), 160)
-                let progress = timeline.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: cycleDuration) / cycleDuration
-                let offset = progress * (width + highlightWidth * 2) - highlightWidth
+    func updateNSView(_ view: ShimmeringTextView, context: Context) {
+        view.textView.rootView = highlight(in: context.environment)
+        view.sweepsLeftward = context.environment.layoutDirection == .rightToLeft
+    }
 
-                Text(text)
-                    .font(font)
-                    .foregroundStyle(Color.primary.opacity(0.68))
-                    .multilineTextAlignment(multilineTextAlignment)
-                    .lineLimit(lineLimit, reservesSpace: reservesSpace)
-                    .truncationMode(truncationMode)
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: frameAlignment)
-                    .mask {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0),
-                                .init(color: .white.opacity(0.2), location: 0.28),
-                                .init(color: .white, location: 0.5),
-                                .init(color: .white.opacity(0.2), location: 0.72),
-                                .init(color: .clear, location: 1)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: highlightWidth, height: height)
-                        .offset(x: offset)
-                        .frame(width: width, height: height, alignment: .leading)
-                    }
-            }
+    private func highlight(in environment: EnvironmentValues) -> AnyView {
+        AnyView(
+            Text(text)
+                .font(font)
+                .foregroundStyle(Color.primary.opacity(0.68))
+                .multilineTextAlignment(multilineTextAlignment)
+                .lineLimit(lineLimit, reservesSpace: reservesSpace)
+                .truncationMode(truncationMode)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: frameAlignment)
+                .environment(\.self, environment)
+        )
+    }
+}
+
+final class ShimmeringTextView: NSView {
+    private static let cycleDuration = 1.7
+    private static let sweepKey = "sweep"
+
+    let textView: NSHostingView<AnyView>
+    var sweepsLeftward = false {
+        didSet {
+            guard sweepsLeftward != oldValue else { return }
+            band.removeAnimation(forKey: Self.sweepKey)
+            needsLayout = true
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+    }
+    private let band = CAGradientLayer()
+
+    init(rootView: AnyView) {
+        textView = NSHostingView(rootView: rootView)
+        super.init(frame: .zero)
+        textView.sizingOptions = []
+        addSubview(textView)
+        wantsLayer = true
+        band.colors = [0, 0.2, 1, 0.2, 0].map { CGColor(gray: 1, alpha: $0) }
+        band.locations = [0, 0.28, 0.5, 0.72, 1]
+        band.startPoint = CGPoint(x: 0, y: 0.5)
+        band.endPoint = CGPoint(x: 1, y: 0.5)
+        layer?.mask = band
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// The text below already says the same.
+    override func accessibilityChildren() -> [Any]? { [] }
+
+    override func layout() {
+        super.layout()
+        guard textView.frame != bounds || band.animation(forKey: Self.sweepKey) == nil else { return }
+        textView.frame = bounds
+
+        let bandWidth = min(max(bounds.width * 0.42, 48), 160)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        band.frame = CGRect(x: -bandWidth, y: 0, width: bandWidth, height: bounds.height)
+        CATransaction.commit()
+
+        let left = -bandWidth / 2
+        let right = bounds.width + bandWidth / 2
+        let sweep = CABasicAnimation(keyPath: "position.x")
+        sweep.fromValue = sweepsLeftward ? right : left
+        sweep.toValue = sweepsLeftward ? left - bandWidth : right + bandWidth
+        sweep.duration = Self.cycleDuration
+        sweep.repeatCount = .infinity
+        sweep.isRemovedOnCompletion = false
+        // All sweeps share one phase, so a resize does not restart it.
+        sweep.beginTime = (CACurrentMediaTime() / Self.cycleDuration).rounded(.down) * Self.cycleDuration
+        band.add(sweep, forKey: Self.sweepKey)
     }
 }
