@@ -11,11 +11,24 @@ struct SunburstBaseCanvas: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
+            // AppKit looks a system color up again on every use, which costs more
+            // than drawing the segment. Resolve the shared ones once per draw.
+            let standardStroke = context.resolve(.color(SunburstChartStyler.standardStrokeColor))
+            let aggregateStroke = context.resolve(.color(SunburstChartStyler.aggregateStrokeColor))
+            var aggregateFill: GraphicsContext.Shading?
+
             for (index, segment) in segments.enumerated() {
                 let path = SunburstRenderer.path(for: segment, in: size)
                 let style = SunburstChartStyler.baseStyle(for: segment, cachedColor: colors[index])
-                context.fill(path, with: .color(style.fillColor))
-                context.stroke(path, with: .color(style.strokeColor), lineWidth: style.strokeWidth)
+                if segment.isAggregate {
+                    let fill = aggregateFill ?? context.resolve(.color(style.fillColor))
+                    aggregateFill = fill
+                    context.fill(path, with: fill)
+                    context.stroke(path, with: aggregateStroke, lineWidth: style.strokeWidth)
+                } else {
+                    context.fill(path, with: .color(style.fillColor))
+                    context.stroke(path, with: standardStroke, lineWidth: style.strokeWidth)
+                }
             }
         }
     }

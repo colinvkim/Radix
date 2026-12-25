@@ -12,6 +12,9 @@ struct SunburstSegmentDrawingStyle {
 }
 
 enum SunburstChartStyler {
+    static let standardStrokeColor = Color(nsColor: .separatorColor).opacity(0.4)
+    static let aggregateStrokeColor = Color(nsColor: .separatorColor).opacity(0.55)
+
     static func baseStyle(
         for segment: SunburstSegment,
         cachedColor: Color? = nil
@@ -20,7 +23,7 @@ enum SunburstChartStyler {
             return SunburstSegmentDrawingStyle(
                 fillBaseColor: Color(nsColor: .tertiaryLabelColor),
                 fillOpacity: 0.22,
-                strokeColor: Color(nsColor: .separatorColor).opacity(0.55),
+                strokeColor: aggregateStrokeColor,
                 strokeWidth: 1
             )
         }
@@ -32,7 +35,7 @@ enum SunburstChartStyler {
                 ? (cachedColor ?? baseColor(for: segment))
                 : baseColor(for: segment),
             fillOpacity: baseOpacity,
-            strokeColor: Color(nsColor: .separatorColor).opacity(0.4),
+            strokeColor: standardStrokeColor,
             strokeWidth: 1
         )
     }
