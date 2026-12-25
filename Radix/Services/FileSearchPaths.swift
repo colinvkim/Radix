@@ -9,8 +9,11 @@ nonisolated struct FileSearchPaths: Sendable {
     /// Marks nodes that need their complete URL path.
     static let noParent = UInt32.max
 
-    /// Offset of the parent of each node, both in traversal order.
-    let parents: [UInt32]
+    /// Offset of the parent of each node.
+    private let parents: [UInt32]
+    /// The same for the nodes from `firstAddedOffset` on.
+    private var addedParents: [UInt32] = []
+    private var firstAddedOffset = Int.max
 
     /// The records must be those of `nodeIndices`.
     init(
@@ -19,23 +22,57 @@ nonisolated struct FileSearchPaths: Sendable {
         treeStore: FileTreeStore,
         cancellation: ParallelCancellation
     ) throws {
-        let offsets = OffsetsByNode(nodeIndices, capacity: treeStore.backingNodeCapacity)
-        parents = try ParallelWork.mapRanges(
-            of: records.count,
+        parents = try Self.parents(
+            of: nodeIndices, at: 0, records: records, treeStore: treeStore, cancellation: cancellation
+        )
+    }
+
+    /// Adds nodes to those of the tree that `treeStore` came from. The parents of all of
+    /// them must be among them too.
+    func adding(
+        _ nodeIndices: [FileTreeNodeIndex],
+        at firstOffset: Int,
+        records: FileNodeRecords,
+        treeStore: FileTreeStore,
+        cancellation: ParallelCancellation
+    ) throws -> Self {
+        var result = self
+        result.firstAddedOffset = firstOffset
+        result.addedParents = try Self.parents(
+            of: nodeIndices, at: firstOffset, records: records, treeStore: treeStore, cancellation: cancellation
+        )
+        return result
+    }
+
+    @inline(__always)
+    func parent(of offset: Int) -> UInt32 {
+        offset < firstAddedOffset ? parents[offset] : addedParents[offset - firstAddedOffset]
+    }
+
+    private static func parents(
+        of nodeIndices: [FileTreeNodeIndex],
+        at firstOffset: Int,
+        records: FileNodeRecords,
+        treeStore: FileTreeStore,
+        cancellation: ParallelCancellation
+    ) throws -> [UInt32] {
+        let offsets = OffsetsByNode(nodeIndices, firstOffset: firstOffset, capacity: treeStore.nodeIndexUpperBound)
+        return try ParallelWork.mapRanges(
+            of: nodeIndices.count,
             size: FileSearchIndex.chunkSize,
             cancellation: cancellation
         ) { range in
             // Siblings often follow each other.
             var last: (parentOffset: UInt32, parentID: String, isOrdinary: Bool)?
-            return try range.map { offset in
-                if offset.isMultiple(of: 1_024) { try cancellation.check() }
-                guard let parent = treeStore.parentIndex(of: nodeIndices[offset]),
+            return try range.map { position in
+                if position.isMultiple(of: 1_024) { try cancellation.check() }
+                guard let parent = treeStore.parentIndex(of: nodeIndices[position]),
                       let parentOffset = offsets[parent] else { return Self.noParent }
                 if last?.parentOffset != parentOffset {
                     var id = records[Int(parentOffset)].id
                     last = (parentOffset, id, id.withUTF8(FileNodeRecord.isOrdinaryPath))
                 }
-                let node = records[offset]
+                let node = records[firstOffset + position]
                 if let last, last.isOrdinary, node.hasOrdinaryName(below: last.parentID) { return parentOffset }
                 return Self.isPath(of: node, below: records[Int(parentOffset)]) ? parentOffset : Self.noParent
             }
@@ -96,13 +133,15 @@ nonisolated private struct OffsetsByNode: Sendable {
     private var dense: [UInt32] = []
     private var sparse: [FileTreeNodeIndex: UInt32] = [:]
 
-    init(_ nodeIndices: [FileTreeNodeIndex], capacity: Int) {
+    init(_ nodeIndices: [FileTreeNodeIndex], firstOffset: Int, capacity: Int) {
         if capacity <= max(nodeIndices.count * 4, 4_096) {
             dense = [UInt32](repeating: .max, count: capacity)
-            for (offset, index) in nodeIndices.enumerated() { dense[Int(index.rawValue)] = UInt32(offset) }
+            for (position, index) in nodeIndices.enumerated() {
+                dense[Int(index.rawValue)] = UInt32(firstOffset + position)
+            }
         } else {
             sparse.reserveCapacity(nodeIndices.count)
-            for (offset, index) in nodeIndices.enumerated() { sparse[index] = UInt32(offset) }
+            for (position, index) in nodeIndices.enumerated() { sparse[index] = UInt32(firstOffset + position) }
         }
     }
 
@@ -196,7 +235,7 @@ nonisolated struct FileSearchPathQuery: Sendable {
     }
 
     private func parentOffset(of offset: Int) -> Int? {
-        guard let parent = paths?.parents[offset], parent != FileSearchPaths.noParent else { return nil }
+        guard let parent = paths?.parent(of: offset), parent != FileSearchPaths.noParent else { return nil }
         return Int(parent)
     }
 

@@ -379,6 +379,11 @@ nonisolated struct FileTreeStore: Sendable {
         logicalScope?.orderedNodeIndices ?? overlay?.orderedNodeIndices ?? topologyArena.orderedNodeIndices
     }
 
+    /// The tree whose arrays this one shares, and what is different here.
+    nonisolated var sharedTree: (tree: FileTreeStore, overlay: FileTreeOverlay.Storage)? {
+        logicalScope == nil ? overlay.map { ($0.value.base, $0) } : nil
+    }
+
     nonisolated func childIndices(of index: FileTreeNodeIndex) -> ArraySlice<FileTreeNodeIndex> {
         if let logicalScope {
             guard logicalScope.membership.contains(index) else { return [] }

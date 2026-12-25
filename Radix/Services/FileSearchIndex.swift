@@ -96,6 +96,19 @@ nonisolated struct FileSearchIndex: Sendable {
         return true
     }
 
+    static func chunkCount(for nodeCount: Int) -> Int { (nodeCount + chunkSize - 1) / chunkSize }
+
+    private init(chunks: [Chunk], folding: SearchFolding) {
+        self.chunks = chunks
+        self.folding = folding
+    }
+
+    /// Adds records whose offsets start in the next chunk.
+    func adding(_ records: FileNodeRecords, cancellation: ParallelCancellation) throws -> Self {
+        let addition = try Self(records: records, folding: folding, cancellation: cancellation)
+        return Self(chunks: chunks + addition.chunks, folding: folding)
+    }
+
     private static func append(
         _ batch: Range<Int>,
         of records: FileNodeRecords,
@@ -158,13 +171,10 @@ nonisolated struct FileSearchIndex: Sendable {
     ) throws -> [UInt32] {
         let textQuery = TextQuery(query.normalizedText, folding: folding)
         let pathQuery = query.includesPath ? FileSearchPathQuery(query.normalizedPathText, paths: paths) : nil
-        return try ParallelWork.mapRanges(
-            of: records.count,
-            size: Self.chunkSize,
-            cancellation: cancellation
-        ) { range in
+        return try ParallelWork.map(count: chunks.count, cancellation: cancellation) { chunkIndex in
+            let chunk = chunks[chunkIndex]
+            let range = chunkIndex * Self.chunkSize..<chunkIndex * Self.chunkSize + chunk.traits.count
             var isMatch = [Bool](repeating: false, count: range.count)
-            let chunk = chunks[range.lowerBound / Self.chunkSize]
             try textQuery.markMatches(in: chunk, &isMatch, cancellation: cancellation)
             try pathQuery?.markMatches(in: range, of: self, records: records, &isMatch, cancellation: cancellation)
             return range.compactMap { offset in

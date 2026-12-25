@@ -133,6 +133,25 @@ nonisolated struct FileTreeOverlay: ~Copyable, Sendable {
         }
     }
 
+    /// Every node with a record that `base` has not, and all folders above them. The other
+    /// nodes of `base` are the same here, except for the outdated ones: these are the nodes
+    /// that were removed, and the changed ones again.
+    func changedNodes() -> (changed: [FileTreeNodeIndex], outdated: FileTreeStore.NodeMembership) {
+        var changed: [FileTreeNodeIndex] = []
+        var outdated = changes.removedNodes
+        outdated.grow(toNodeCapacity: nodeIndexUpperBound)
+        func include(_ index: FileTreeNodeIndex) {
+            var cursor: FileTreeNodeIndex? = index
+            while let index = cursor, outdated.insert(index) {
+                changed.append(index)
+                cursor = parentIndex(of: index)
+            }
+        }
+        for index in changes.replacedRecords.keys { include(index) }
+        for offset in baseCount..<nodeIndexUpperBound { include(FileTreeNodeIndex(rawValue: UInt32(offset))) }
+        return (changed, outdated)
+    }
+
     @inline(__always)
     func parentIndex(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
         let offset = Int(index.rawValue)
