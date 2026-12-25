@@ -407,9 +407,9 @@ final class AppModel: ObservableObject {
             self.objectWillChange.send()
             self.fileTransferReconciliation.resumeIfPossible()
         }
-        trashFlow.onDiscardPileChange = { [weak self] pile, matchingNodeIDs in
+        trashFlow.onDiscardPileChange = { [weak self] pile in
             guard let self else { return }
-            projectedDiscardPileIDs = matchingNodeIDs ?? pile.matchingNodeIDs(in: scanCoordinator.snapshot)
+            projectedDiscardPileIDs = pile.matchingNodeIDs(in: scanCoordinator.snapshot)
         }
         comparisonFlow.onChange = { [weak self] in
             guard let self else { return }
@@ -605,8 +605,7 @@ final class AppModel: ObservableObject {
     }
 
     var discardPileSnapshot: DiscardPileSnapshot {
-        let nodes = discardPile.nodes
-        return DiscardPileSnapshot(nodes: nodes, summary: DiscardPileSummary(nodes: nodes))
+        discardPile.contents
     }
 
     var isPreparingDiscardPileTrash: Bool { discardPilePreparation != nil }
@@ -2457,7 +2456,7 @@ final class AppModel: ObservableObject {
             throw FileActionError.unsupported
         }
         let nodes = topLevelTrashNodes(from: requestedNodes)
-        let (updatedPile, matchingNodeIDs, addedNodeIDs) = trashFlow.discardPileAdding(nodes, in: snapshot)
+        let (updatedPile, addedNodeIDs, newNodeIDs) = trashFlow.discardPileAdding(nodes, in: snapshot)
         if !cloudWarningAccepted,
            let cloudImpact = cloudStorageImpact(of: nodes.filter { addedNodeIDs.contains($0.id) }.map(\.url)) {
             pendingCloudFileAction = PendingCloudFileAction(
@@ -2467,16 +2466,11 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let previousIDs = Set(discardPile.nodeIDs)
         trashFlow.changeDiscardPile(
             updatedPile,
-            actionName: String(localized: "Add to Discard Pile", comment: "Action for marking one selected item for possible deletion."),
-            matchingNodeIDs: matchingNodeIDs
+            actionName: String(localized: "Add to Discard Pile", comment: "Action for marking one selected item for possible deletion.")
         )
-        workspaceTour.didAddMarks(
-            Set(discardPile.nodeIDs).subtracting(previousIDs),
-            snapshotID: snapshot.id
-        )
+        workspaceTour.didAddMarks(newNodeIDs, snapshotID: snapshot.id)
     }
 
     private func cloudStorageImpact(
@@ -2998,11 +2992,7 @@ final class AppModel: ObservableObject {
         guard !nodes.isEmpty, !protectedIDs.isEmpty,
               let tree = scanCoordinator.fileTreeStore else { return false }
 
-        let requestedIDs = Set(nodes.map(\.id))
-        let protectedNodes = tree.preparedNodeSet(for: protectedIDs)
-        if requestedIDs.contains(where: { tree.isNodeOrDescendant($0, of: protectedNodes) }) { return true }
-        let requestedNodes = tree.preparedNodeSet(for: requestedIDs)
-        return protectedIDs.contains { tree.isNodeOrDescendant($0, of: requestedNodes) }
+        return tree.overlap(nodes, tree.preparedNodeSet(for: protectedIDs))
     }
 
     private func validateDirectTrash(_ nodes: [FileNodeRecord]) throws {

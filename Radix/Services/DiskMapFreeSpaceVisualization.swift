@@ -11,9 +11,20 @@ nonisolated protocol DiskMapTreeReading: Sendable {
         cancellationCheck: () throws -> Void
     ) throws -> [FileNodeRecord]
     func path(to id: String?) -> [FileNodeRecord]
+    /// The first node above each of `nodeIDs` that is in `containerIDs`. Nodes in
+    /// `excludedIDs` don't count as one of `nodeIDs`.
+    func nearestContainerIDs(
+        of nodeIDs: Set<String>, excluding excludedIDs: Set<String>, in containerIDs: Set<String>
+    ) -> Set<String>
 }
 
-extension FileTreeStore: DiskMapTreeReading {}
+extension FileTreeStore: DiskMapTreeReading {
+    nonisolated func nearestContainerIDs(
+        of nodeIDs: Set<String>, excluding excludedIDs: Set<String>, in containerIDs: Set<String>
+    ) -> Set<String> {
+        nearestContainers(of: nodeIDs, excluding: excludedIDs, in: containerIDs).nodeIDs
+    }
+}
 
 struct DiskMapVisualizationInput: Sendable {
     let rootNode: FileNodeRecord
@@ -96,6 +107,20 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
             return volumeCapacityOverlay.visualRootID
         }
         return base.parentID(of: id)
+    }
+
+    func nearestContainerIDs(
+        of nodeIDs: Set<String>, excluding excludedIDs: Set<String>, in containerIDs: Set<String>
+    ) -> Set<String> {
+        var (found, areMissing) = base.nearestContainers(of: nodeIDs, excluding: excludedIDs, in: containerIDs)
+        if let volumeCapacityOverlay, containerIDs.contains(volumeCapacityOverlay.visualRootID) {
+            // The visual root is above the scan's root and the free space.
+            let freeSpaceID = volumeCapacityOverlay.freeSpaceNode.id
+            if areMissing || nodeIDs.contains(freeSpaceID) && !excludedIDs.contains(freeSpaceID) {
+                found.insert(volumeCapacityOverlay.visualRootID)
+            }
+        }
+        return found
     }
 
     func parent(of id: String?) -> FileNodeRecord? {

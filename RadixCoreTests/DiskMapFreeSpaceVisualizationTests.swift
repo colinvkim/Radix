@@ -58,6 +58,35 @@ struct DiskMapFreeSpaceVisualizationTests {
     }
 
     @Test
+    func testContainersIncludeTheRootAboveTheScanAndItsFreeSpace() {
+        let used = makeTestFileNode(id: "/volume/used.bin", name: "used.bin", size: 60)
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [used])
+        let input = DiskMapFreeSpaceVisualization.input(
+            snapshot: makeSnapshot(
+                store: FileTreeStore(root: root, childrenByID: [root.id: [used]]),
+                capacity: VolumeCapacitySnapshot(totalCapacity: 100, availableCapacity: 40)
+            ),
+            focusNode: root,
+            showFreeSpace: true
+        )
+        let tree = input.treeStore
+        let top = input.rootNode.id
+        let freeSpace = tree.children(of: top).map(\.id).first { DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0) }!
+        let all = [top, root.id, used.id, freeSpace]
+
+        for id in all + ["/missing"] {
+            for excluded in [[], [id]] as [Set<String>] {
+                for containers in [[top], [root.id], [top, root.id], [used.id], Set(all)] as [Set<String>] {
+                    let expected = excluded.isEmpty
+                        ? tree.path(to: id).dropLast().last { containers.contains($0.id) }.map { [$0.id] } ?? []
+                        : []
+                    #expect(tree.nearestContainerIDs(of: [id], excluding: excluded, in: containers) == Set(expected))
+                }
+            }
+        }
+    }
+
+    @Test
     func testFreeSpaceRequiresSettingAndFocusedVolumeRoot() {
         let file = makeTestFileNode(id: "/folder/file.txt", name: "file.txt", size: 10)
         let folderRoot = makeTestDirectoryNode(id: "/folder", name: "folder", children: [file])

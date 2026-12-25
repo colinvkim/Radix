@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 nonisolated struct FileTreeNodeIndex: RawRepresentable, Hashable, Sendable {
     let rawValue: UInt32
@@ -6,6 +7,23 @@ nonisolated struct FileTreeNodeIndex: RawRepresentable, Hashable, Sendable {
 
 nonisolated struct PreparedFileTreeNodeSet: Sendable {
     fileprivate let indices: Set<FileTreeNodeIndex>
+}
+
+/// The last two large sets of nodes that were prepared. Views ask for the ones in the
+/// Discard Pile repeatedly.
+nonisolated private final class PreparedFileTreeNodeSetCache: Sendable {
+    private let recent = OSAllocatedUnfairLock<[(nodeIDs: Set<String>, prepared: PreparedFileTreeNodeSet)]>(
+        initialState: []
+    )
+
+    func preparedNodeSet(
+        for nodeIDs: Set<String>, prepare: () -> PreparedFileTreeNodeSet
+    ) -> PreparedFileTreeNodeSet {
+        if let match = recent.withLock({ $0 }).first(where: { $0.nodeIDs == nodeIDs }) { return match.prepared }
+        let prepared = prepare()
+        recent.withLock { $0 = [(nodeIDs, prepared)] + $0.prefix(1) }
+        return prepared
+    }
 }
 
 /// The current state of one folder of an existing tree, for `FileTreeStore.applying`.
@@ -324,6 +342,7 @@ nonisolated struct FileTreeStore: Sendable {
     private let logicalScope: LogicalScope?
     /// Covers the arrays above without the changes.
     let sharedAllocationIndex: SharedAllocationIndex
+    private let preparedNodeSetCache = PreparedFileTreeNodeSetCache()
     var summarizedAllocations: [String: SharedAllocationDeduplicator.Summary] = [:]
 
     private nonisolated var activeRootIndex: FileTreeNodeIndex {
@@ -1407,9 +1426,72 @@ nonisolated struct FileTreeStore: Sendable {
     }
 
     nonisolated func preparedNodeSet(for nodeIDs: Set<String>) -> PreparedFileTreeNodeSet {
-        PreparedFileTreeNodeSet(
-            indices: Set(nodeIDs.compactMap { nodeIndex(id: $0) })
-        )
+        let prepare = {
+            PreparedFileTreeNodeSet(indices: Set(nodeIDs.compactMap { nodeIndex(id: $0) }))
+        }
+        return nodeIDs.count < 100
+            ? prepare()
+            : preparedNodeSetCache.preparedNodeSet(for: nodeIDs, prepare: prepare)
+    }
+
+    /// Whether any of `nodes` is in `others`, below one of them or above one of them.
+    nonisolated func overlap(_ nodes: [FileNodeRecord], _ others: PreparedFileTreeNodeSet) -> Bool {
+        guard !others.indices.isEmpty else { return false }
+        let indices = Set(nodes.compactMap { nodeIndex(id: $0.id) })
+        return isAny(of: indices, inOrBelow: others.indices)
+            || isAny(of: others.indices, inOrBelow: indices)
+    }
+
+    /// Whether any of `nodes` is below or above another of them that is also in `changed`.
+    nonisolated func areNested(
+        _ nodes: PreparedFileTreeNodeSet, changed: PreparedFileTreeNodeSet
+    ) -> Bool {
+        let changed = changed.indices.intersection(nodes.indices)
+        return changed.contains { hasAncestor(in: nodes.indices, of: $0) }
+            || isAny(of: nodes.indices.lazy.compactMap { parentIndex(of: $0) }, inOrBelow: changed)
+    }
+
+    private nonisolated func isAny(
+        of indices: some Sequence<FileTreeNodeIndex>, inOrBelow ancestors: Set<FileTreeNodeIndex>
+    ) -> Bool {
+        guard !ancestors.isEmpty else { return false }
+        var visited: Set<FileTreeNodeIndex> = []
+        for index in indices {
+            var cursor: FileTreeNodeIndex? = index
+            while let current = cursor, visited.insert(current).inserted {
+                if ancestors.contains(current) { return true }
+                cursor = parentIndex(of: current)
+            }
+        }
+        return false
+    }
+
+    /// The first node above each of `nodeIDs` that is in `containerIDs`, and whether any of
+    /// them has none. Nodes in `excludedIDs` don't count as one of `nodeIDs`.
+    nonisolated func nearestContainers(
+        of nodeIDs: Set<String>, excluding excludedIDs: Set<String>, in containerIDs: Set<String>
+    ) -> (nodeIDs: Set<String>, areMissing: Bool) {
+        let excluded = Set(nodeIDs.intersection(excludedIDs).compactMap { nodeIndex(id: $0) })
+        let containers = Set(containerIDs.compactMap { nodeIndex(id: $0) })
+        var found: Set<FileTreeNodeIndex> = []
+        var visited: Set<FileTreeNodeIndex> = []
+        var areMissing = false
+        for index in preparedNodeSet(for: nodeIDs).indices where !excluded.contains(index) {
+            var cursor = index
+            while true {
+                guard let parent = parentIndex(of: cursor) else {
+                    areMissing = true
+                    break
+                }
+                guard visited.insert(parent).inserted else { break }
+                if containers.contains(parent) {
+                    found.insert(parent)
+                    break
+                }
+                cursor = parent
+            }
+        }
+        return (Set(found.compactMap { withNode(at: $0) { $0.id } }), areMissing)
     }
 
     nonisolated func hasAncestor(
