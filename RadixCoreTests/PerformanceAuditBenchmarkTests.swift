@@ -316,7 +316,7 @@ struct PerformanceAuditBenchmarkTests {
                     extra: "selected=\(selectedCount)"
                 )
                 let summary = BenchmarkSupport.measure {
-                    InspectorSelectionSummary(selectedNodes: model.selectedNodes, fileTreeStore: snapshot.treeStore)
+                    InspectorSelectionSummary(selection: FileTreeNodeSelection(nodes: model.selectedNodes), fileTreeStore: snapshot.treeStore)
                 }
                 #expect(summary.value.selectedCount == selectedCount)
                 Self.report(

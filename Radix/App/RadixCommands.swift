@@ -16,8 +16,7 @@ struct RadixCommands: Commands {
         let discardPileSelectionTitle: LocalizedStringKey = selectionIsInDiscardPile
             ? "Review Discard Pile"
             : "Add to Discard Pile"
-        let selectedActionAvailability = FileNodeActionAvailability(
-            nodes: navigation.selectedNodes,
+        let selectedActionAvailability = navigation.selectionAvailability(
             activeTarget: scanState.selectedTarget,
             trashSafetyPolicy: scanState.trashSafetyPolicy,
             snapshotSource: scanState.snapshotSource,

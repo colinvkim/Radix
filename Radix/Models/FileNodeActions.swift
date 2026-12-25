@@ -85,15 +85,12 @@ nonisolated extension FileNodeActionAvailability {
         snapshotSource: ScanSnapshotSource = .live,
         isReadOnlyMode: Bool = false
     ) {
-        let supportsFileActions = node?.supportsFileActions == true
-        let canUseLivePath = supportsFileActions && snapshotSource.allowsLivePathActions
         self.init(
-            canOpen: canUseLivePath,
-            canPreviewWithQuickLook: canUseLivePath,
-            canRevealInFinder: canUseLivePath,
-            canCopyPath: supportsFileActions && snapshotSource.allowsArchivedPathCopy,
-            canMoveToTrash: !isReadOnlyMode && snapshotSource.allowsFileMutation
-                && node?.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy) == true
+            nodes: node.map { [$0] } ?? [],
+            activeTarget: activeTarget,
+            trashSafetyPolicy: trashSafetyPolicy,
+            snapshotSource: snapshotSource,
+            isReadOnlyMode: isReadOnlyMode
         )
     }
 
@@ -104,28 +101,29 @@ nonisolated extension FileNodeActionAvailability {
         snapshotSource: ScanSnapshotSource = .live,
         isReadOnlyMode: Bool = false
     ) {
-        guard nodes.count > 1 else {
-            self.init(
-                node: nodes.first,
-                activeTarget: activeTarget,
-                trashSafetyPolicy: trashSafetyPolicy,
-                snapshotSource: snapshotSource,
-                isReadOnlyMode: isReadOnlyMode
-            )
-            return
-        }
+        self.init(
+            nodes: nodes,
+            snapshotSource: snapshotSource,
+            supportsMoveToTrash: !isReadOnlyMode && nodes.allSatisfy {
+                $0.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy)
+            }
+        )
+    }
 
-        let supportsFileActions = nodes.allSatisfy(\.supportsFileActions)
+    /// `supportsMoveToTrash` is only asked if nothing else rules that action out.
+    init(
+        nodes: [FileNodeRecord],
+        snapshotSource: ScanSnapshotSource,
+        supportsMoveToTrash: @autoclosure () -> Bool
+    ) {
+        let supportsFileActions = !nodes.isEmpty && nodes.allSatisfy(\.supportsFileActions)
         let canUseLivePaths = supportsFileActions && snapshotSource.allowsLivePathActions
         self.init(
-            canOpen: false,
+            canOpen: canUseLivePaths && nodes.count == 1,
             canPreviewWithQuickLook: canUseLivePaths,
             canRevealInFinder: canUseLivePaths,
             canCopyPath: supportsFileActions && snapshotSource.allowsArchivedPathCopy,
-            canMoveToTrash: supportsFileActions && !isReadOnlyMode && snapshotSource.allowsFileMutation
-                && nodes.allSatisfy {
-                    $0.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy)
-                }
+            canMoveToTrash: supportsFileActions && snapshotSource.allowsFileMutation && supportsMoveToTrash()
         )
     }
 }

@@ -34,25 +34,19 @@ struct SelectionInspectorView: View {
     }
 
     private func multiSelectionView(_ selectedNodes: [FileNodeRecord]) -> some View {
-        let summary = InspectorSelectionSummary(
-            selectedNodes: selectedNodes,
-            fileTreeStore: scanState.fileTreeStore
-        )
-        let availability = FileNodeActionAvailability(
-            nodes: selectedNodes,
-            activeTarget: scanState.selectedTarget,
-            trashSafetyPolicy: scanState.trashSafetyPolicy,
-            snapshotSource: scanState.snapshotSource,
-            isReadOnlyMode: isReadOnlyMode
-        )
-        let removalEligibility = FileNodeActionAvailability(
-            nodes: summary.topLevelSelectedNodes,
-            activeTarget: scanState.selectedTarget,
-            trashSafetyPolicy: scanState.trashSafetyPolicy,
-            snapshotSource: scanState.snapshotSource
-        )
+        let summary = navigation.selectionSummary(in: scanState.fileTreeStore)
+        let availability = selectionAvailability(isReadOnlyMode: isReadOnlyMode)
+        // Removing a node removes what is inside it, so only the outermost nodes matter.
+        let isRemovalEligible = summary.topLevelSelectedCount == summary.selectedCount
+            ? selectionAvailability(isReadOnlyMode: false).canMoveToTrash
+            : FileNodeActionAvailability(
+                nodes: summary.topLevelSelectedNodes,
+                activeTarget: scanState.selectedTarget,
+                trashSafetyPolicy: scanState.trashSafetyPolicy,
+                snapshotSource: scanState.snapshotSource
+            ).canMoveToTrash
         let canMarkOrMoveSelection = summary.missingSelectedNodeCount == 0
-            && removalEligibility.canMoveToTrash
+            && isRemovalEligible
             && !isReadOnlyMode
         let warnings = relevantWarnings(for: summary.topLevelSelectedNodes)
 
@@ -61,17 +55,26 @@ struct SelectionInspectorView: View {
             percentOfScan: selectionPercentOfScanText(summary) ?? "—",
             availability: availability,
             canAddSelectionToDiscardPile: canMarkOrMoveSelection
-                && !summary.topLevelSelectedNodes.allSatisfy { discardPileMembership(for: $0) != nil },
+                && !areInDiscardPile(summary.topLevelSelectedNodes),
             canMoveSelectionToTrash: canMarkOrMoveSelection
                 && !actions.bulkFileActions.directTrashOverlapsProtectedNodes(summary.topLevelSelectedNodes),
             availabilityNotice: multiSelectionAvailabilityNotice(
                 summary: summary,
-                removalIsEligible: removalEligibility.canMoveToTrash
+                removalIsEligible: isRemovalEligible
             ),
             warnings: warnings,
             fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
             actions: actions.bulkFileActions,
             openFullDiskAccessSettings: actions.openFullDiskAccessSettings
+        )
+    }
+
+    private func selectionAvailability(isReadOnlyMode: Bool) -> FileNodeActionAvailability {
+        navigation.selectionAvailability(
+            activeTarget: scanState.selectedTarget,
+            trashSafetyPolicy: scanState.trashSafetyPolicy,
+            snapshotSource: scanState.snapshotSource,
+            isReadOnlyMode: isReadOnlyMode
         )
     }
 
@@ -189,6 +192,14 @@ struct SelectionInspectorView: View {
         )
     }
 
+    private func areInDiscardPile(_ nodes: [FileNodeRecord]) -> Bool {
+        guard let first = nodes.first else { return true }
+        guard discardPileMembership(for: first) != nil,
+              let fileTreeStore = scanState.fileTreeStore else { return false }
+        let markedNodes = fileTreeStore.preparedNodeSet(for: discardPileRootNodeIDs)
+        return nodes.allSatisfy { fileTreeStore.isNodeOrDescendant($0.id, of: markedNodes) }
+    }
+
     private func discardPileAction(
         for node: FileNodeRecord,
         membership: InspectorDiscardPileMembership?,
@@ -289,7 +300,7 @@ struct SelectionInspectorView: View {
         if scanState.snapshotSource.isImported {
             return .savedScan
         }
-        if summary.selectedNodes.contains(where: { !$0.supportsFileActions }) {
+        if summary.selectedStorageCategoryCount > 0 {
             return .limitedSelection
         }
         if summary.missingSelectedNodeCount > 0 {

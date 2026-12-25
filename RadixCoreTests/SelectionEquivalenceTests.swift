@@ -43,6 +43,38 @@ struct SelectionEquivalenceTests {
     }
 
     @Test
+    func testSelectionsListAndSummarizeTheSameNodes() {
+        var generator = SplitMix(state: 3)
+        for _ in 0..<150 {
+            let tree = Self.makeTree(using: &generator)
+            let other = Self.makeTree(using: &generator)
+            let all = Self.nodes(of: tree)
+            let selectedIDs = Set(all.shuffled(using: &generator).prefix(Int.random(in: 0...12, using: &generator)).map(\.id))
+            let directory = all.filter(\.isDirectory).randomElement(using: &generator)!
+            let listed = tree.children(of: directory.id)
+            let listedIDs = Set(listed.map(\.id))
+
+            let selection = tree.selection(of: selectedIDs.union(["/missing"]), listing: directory.id)
+            let expected = listed.filter { selectedIDs.contains($0.id) }.map(\.id)
+                + selectedIDs.subtracting(listedIDs).sorted()
+            #expect(selection.nodes.map(\.id) == expected)
+
+            for store in [tree, other] {
+                let present = selection.nodes.filter { store.node(id: $0.id) != nil }
+                let topLevelIDs = store.topLevelNodeIDs(from: present.map(\.id))
+                for selection in [selection, FileTreeNodeSelection(nodes: selection.nodes)] {
+                    let summary = InspectorSelectionSummary(selection: selection, fileTreeStore: store)
+                    #expect(summary.topLevelSelectedNodes.map(\.id) == topLevelIDs)
+                    #expect(summary.missingSelectedNodeCount == selection.nodes.count - present.count)
+                    #expect(summary.containsOverlappingSelections == (topLevelIDs.count != present.count))
+                    let largest = summary.selectedNodesByAllocatedSize.prefix(5).map(\.id)
+                    #expect(summary.largestSelectedNodes(limit: 5).map(\.id) == largest)
+                }
+            }
+        }
+    }
+
+    @Test
     func testOverlapAndContainersMatchTheirDefinitions() {
         var generator = SplitMix(state: 5)
         for _ in 0..<300 {

@@ -9,8 +9,8 @@ nonisolated struct PreparedFileTreeNodeSet: Sendable {
     fileprivate let indices: Set<FileTreeNodeIndex>
 }
 
-/// The last two large sets of nodes that were prepared. Views ask for the ones in the
-/// Discard Pile repeatedly.
+/// The last two large sets of nodes that were prepared. Views ask for the selected nodes and
+/// for the ones in the Discard Pile repeatedly.
 nonisolated private final class PreparedFileTreeNodeSetCache: Sendable {
     private let recent = OSAllocatedUnfairLock<[(nodeIDs: Set<String>, prepared: PreparedFileTreeNodeSet)]>(
         initialState: []
@@ -23,6 +23,32 @@ nonisolated private final class PreparedFileTreeNodeSetCache: Sendable {
         let prepared = prepare()
         recent.withLock { $0 = [(nodeIDs, prepared)] + $0.prefix(1) }
         return prepared
+    }
+}
+
+/// Nodes along with their places in a tree, which saves looking them up by ID again.
+nonisolated struct FileTreeNodeSelection: Sendable {
+    let nodes: [FileNodeRecord]
+    /// Whether the largest nodes come first.
+    let isInDisplayOrder: Bool
+    fileprivate let indices: [FileTreeNodeIndex]
+    fileprivate let treeContentID: UUID?
+
+    fileprivate init(
+        nodes: [FileNodeRecord], isInDisplayOrder: Bool, indices: [FileTreeNodeIndex], treeContentID: UUID
+    ) {
+        self.nodes = nodes
+        self.isInDisplayOrder = isInDisplayOrder
+        self.indices = indices
+        self.treeContentID = treeContentID
+    }
+
+    /// Nodes that any tree has to look up.
+    init(nodes: [FileNodeRecord]) {
+        self.nodes = nodes
+        isInDisplayOrder = false
+        indices = []
+        treeContentID = nil
     }
 }
 
@@ -1434,6 +1460,10 @@ nonisolated struct FileTreeStore: Sendable {
             : preparedNodeSetCache.preparedNodeSet(for: nodeIDs, prepare: prepare)
     }
 
+    nonisolated func containsAll(_ nodeIDs: Set<String>) -> Bool {
+        preparedNodeSet(for: nodeIDs).indices.count == nodeIDs.count
+    }
+
     /// Whether any of `nodes` is in `others`, below one of them or above one of them.
     nonisolated func overlap(_ nodes: [FileNodeRecord], _ others: PreparedFileTreeNodeSet) -> Bool {
         guard !others.indices.isEmpty else { return false }
@@ -1523,6 +1553,58 @@ nonisolated struct FileTreeStore: Sendable {
         guard !ancestorNodes.indices.isEmpty, let nodeIndex = nodeIndex(id: nodeID) else { return false }
         return ancestorNodes.indices.contains(nodeIndex)
             || hasAncestor(in: ancestorNodes.indices, of: nodeIndex)
+    }
+
+    /// The nodes with these IDs: first the children of `directoryID` in display order, then
+    /// the others by ID.
+    nonisolated func selection(
+        of nodeIDs: Set<String>, listing directoryID: String?
+    ) -> FileTreeNodeSelection {
+        let selected = preparedNodeSet(for: nodeIDs).indices
+        let directory = directoryID.flatMap { nodeIndex(id: $0) }
+        var indices: [FileTreeNodeIndex] = []
+        indices.reserveCapacity(selected.count)
+        if let directory {
+            for child in childIndices(of: directory) where selected.contains(child) {
+                indices.append(child)
+            }
+        }
+        let areSiblings = indices.count == selected.count
+        if !areSiblings {
+            indices += selected.lazy
+                .filter { directory == nil || parentIndex(of: $0) != directory }
+                .compactMap { index in withNode(at: index) { (id: $0.id, index: index) } }
+                .sorted { $0.id < $1.id }
+                .map(\.index)
+        }
+        return FileTreeNodeSelection(
+            nodes: indices.compactMap { node(at: $0) }, isInDisplayOrder: areSiblings,
+            indices: indices, treeContentID: contentID
+        )
+    }
+
+    /// Which selected nodes are in this tree, and which of those are in none of the others.
+    nonisolated func presence(of selection: FileTreeNodeSelection) -> (count: Int, topLevelOffsets: [Int]) {
+        let indices: [FileTreeNodeIndex?] = selection.treeContentID == contentID
+            ? selection.indices
+            : selection.nodes.map { nodeIndex(id: $0.id) }
+        let selected = Set(indices.compactMap { $0 })
+        var topLevelOffsets: [Int] = []
+        topLevelOffsets.reserveCapacity(selected.count)
+        // Siblings have the same ancestors.
+        var folder: (index: FileTreeNodeIndex, isSelected: Bool)?
+        for (offset, index) in indices.enumerated() {
+            guard let index else { continue }
+            guard let parent = parentIndex(of: index) else {
+                topLevelOffsets.append(offset)
+                continue
+            }
+            if folder?.index != parent {
+                folder = (parent, selected.contains(parent) || hasAncestor(in: selected, of: parent))
+            }
+            if folder?.isSelected == false { topLevelOffsets.append(offset) }
+        }
+        return (selected.count, topLevelOffsets)
     }
 
     nonisolated func topLevelNodeIDs(from nodeIDs: [String]) -> [String] {
