@@ -86,7 +86,7 @@ nonisolated private struct ScanArchiveTreeBuilder {
         return FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal)),
             nodes: &nodes,
-            nodeIDIndex: .table(table),
+            nodeIDIndex: table,
             parentRawIndices: topology.parentRawIndices,
             childSpans: topology.childSpans,
             childIndices: topology.childIndices,

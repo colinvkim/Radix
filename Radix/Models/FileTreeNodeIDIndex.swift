@@ -1,30 +1,8 @@
 import Foundation
 
-/// Finds a node's offset from its ID. Scans hand over the dictionary they built
-/// while discovering paths; bulk loads build a hash table on every core instead.
-nonisolated enum FileTreeNodeIDIndex: Sendable {
-    case dictionary([String: FileTreeNodeIndex])
-    case table(FileTreeNodeIDTable)
-
-    var count: Int {
-        switch self {
-        case .dictionary(let dictionary): dictionary.count
-        case .table(let table): table.count
-        }
-    }
-
-    /// `nodes` must be the records this index was built from, or replacements
-    /// that keep every ID at the same offset.
-    func index(of id: String, in nodes: [FileNodeRecord]) -> FileTreeNodeIndex? {
-        switch self {
-        case .dictionary(let dictionary): dictionary[id]
-        case .table(let table): table.index(of: id, in: nodes)
-        }
-    }
-}
-
-/// An immutable open-addressing table that stores a hash tag and node offset per
-/// slot and reads IDs from the node records, so it holds no strings of its own.
+/// Finds a node's offset from its ID. This is an immutable open-addressing table that
+/// stores a hash tag and node offset per slot. It compares IDs with the node records,
+/// so it needs no strings of its own.
 /// The top hash bits pick a partition that probing never leaves, which lets
 /// partitions fill concurrently without synchronization.
 nonisolated struct FileTreeNodeIDTable: Sendable {
@@ -46,7 +24,7 @@ nonisolated struct FileTreeNodeIDTable: Sendable {
         UInt64(bitPattern: Int64(id.hashValue))
     }
 
-    init(nodes: [FileNodeRecord], cancellation: ParallelCancellation) throws {
+    init(nodes: [FileNodeRecord], cancellation: ParallelCancellation = ParallelCancellation()) throws {
         let hashes = UnsafeMutableBufferPointer<UInt64>.allocate(capacity: nodes.count)
         defer { hashes.deallocate() }
         nonisolated(unsafe) let destination = hashes
@@ -111,7 +89,7 @@ nonisolated struct FileTreeNodeIDTable: Sendable {
                         while partitionSlots[slot] != 0 {
                             let entry = partitionSlots[slot]
                             if Self.tag(of: entry) == Self.tag(ofHash: hash),
-                               nodes[Self.offset(of: entry)].id == nodes[offset].id {
+                               nodes[Self.offset(of: entry)].hasID(nodes[offset].id) {
                                 throw DuplicateID(offset: offset)
                             }
                             slot = (slot + 1) & slotMask
@@ -124,6 +102,8 @@ nonisolated struct FileTreeNodeIDTable: Sendable {
         }
     }
 
+    /// `nodes` must be the records this table was built from, or replacements that keep
+    /// every ID at the same offset.
     func index(of id: String, in nodes: [FileNodeRecord]) -> FileTreeNodeIndex? {
         let hash = Self.hash(id)
         let base = Self.partition(of: hash, bits: partitionBits) * (slotMask + 1)
@@ -132,7 +112,7 @@ nonisolated struct FileTreeNodeIDTable: Sendable {
         while true {
             let entry = slots[base + slot]
             guard entry != 0 else { return nil }
-            if Self.tag(of: entry) == tag, nodes[Self.offset(of: entry)].id == id {
+            if Self.tag(of: entry) == tag, nodes[Self.offset(of: entry)].hasID(id) {
                 return FileTreeNodeIndex(rawValue: UInt32(Self.offset(of: entry)))
             }
             slot = (slot + 1) & slotMask

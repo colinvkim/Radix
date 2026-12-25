@@ -245,7 +245,7 @@ extension ScanArchiveService {
         let store = FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
-            nodeIDIndex: .table(table),
+            nodeIDIndex: table,
             parentRawIndices: topology.parentRawIndices,
             childSpans: topology.childSpans,
             childIndices: topology.childIndices,

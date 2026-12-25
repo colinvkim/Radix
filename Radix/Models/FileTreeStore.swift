@@ -31,7 +31,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
     private static let noParent = UInt32.max
 
     let rootIndex: FileTreeNodeIndex
-    let nodeIDIndex: FileTreeNodeIDIndex
+    let nodeIDIndex: FileTreeNodeIDTable
     let parentRawIndices: [UInt32]
     let childSpans: [FileTreeChildSpan]
     let childIndices: [FileTreeNodeIndex]
@@ -77,7 +77,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         }
 
         self.rootIndex = rootIndex
-        self.nodeIDIndex = .dictionary(indexByNodeID)
+        self.nodeIDIndex = Self.nodeIDIndex(of: orderedNodeIDs.compactMap { nodesByID[$0] })
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -95,16 +95,6 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         precondition(childIndicesByIndex.count == nodes.count, "Verified child topology count does not match nodes.")
         precondition(parentIndices.count == nodes.count, "Verified parent topology count does not match nodes.")
         precondition(Int(rootIndex.rawValue) < nodes.count, "Verified root index is out of range.")
-
-        var indexByNodeID: [String: FileTreeNodeIndex] = [:]
-        indexByNodeID.reserveCapacity(nodes.count)
-        for (offset, node) in nodes.enumerated() {
-            let previous = indexByNodeID.updateValue(
-                FileTreeNodeIndex(rawValue: UInt32(offset)),
-                forKey: node.id
-            )
-            precondition(previous == nil, "Verified FileTreeStore contains duplicate node IDs.")
-        }
 
         var parentRawIndices = Array(repeating: Self.noParent, count: nodes.count)
         for (offset, parentIndex) in parentIndices.enumerated() {
@@ -132,7 +122,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         }
 
         self.rootIndex = rootIndex
-        self.nodeIDIndex = .dictionary(indexByNodeID)
+        self.nodeIDIndex = Self.nodeIDIndex(of: nodes)
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -142,7 +132,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
     init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        nodeIDIndex verifiedNodeIDIndex: FileTreeNodeIDIndex? = nil,
+        nodeIDIndex verifiedNodeIDIndex: FileTreeNodeIDTable? = nil,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -155,25 +145,13 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         precondition(orderedNodeIndices.count == nodes.count, "Verified node order count does not match nodes.")
         precondition(childIndices.count == max(nodes.count - 1, 0), "Verified child index count does not match nodes.")
 
-        let nodeIDIndex: FileTreeNodeIDIndex
-        if let verifiedNodeIDIndex {
-            precondition(verifiedNodeIDIndex.count == nodes.count, "Verified node index count does not match nodes.")
-            nodeIDIndex = verifiedNodeIDIndex
-        } else {
-            var rebuiltIndexByNodeID: [String: FileTreeNodeIndex] = [:]
-            rebuiltIndexByNodeID.reserveCapacity(nodes.count)
-            for (offset, node) in nodes.enumerated() {
-                let previous = rebuiltIndexByNodeID.updateValue(
-                    FileTreeNodeIndex(rawValue: UInt32(offset)),
-                    forKey: node.id
-                )
-                precondition(previous == nil, "Verified FileTreeStore contains duplicate node IDs.")
-            }
-            nodeIDIndex = .dictionary(rebuiltIndexByNodeID)
-        }
+        precondition(
+            verifiedNodeIDIndex.map { $0.count == nodes.count } ?? true,
+            "Verified node index count does not match nodes."
+        )
 
         self.rootIndex = rootIndex
-        self.nodeIDIndex = nodeIDIndex
+        self.nodeIDIndex = verifiedNodeIDIndex ?? Self.nodeIDIndex(of: nodes)
         self.parentRawIndices = parentRawIndices
         self.childSpans = childSpans
         self.childIndices = childIndices
@@ -182,7 +160,7 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
 
     private init(
         rootIndex: FileTreeNodeIndex,
-        nodeIDIndex: FileTreeNodeIDIndex,
+        nodeIDIndex: FileTreeNodeIDTable,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -194,6 +172,14 @@ nonisolated private struct FileTreeTopologyArena: Sendable {
         self.childSpans = childSpans
         self.childIndices = childIndices
         self.orderedNodeIndices = orderedNodeIndices
+    }
+
+    private static func nodeIDIndex(of nodes: [FileNodeRecord]) -> FileTreeNodeIDTable {
+        do {
+            return try FileTreeNodeIDTable(nodes: nodes)
+        } catch {
+            preconditionFailure("Verified FileTreeStore contains duplicate node IDs.")
+        }
     }
 
     func parentIndex(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
@@ -599,7 +585,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        indexByNodeID: [String: FileTreeNodeIndex],
+        nodeIDIndex: FileTreeNodeIDTable,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -616,7 +602,7 @@ nonisolated struct FileTreeStore: Sendable {
         self.init(
             verifiedRootIndex: rootIndex,
             nodes: nodes,
-            nodeIDIndex: .dictionary(indexByNodeID),
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -629,7 +615,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: [FileNodeRecord],
-        nodeIDIndex: FileTreeNodeIDIndex? = nil,
+        nodeIDIndex: FileTreeNodeIDTable? = nil,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -660,7 +646,7 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated init(
         verifiedRootIndex rootIndex: FileTreeNodeIndex,
         nodes: inout [FileNodeRecord],
-        nodeIDIndex: FileTreeNodeIDIndex,
+        nodeIDIndex: FileTreeNodeIDTable,
         parentRawIndices: [UInt32],
         childSpans: [FileTreeChildSpan],
         childIndices: [FileTreeNodeIndex],
@@ -1618,8 +1604,6 @@ nonisolated struct FileTreeStore: Sendable {
         var oldToNewRawIndex = Array(repeating: UInt32.max, count: nodeRecords.count)
         var compactedNodes: [FileNodeRecord] = []
         compactedNodes.reserveCapacity(retainedCount)
-        var compactedIndexByNodeID: [String: FileTreeNodeIndex] = [:]
-        compactedIndexByNodeID.reserveCapacity(retainedCount)
 
         for oldOffset in nodeRecords.indices where !removed[oldOffset] {
             if oldOffset.isMultiple(of: 256) {
@@ -1629,8 +1613,6 @@ nonisolated struct FileTreeStore: Sendable {
             let record = repairedRecordsByOffset[oldOffset] ?? nodeRecords[oldOffset]
             oldToNewRawIndex[oldOffset] = compactedIndex.rawValue
             compactedNodes.append(record)
-            let previous = compactedIndexByNodeID.updateValue(compactedIndex, forKey: record.id)
-            precondition(previous == nil, "Subtree compaction produced duplicate node IDs.")
         }
 
         let compactedRootRawIndex = oldToNewRawIndex[Int(topologyArena.rootIndex.rawValue)]
@@ -1712,7 +1694,6 @@ nonisolated struct FileTreeStore: Sendable {
         let compactedTopology = FileTreeTopologyArena(
             verifiedRootIndex: compactedRootIndex,
             nodes: compactedNodes,
-            nodeIDIndex: .dictionary(compactedIndexByNodeID),
             parentRawIndices: compactedParentRawIndices,
             childSpans: compactedChildSpans,
             childIndices: compactedChildIndices,
@@ -1873,7 +1854,7 @@ nonisolated struct FileTreeStore: Sendable {
         var orderedNodeIndices = nodes.indices.map { FileTreeNodeIndex(rawValue: UInt32($0)) }
         var updated = try Self.finalizedCompactedStore(
             nodes: &nodes,
-            nodeIDIndex: .table(FileTreeNodeIDTable(nodes: nodes, cancellation: cancellation)),
+            nodeIDIndex: FileTreeNodeIDTable(nodes: nodes, cancellation: cancellation),
             parentRawIndices: parentRawIndices,
             orderedNodeIndices: &orderedNodeIndices,
             affectedNodeIndices: orderedNodeIndices.filter { isAffected[Int($0.rawValue)] },
@@ -2116,7 +2097,7 @@ nonisolated struct FileTreeStore: Sendable {
 
     private nonisolated static func finalizedCompactedStore(
         nodes: inout [FileNodeRecord],
-        nodeIDIndex: FileTreeNodeIDIndex? = nil,
+        nodeIDIndex: FileTreeNodeIDTable? = nil,
         parentRawIndices: [UInt32],
         orderedNodeIndices: inout [FileTreeNodeIndex],
         affectedNodeIndices: [FileTreeNodeIndex],

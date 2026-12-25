@@ -1284,7 +1284,7 @@ nonisolated final class ScanEngine: Sendable {
                     try Task.checkCancellation()
 
                     let itemPath = item.url.path
-                    if try !scanKeyByNodeID.insert(
+                    if !scanKeyByNodeID.insert(
                         path: itemPath, parentKey: item.parentKey, scanKey: nextKey, mayHaveChildren: true
                     ) {
                         releasePendingDirectoryIfNeeded(for: item, metrics: &metrics)
@@ -1989,7 +1989,7 @@ nonisolated final class ScanEngine: Sendable {
         )
         #endif
 
-        scanKeyByNodeID.releaseDiscoveryState()
+        scanKeyByNodeID = ScanPathIndex()
 
         metrics.currentPath = String(
             localized: "Summarizing results…",
@@ -2007,7 +2007,7 @@ nonisolated final class ScanEngine: Sendable {
         #if DEBUG
         let finalizationStart = diagnostics?.start()
         #endif
-        let finalizationTotal = max(nextKey * 2, 1)
+        let finalizationTotal = max(nextKey, 1)
         let finalizationProgressInterval = max(512, finalizationTotal / 100)
         var finalizedItems = 0
         #if DEBUG
@@ -2142,16 +2142,11 @@ nonisolated final class ScanEngine: Sendable {
         let indexStart = diagnostics?.start()
         #endif
 
-        let indexByNodeID = try scanKeyByNodeID.nodeIndex(
-            nodes: nodes,
-            progressInterval: finalizationProgressInterval,
-            cancellationCheck: Task.checkCancellation
-        ) { indexedItems in
-            metrics.finalizationFraction = Double(nextKey + indexedItems) / Double(finalizationTotal)
-            metrics.recalculateProgress()
-            atomicSummaryPool.updateProgress(
-                metrics, continuation: continuation, force: true
-            )
+        let indexCancellation = ParallelCancellation()
+        let nodeIDIndex = try await withTaskCancellationHandler {
+            try FileTreeNodeIDTable(nodes: nodes, cancellation: indexCancellation)
+        } onCancel: {
+            indexCancellation.cancel()
         }
         #if DEBUG
         diagnostics?.record(
@@ -2174,7 +2169,7 @@ nonisolated final class ScanEngine: Sendable {
         var store = try FileTreeStore(
             verifiedRootIndex: rootIndex,
             nodes: nodes,
-            indexByNodeID: indexByNodeID,
+            nodeIDIndex: nodeIDIndex,
             parentRawIndices: parentRawIndices,
             childSpans: childSpans,
             childIndices: childIndices,
@@ -2302,8 +2297,8 @@ nonisolated final class ScanEngine: Sendable {
     ) throws {
         let childNode = item.node
         let childPath = item.path
-        if try !scanKeyByNodeID.insert(
-            path: childPath, parentKey: parentKey, scanKey: nextKey, mayHaveChildren: false
+        if !scanKeyByNodeID.insert(
+            path: childPath, name: childNode.name, parentKey: parentKey, scanKey: nextKey, mayHaveChildren: false
         ) {
             recordDuplicateNode(
                 at: childNode.url,
