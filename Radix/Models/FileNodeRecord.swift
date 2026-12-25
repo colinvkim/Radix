@@ -349,21 +349,25 @@ nonisolated struct FileNodeChildTotals {
     private(set) var descendantFileCount = 0
     private(set) var childrenAreAccessible = true
 
+    init() {}
+
     init<Children: Sequence>(_ children: Children) where Children.Element == FileNodeRecord {
-        for child in children {
-            allocatedSize = ScanIntegerMath.saturatingAdd(allocatedSize, child.allocatedSize)
-            logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.logicalSize)
-            childrenAreAccessible = childrenAreAccessible && child.isAccessible
-            descendantFileCount = ScanIntegerMath.saturatingAdd(
-                descendantFileCount,
-                Self.fileCount(
-                    isDirectory: child.isDirectory,
-                    isSymbolicLink: child.isSymbolicLink,
-                    isSynthetic: child.isSynthetic,
-                    descendantFileCount: child.descendantFileCount
-                )
+        for child in children { withUnsafePointer(to: child) { add($0) } }
+    }
+
+    mutating func add(_ child: UnsafePointer<FileNodeRecord>) {
+        allocatedSize = ScanIntegerMath.saturatingAdd(allocatedSize, child.pointee.allocatedSize)
+        logicalSize = ScanIntegerMath.saturatingAdd(logicalSize, child.pointee.logicalSize)
+        childrenAreAccessible = childrenAreAccessible && child.pointee.isAccessible
+        descendantFileCount = ScanIntegerMath.saturatingAdd(
+            descendantFileCount,
+            Self.fileCount(
+                isDirectory: child.isDirectory,
+                isSymbolicLink: child.pointee.isSymbolicLink,
+                isSynthetic: child.pointee.isSynthetic,
+                descendantFileCount: child.pointee.descendantFileCount
             )
-        }
+        )
     }
 
     /// How many files a child adds to its parent's descendant count.

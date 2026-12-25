@@ -45,6 +45,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
         cancellationCheck: () throws -> Void
     ) rethrows -> [String: Int64] {
         var corrections = hardLinkDuplicateAllocatedSizeByOwner
+        corrections.reserveCapacity(corrections.count + standaloneCloneDuplicateAllocatedSizeByOwner.count)
         for (offset, correction) in standaloneCloneDuplicateAllocatedSizeByOwner.enumerated() {
             if offset.isMultiple(of: 256) {
                 try cancellationCheck()

@@ -29,12 +29,18 @@ nonisolated struct ScanAggregateStats: Sendable {
 
         @inline(__always)
         mutating func include(_ node: FileNodeRecord, hasMaterializedChildren: Bool) {
+            withUnsafePointer(to: node) { include($0, hasMaterializedChildren: hasMaterializedChildren) }
+        }
+
+        @inline(__always)
+        mutating func include(_ node: UnsafePointer<FileNodeRecord>, hasMaterializedChildren: Bool) {
             include(
-                isDirectory: node.isDirectory,
-                isOpaqueDirectory: !hasMaterializedChildren && (node.isPackage || node.isAutoSummarized),
-                isRegularFile: !node.isSymbolicLink && !node.isSynthetic,
-                descendantFileCount: node.descendantFileCount,
-                isAccessible: node.isAccessible
+                isDirectory: node.pointee.isDirectory,
+                isOpaqueDirectory: !hasMaterializedChildren
+                    && (node.pointee.isPackage || node.pointee.isAutoSummarized),
+                isRegularFile: !node.pointee.isSymbolicLink && !node.pointee.isSynthetic,
+                descendantFileCount: node.pointee.descendantFileCount,
+                isAccessible: node.pointee.isAccessible
             )
         }
 
