@@ -348,6 +348,60 @@ struct FileNodeRecordTests {
         #expect(table.index(of: id.precomposedStringWithCanonicalMapping, in: nodes)?.rawValue == 1)
     }
 
+    /// Equal IDs need equal hashes, however they are spelled and stored.
+    @Test
+    func testHashesOfEqualIDsAreEqual() {
+        let pieces = [
+            "a", "folder", "12345678", "a longer name of a file", "\u{E9}", "e\u{301}", "\u{301}", "한", "\u{1112}\u{1161}\u{11AB}",
+            "\u{212A}", "K", ";", "\u{37E}", "`", "\u{1FEF}", "\u{212B}", "\u{C5}", "\0", " ", "\u{2000}", "\u{2002}", "👩‍💻",
+        ]
+        var random = SplitMix(state: 5)
+        var nodes: [FileNodeRecord] = []
+        var sharingNodes: [FileNodeRecord] = []
+        for _ in 0..<2_000 {
+            func text(_ count: ClosedRange<Int>) -> String {
+                (0..<Int.random(in: count, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
+            }
+            let parent = "/" + (0..<Int.random(in: 0...3, using: &random)).map { _ in text(1...2) }.joined(separator: "/")
+            for _ in 0..<3 {
+                let name = text(1...4)
+                let id = (parent == "/" ? "/" : parent + "/") + name
+                let hash = FileTreeNodeIDTable.hash(id)
+                for spelling in [
+                    id.precomposedStringWithCanonicalMapping, id.decomposedStringWithCanonicalMapping,
+                    id.replacingOccurrences(of: "\u{212A}", with: "K"), id.replacingOccurrences(of: "\u{37E}", with: ";"),
+                ] where spelling == id {
+                    #expect(FileTreeNodeIDTable.hash(spelling) == hash, "\(id.debugDescription)")
+                }
+                nodes.append(makeNode(id: id, url: nil, isDirectory: false, name: name))
+                sharingNodes.append(nodes.last!.sharingPath(ofParent: parent))
+            }
+        }
+        for nodes in [nodes, sharingNodes] {
+            nodes.withUnsafeBufferPointer { nodes in
+                var hasher = FileTreeNodeIDHash.Sequential()
+                for offset in nodes.indices {
+                    let hash = hasher.hash(of: nodes.baseAddress! + offset)
+                    #expect(hash == FileTreeNodeIDTable.hash(nodes[offset].id), "\(nodes[offset].id.debugDescription)")
+                }
+            }
+        }
+        #expect(FileTreeNodeIDTable.hash("/a/b") != FileTreeNodeIDTable.hash("/ab"))
+        #expect(FileTreeNodeIDTable.hash("/a") != FileTreeNodeIDTable.hash("/a/"))
+        #expect(FileTreeNodeIDTable.hash("/a") != FileTreeNodeIDTable.hash("/a\0"))
+    }
+
+    @Test
+    func testEveryScalarEqualToAnASCIICharacterIsKnown() {
+        for value in UInt32(0x80)...0x10FFFF {
+            guard let scalar = Unicode.Scalar(value) else { continue }
+            let normalized = Array(String(scalar).precomposedStringWithCanonicalMapping.utf8)
+            let isASCII = normalized.count == 1 && normalized[0] < 0x80
+            let equivalent = FileTreeNodeIDHash.equivalentASCII(scalar)
+            if isASCII || equivalent != nil { #expect(equivalent == normalized[0], "\(value)") }
+        }
+    }
+
     @Test
     func testOtherIDsAreNotSplit() {
         for (id, name) in [("/root/file", "other"), ("/root2/file", "file"), ("/root\0free-space", "free-space"), ("/root/", "")] {

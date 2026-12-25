@@ -186,6 +186,57 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         )
     }
 
+    /// A record from an archive, made without the identity and the date that the other
+    /// initializer takes apart again. That takes most of the time for opening a snapshot.
+    ///
+    /// - Parameters:
+    ///   - id: The ID of the parent if `sharesParentID`. This node's own ID must then be
+    ///     that and `name` with one "/" between them.
+    init(
+        archivedID id: String,
+        sharesParentID: Bool,
+        name: String,
+        flags archivedFlags: ScanArchiveNodeFlags,
+        allocatedSize: Int64,
+        logicalSize: Int64,
+        descendantFileCount: Int,
+        modificationTime: Double,
+        device: UInt32,
+        inode: UInt64,
+        sharedStorage: SharedStorage?
+    ) {
+        // Both kinds of flags start with the same eight.
+        var flags = Flags(rawValue: UInt16(truncatingIfNeeded: archivedFlags.rawValue & 0xFF))
+        if archivedFlags.contains(.hasDate) { flags.insert(.hasModificationTime) }
+        if archivedFlags.contains(.hasFileSystemIdentity) { flags.insert(.hasDeviceAndInode) }
+        if archivedFlags.contains(.hasCloneIdentity) { flags.insert(.hasCloneIdentity) }
+        if sharesParentID { flags.insert(.isBelowBasePath) }
+        basePath = id
+        self.name = name
+        self.allocatedSize = allocatedSize
+        self.logicalSize = logicalSize
+        self.descendantFileCount = descendantFileCount
+        self.modificationTime = modificationTime
+        self.inode = inode
+        birthTime = 0
+        extras = sharedStorage.map {
+            FileNodeExtras(
+                unduplicatedAllocatedSize: $0.unduplicatedAllocatedSize, dataAllocatedSize: $0.dataAllocatedSize,
+                linkCount: $0.linkCount, cloneIdentity: $0.cloneIdentity, uncommon: nil
+            )
+        }
+        self.device = device
+        self.flags = flags
+    }
+
+    struct SharedStorage {
+        let unduplicatedAllocatedSize: Int64
+        /// Neither negative nor larger than the unduplicated size.
+        let dataAllocatedSize: Int64
+        let linkCount: UInt64
+        let cloneIdentity: CloneIdentity?
+    }
+
     /// Call this after every change of `allocatedSize`, which stands for both sizes otherwise.
     private mutating func setSharedSizes(unduplicated: Int64, data: Int64) {
         let data = min(max(data, 0), max(unduplicated, 0))
@@ -526,6 +577,61 @@ nonisolated extension UnsafePointer<FileNodeRecord> {
         return true
     }
 
+    /// Whether the ID is `parentID`, a "/", and one more component.
+    func isRightBelow(_ parentID: String) -> Bool {
+        if pointee.flags.contains(.isBelowBasePath) {
+            return pointee.basePath == parentID && pointee.name.utf8.withContiguousStorageIfAvailable {
+                memchr($0.baseAddress!, 0x2F, $0.count) == nil
+            }!
+        }
+        guard let start = FilePathContainment.exactPrefixLength(of: pointee.basePath, below: parentID) else { return false }
+        let component = pointee.basePath.utf8.dropFirst(start)
+        return !component.isEmpty && !component.contains(0x2F)
+    }
+
+    /// Whether this node shares its parent's ID, `parentID`, and only adds a name that
+    /// keeps an ordinary path ordinary.
+    func hasOrdinaryName(below parentID: String) -> Bool {
+        pointee.flags.contains(.isBelowBasePath) && !pointee.isSynthetic && pointee.explicitURL == nil
+            && pointee.basePath == parentID
+            && pointee.name.utf8.withContiguousStorageIfAvailable(FileNodeRecord.isOrdinaryName)!
+    }
+
+    /// Where the last component starts in the IDs of nodes right below this one.
+    var childNameStart: Int { withIDBytes { $0.last == 0x2F ? $0.count : $0.count + 1 } }
+
+    /// `start` must be the `childNameStart` of a node that this one is right below.
+    @inline(__always)
+    func withLastPathComponent<Value>(
+        from start: Int,
+        _ body: (UnsafeBufferPointer<UInt8>) -> Value
+    ) -> Value {
+        if pointee.flags.contains(.isBelowBasePath) {
+            return pointee.name.utf8.withContiguousStorageIfAvailable(body)!
+        }
+        return pointee.basePath.utf8.withContiguousStorageIfAvailable {
+            body(UnsafeBufferPointer(rebasing: $0[start...]))
+        }!
+    }
+
+    /// Whether both nodes share the ID of their parent.
+    func hasSameParentPath(as other: Self) -> Bool {
+        pointee.flags.contains(.isBelowBasePath) && other.pointee.flags.contains(.isBelowBasePath)
+            && pointee.basePath == other.pointee.basePath
+    }
+
+    /// The parent's path without a final "/" and the name, or `nil` and the ID if this
+    /// node does not share the ID of its parent.
+    @inline(__always)
+    func withPathParts<Value>(
+        _ body: (_ parent: UnsafeBufferPointer<UInt8>?, _ name: UnsafeBufferPointer<UInt8>) -> Value
+    ) -> Value {
+        guard pointee.flags.contains(.isBelowBasePath) else {
+            return pointee.basePath.utf8.withContiguousStorageIfAvailable { body(nil, $0) }!
+        }
+        return withParts { body($0, $1) }
+    }
+
     fileprivate func hasIDBytes(of id: String) -> Bool {
         var id = id
         return id.withUTF8 { id in
@@ -588,6 +694,15 @@ nonisolated extension UnsafePointer<FileNodeRecord> {
 
     var displayName: String {
         pointee.isSynthetic ? pointee.displayName : pointee.name
+    }
+
+    var displayNameByteCount: Int { pointee.isSynthetic ? pointee.displayName.utf8.count : pointee.name.utf8.count }
+
+    @inline(__always)
+    func withDisplayNameBytes<Value>(_ body: (UnsafeBufferPointer<UInt8>) -> Value) -> Value {
+        guard pointee.isSynthetic else { return pointee.name.utf8.withContiguousStorageIfAvailable(body)! }
+        var name = pointee.displayName
+        return name.withUTF8(body)
     }
 
     var kindLabel: FileNodeKindLabel {

@@ -105,11 +105,20 @@ nonisolated struct ScanArchiveNodeFlags: OptionSet, Sendable {
     /// The explicit URL names a directory although the node is none, or the
     /// other way around, as for synthetic nodes that point at the scan root.
     static let invertsURLDirectoryHint = Self(rawValue: 1 << 22)
+
+    static let sharedStorage: Self = [.hasUnduplicatedSize, .hasDataSize, .hasLinkCount, .hasCloneIdentity]
 }
 
 nonisolated struct ScanArchiveVolume: Equatable {
     var device: UInt64
     var token: UInt64?
+
+    /// The device as a record stores it, unless the identity needs storage of its own.
+    var recordedDevice: UInt32? {
+        let device = UInt32(truncatingIfNeeded: device)
+        // Device IDs are signed 32-bit numbers in a wider field.
+        return token == nil && UInt64(truncatingIfNeeded: Int32(bitPattern: device)) == self.device ? device : nil
+    }
 }
 
 /// Appends column values. Reused between frames to keep its buffers.
