@@ -250,10 +250,118 @@ struct FileNodeRecordTests {
         }
     }
 
-    private func makeNode(id: String, url: URL?, isDirectory: Bool) -> FileNodeRecord {
+    @Test
+    func testRecordStaysSmall() {
+        // Scans of millions of files keep one of these for each.
+        #expect(MemoryLayout<FileNodeRecord>.stride <= 96)
+    }
+
+    @Test
+    func testPackedFieldsKeepTheirValues() {
+        let date = Date(timeIntervalSinceReferenceDate: 12.5)
+        let identities: [FileIdentity?] = [
+            nil,
+            FileIdentity(device: 16_777_234, inode: .max, birthTime: date),
+            FileIdentity(device: 0, inode: 0),
+            FileIdentity(device: UInt64(bitPattern: -5), inode: 7),
+            FileIdentity(device: 1 << 40, inode: 7, birthTime: date),
+            FileIdentity(device: 1, inode: 7, volumeToken: 9, birthTime: date),
+            FileIdentity(resourceIdentifier: Data([1, 2, 3]), birthTime: date),
+        ]
+        for identity in identities {
+            for lastModified in [nil, date, Date(timeIntervalSinceReferenceDate: 0)] {
+                for clone in [nil, CloneIdentity(device: 0, cloneID: 0), CloneIdentity(device: 3, cloneID: 4)] {
+                    for (linkCount, unduplicated, data) in [(1, 10, 10), (3, 10, 10), (1, 12, 5), (0, 10, 0)] {
+                        let node = FileNodeRecord(
+                            id: "/a", url: nil, name: "a", isDirectory: false, isSymbolicLink: false,
+                            allocatedSize: 10, unduplicatedAllocatedSize: Int64(unduplicated), dataAllocatedSize: Int64(data),
+                            logicalSize: 8, descendantFileCount: 1, lastModified: lastModified,
+                            fileIdentity: identity, linkCount: UInt64(linkCount), cloneIdentity: clone,
+                            isPackage: false, isAccessible: true, isSelfAccessible: false,
+                            isSynthetic: false, isAutoSummarized: false
+                        )
+                        #expect(node.lastModified == lastModified)
+                        #expect(node.fileIdentity == identity)
+                        #expect(node.fileIdentity?.birthTime == identity?.birthTime)
+                        #expect(node.fileIdentity?.darwinIdentity == identity?.darwinIdentity)
+                        #expect(node.cloneIdentity == clone)
+                        #expect(node.linkCount == UInt64(linkCount))
+
+                        let resized = node.replacingAllocatedSize(0)
+                        #expect(resized.allocatedSize == 0)
+                        #expect(resized.unduplicatedAllocatedSize == Int64(unduplicated))
+                        #expect(resized.dataAllocatedSize == Int64(data))
+                        #expect(resized.fileIdentity == identity && resized.cloneIdentity == clone)
+                        #expect(resized != node)
+                        #expect(resized.replacingAllocatedSize(10) == node)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    func testIdentityEvidenceDoesNotAffectEquality() {
+        let identities = [
+            FileIdentity(device: 1, inode: 7),
+            FileIdentity(device: 1, inode: 7, birthTime: Date(timeIntervalSinceReferenceDate: 3)),
+            FileIdentity(device: 1, inode: 7, volumeToken: 9),
+        ]
+        let nodes = identities.map { makeNode(id: "/a", url: nil, isDirectory: false, fileIdentity: $0) }
+        #expect(nodes.allSatisfy { $0 == nodes[0] })
+        #expect(nodes[0] != makeNode(
+            id: "/a", url: nil, isDirectory: false, fileIdentity: FileIdentity(device: 1, inode: 8)
+        ))
+    }
+
+    @Test
+    func testDirectoryTotalsReplaceEveryAllocatedSize() {
+        let directory = makeNode(id: "/a", url: nil, isDirectory: true)
+        let updated = directory.replacingTotals(
+            allocatedSize: 5, logicalSize: 4, descendantFileCount: 3, childrenAreAccessible: false
+        )
+        #expect(updated.allocatedSize == 5 && updated.unduplicatedAllocatedSize == 5 && updated.dataAllocatedSize == 5)
+        #expect(updated.logicalSize == 4 && updated.descendantFileCount == 3)
+        #expect(!updated.isAccessible && updated.isSelfAccessible)
+        let accessible = updated.replacingTotals(
+            allocatedSize: 0, logicalSize: 0, descendantFileCount: 0, childrenAreAccessible: true
+        )
+        #expect(accessible == directory)
+    }
+
+    @Test(arguments: [
+        ("/root", "file.txt"), ("/", "file.txt"), ("/caf\u{E9}", "e\u{301}.txt"), ("/root", "a much longer name than fits inline"),
+    ])
+    func testSharedParentPathKeepsTheID(parent: String, name: String) throws {
+        let id = (parent == "/" ? "/" : parent + "/") + name
+        let node = makeNode(id: id, url: nil, isDirectory: false, name: name)
+        let sharing = node.sharingPath(ofParent: parent)
+        #expect(sharing.id.utf8.elementsEqual(id.utf8))
+        #expect(sharing == node)
+        #expect(sharing.url == node.url)
+        #expect(sharing.hasID(id) && sharing.hasID(id.decomposedStringWithCanonicalMapping))
+        #expect(!sharing.hasID(id + "x") && !sharing.hasID(parent) && !sharing.hasID(""))
+        #expect(sharing != makeNode(id: id + "x", url: nil, isDirectory: false, name: name))
+
+        let nodes = [makeNode(id: parent, url: nil, isDirectory: true), sharing]
+        let table = try FileTreeNodeIDTable(nodes: nodes, cancellation: ParallelCancellation())
+        #expect(table.index(of: id.precomposedStringWithCanonicalMapping, in: nodes)?.rawValue == 1)
+    }
+
+    @Test
+    func testOtherIDsAreNotSplit() {
+        for (id, name) in [("/root/file", "other"), ("/root2/file", "file"), ("/root\0free-space", "free-space"), ("/root/", "")] {
+            let node = makeNode(id: id, url: nil, isDirectory: false, name: name)
+            #expect(node.sharingPath(ofParent: "/root").id == id)
+        }
+    }
+
+    private func makeNode(
+        id: String, url: URL?, isDirectory: Bool, name: String = "node", fileIdentity: FileIdentity? = nil
+    ) -> FileNodeRecord {
         FileNodeRecord(
-            id: id, url: url, name: "node", isDirectory: isDirectory, isSymbolicLink: false,
-            allocatedSize: 0, logicalSize: 0, descendantFileCount: 0, lastModified: nil,
+            id: id, url: url, name: name, isDirectory: isDirectory, isSymbolicLink: false,
+            allocatedSize: 0, logicalSize: 0, descendantFileCount: 0, lastModified: nil, fileIdentity: fileIdentity,
             isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false, isAutoSummarized: false
         )
     }

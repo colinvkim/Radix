@@ -77,10 +77,10 @@ private nonisolated struct Side {
 
         mutating func include(_ node: UnsafePointer<FileNodeRecord>, at index: FileTreeNodeIndex) {
             guard node.isRealFile else { return }
-            if node.pointee.linkCount > 1, let identity = node.pointee.fileIdentity {
+            if node.pointee.linkCount > 1, let identity = node.fileIdentity {
                 hardLinkIdentities.insert(identity)
             }
-            if let identity = node.pointee.cloneIdentity {
+            if let identity = node.cloneIdentity {
                 cloneMembers.append(CloneMember(index: index, identity: identity))
             }
         }
@@ -104,22 +104,22 @@ private nonisolated struct Side {
 
         // An ID occurs once per tree, so no two iterations write the same slot.
         try beforeSide.scan(counterpartsOfOther: &afterSide.counterparts, cancellation: cancellation) {
-            nodeID, expected in
+            node, expected in
             // Unchanged stretches of two trees usually sit in the same order, and
             // comparing one ID is much cheaper than hashing it.
-            let id: String
-            if sharesRoot {
-                id = nodeID
-            } else {
-                guard let path = ScanComparisonService.relativePath(for: nodeID, rootID: before.rootID) else {
+            var movedID: String?
+            if !sharesRoot {
+                guard let path = ScanComparisonService.relativePath(for: node.id, rootID: before.rootID) else {
                     return nil
                 }
-                id = ScanComparisonService.nodeID(for: path, rootID: after.rootID)
+                movedID = ScanComparisonService.nodeID(for: path, rootID: after.rootID)
             }
             let match: FileTreeNodeIndex
-            if let expected, after.withNode(at: expected, { $0.pointee.id == id }) == true {
+            if let expected, after.withNode(at: expected, { other in
+                movedID.map(other.hasID) ?? other.hasSameID(as: node)
+            }) == true {
                 match = expected
-            } else if let found = after.nodeIndex(id: id) {
+            } else if let found = after.nodeIndex(id: movedID ?? node.id) {
                 match = found
             } else {
                 return nil
@@ -134,7 +134,7 @@ private nonisolated struct Side {
     private mutating func scan(
         counterpartsOfOther: inout [UInt32],
         cancellation: ParallelCancellation,
-        match: @Sendable (_ nodeID: String, _ expected: FileTreeNodeIndex?) -> FileTreeNodeIndex?
+        match: @Sendable (_ node: UnsafePointer<FileNodeRecord>, _ expected: FileTreeNodeIndex?) -> FileTreeNodeIndex?
     ) throws {
         let (store, order, rootID) = (store, order, store.rootID)
         let chunks = try counterparts.withUnsafeMutableBufferPointer { counterparts in
@@ -145,19 +145,18 @@ private nonisolated struct Side {
                         var chunk = Chunk()
                         var expected: FileTreeNodeIndex?
                         for index in indices {
-                            guard let id = store.withNode(at: index, { node -> String? in
+                            store.withNode(at: index) { node in
                                 sizes[Int(index.rawValue)] = node.pointee.allocatedSize
-                                guard Self.isComparable(node, rootID: rootID) else { return nil }
+                                guard Self.isComparable(node, rootID: rootID) else { return }
                                 chunk.include(node, at: index)
-                                return node.pointee.id
-                            }) ?? nil else { continue }
-                            guard let counterpart = match(id, expected) else {
-                                chunk.unmatched.append(index)
-                                continue
+                                guard let counterpart = match(node, expected) else {
+                                    chunk.unmatched.append(index)
+                                    return
+                                }
+                                counterparts[Int(index.rawValue)] = counterpart.rawValue
+                                others[Int(counterpart.rawValue)] = index.rawValue
+                                expected = FileTreeNodeIndex(rawValue: counterpart.rawValue + 1)
                             }
-                            counterparts[Int(index.rawValue)] = counterpart.rawValue
-                            others[Int(counterpart.rawValue)] = index.rawValue
-                            expected = FileTreeNodeIndex(rawValue: counterpart.rawValue + 1)
                         }
                         return chunk
                     }
@@ -197,7 +196,12 @@ private nonisolated struct Side {
     }
 
     private static func isComparable(_ node: UnsafePointer<FileNodeRecord>, rootID: String) -> Bool {
-        !node.pointee.isSynthetic && ScanComparisonService.isBelowRoot(node.pointee.id, rootID: rootID)
+        guard !node.pointee.isSynthetic else { return false }
+        if let parentID = node.sharedParentID,
+           parentID == rootID || ScanComparisonService.isBelowRoot(parentID, rootID: rootID) {
+            return true
+        }
+        return ScanComparisonService.isBelowRoot(node.id, rootID: rootID)
     }
 
     private static func mapChunks<Value: Sendable>(
@@ -235,7 +239,7 @@ private nonisolated struct Side {
     func firstByPath(_ indices: some Sequence<FileTreeNodeIndex>) -> FileTreeNodeIndex? {
         var first: (index: FileTreeNodeIndex, id: String)?
         for index in indices {
-            let id = node(index, \.pointee.id)
+            let id = node(index, \.id)
             if first.map({ id < $0.id }) ?? true { first = (index, id) }
         }
         return first?.index
@@ -251,8 +255,8 @@ private nonisolated struct Side {
         let chunks = try Self.mapChunks(of: order, cancellation: cancellation) { indices in
             indices.compactMap { index -> (FileIdentity, FileTreeNodeIndex)? in
                 store.withNode(at: index) { node in
-                    guard node.isRealFile, filter.mayContain(node.pointee.fileIdentity),
-                          let identity = node.pointee.fileIdentity, identities.contains(identity),
+                    guard node.isRealFile, filter.mayContain(node.fileIdentity),
+                          let identity = node.fileIdentity, identities.contains(identity),
                           Self.isComparable(node, rootID: rootID) else { return nil }
                     return (identity, index)
                 } ?? nil
@@ -306,12 +310,12 @@ private nonisolated struct Side {
     }
 
     private func resolvePathParent(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
-        var path = Substring(node(index, \.pointee.id))
+        var path = Substring(node(index, \.id))
         while let slash = path.utf8.lastIndex(of: UInt8(ascii: "/")) {
             path = path[..<slash]
             guard ScanComparisonService.isBelowRoot(path, rootID: store.rootID) else { return nil }
             if let treeParent = store.parentIndex(of: index),
-               node(treeParent, { !$0.pointee.isSynthetic && $0.pointee.id == path }) {
+               node(treeParent, { !$0.pointee.isSynthetic && $0.id == path }) {
                 return treeParent
             }
             if let found = store.nodeIndex(id: String(path)), !node(found, \.pointee.isSynthetic) {
@@ -451,7 +455,7 @@ private nonisolated extension ScanComparisonMatch {
         var candidate: FileTreeNodeIndex?
         for otherPath in otherPaths {
             let match: FileTreeNodeIndex?
-            if let identity = other.node(otherPath, \.pointee.fileIdentity) {
+            if let identity = other.node(otherPath, \.fileIdentity) {
                 match = files[identity].flatMap { owners[identity] ?? side.firstByPath($0) }
             } else {
                 match = other.counterpart(of: otherPath).flatMap { side.node($0, \.isRealFile) ? $0 : nil }
@@ -479,13 +483,13 @@ private nonisolated extension ScanComparisonMatch {
         }
         var afterByIdentity: [FileIdentity: [FileTreeNodeIndex]] = [:]
         for path in afterPaths {
-            guard let identity = after.node(path, \.pointee.fileIdentity) else { continue }
+            guard let identity = after.node(path, \.fileIdentity) else { continue }
             afterByIdentity[identity, default: []].append(path)
         }
         let renamed = beforePaths.filter { path in
-            before.node(path, \.pointee.fileIdentity).map { afterByIdentity[$0] != nil } ?? false
+            before.node(path, \.fileIdentity).map { afterByIdentity[$0] != nil } ?? false
         }
-        guard let owner = before.firstByPath(renamed), let identity = before.node(owner, \.pointee.fileIdentity),
+        guard let owner = before.firstByPath(renamed), let identity = before.node(owner, \.fileIdentity),
               let counterpart = after.firstByPath(afterByIdentity[identity] ?? []) else { return nil }
         return (owner, counterpart)
     }
@@ -566,8 +570,8 @@ private nonisolated struct CloneGroups {
         let filter = FileIdentityFilter(owners.keys)
         return side.cloneMembers.map { member in
             side.node(member.index) { node in
-                guard filter.mayContain(node.pointee.fileIdentity) else { return member.index }
-                return node.pointee.fileIdentity.flatMap { owners[$0] } ?? member.index
+                guard filter.mayContain(node.fileIdentity) else { return member.index }
+                return node.fileIdentity.flatMap { owners[$0] } ?? member.index
             }
         }
     }
@@ -577,7 +581,7 @@ private nonisolated struct CloneGroups {
         var identities = Set<FileIdentity>()
         for group in 0..<count where others[group].isEmpty {
             for index in groups[group] {
-                if let identity = side.node(index, \.pointee.fileIdentity) { identities.insert(identity) }
+                if let identity = side.node(index, \.fileIdentity) { identities.insert(identity) }
             }
         }
         return identities

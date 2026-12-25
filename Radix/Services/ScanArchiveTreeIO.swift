@@ -118,7 +118,7 @@ extension ScanArchiveService {
                 parentPrefix = parent.flatMap { $0.isSynthetic ? nil : pathPrefix(forParentID: $0.id) }
                 prefixParentIndex = parentIndex
             }
-            pathByteCount += node.id.utf8.count
+            pathByteCount += withUnsafePointer(to: node) { $0.withIDBytes(\.count) }
             encoder.append(
                 node,
                 childCount: treeStore.childIndices(of: nodeIndex).count,
@@ -624,7 +624,7 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         var previousDate: UInt64 = 0
         var previousInode: UInt64 = 0
         var volume: ScanArchiveVolume?
-        var openParents: [(offset: Int, prefix: [UInt8])] = []
+        var openParents: [(offset: Int, id: String, prefix: [UInt8])] = []
 
         for offset in frame.nodes {
             let flags = storage.flags[offset]
@@ -665,9 +665,10 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                 cloneIdentity = CloneIdentity(device: device, cloneID: try identities.readDelta(from: previousInode))
             }
 
+            var url: URL?
             let location = try location(
                 of: offset, in: frame, flags: flags, rootID: rootID, topology: topology,
-                records: records, openParents: &openParents
+                records: records, openParents: &openParents, explicitURL: &url
             )
             pathByteCount += location.id.utf8.count
             if pathByteCount >= PathBudget.reservationByteCount {
@@ -675,9 +676,9 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                 pathByteCount = 0
             }
             storage.idHashes[offset] = FileTreeNodeIDTable.hash(location.id)
-            (records + offset).initialize(to: FileNodeRecord(
+            let node = FileNodeRecord(
                 id: location.id,
-                url: location.url,
+                url: url,
                 name: location.name,
                 isDirectory: isDirectory,
                 isSymbolicLink: flags.contains(.isSymbolicLink),
@@ -696,7 +697,10 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                 isSelfAccessible: flags.contains(.isSelfAccessible),
                 isSynthetic: flags.contains(.isSynthetic),
                 isAutoSummarized: flags.contains(.isAutoSummarized)
-            ))
+            )
+            // A folder with children keeps its own path, for them to share.
+            let sharedParent = topology.childSpans[offset].count == 0 ? openParents.last : nil
+            (records + offset).initialize(to: sharedParent.map { node.sharingPath(ofParent: $0.id) } ?? node)
             initializedCount += 1
         }
         try pathBudget.reserve(pathByteCount, upTo: frame.nodes.upperBound - 1)
@@ -712,11 +716,12 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         rootID: String,
         topology: ScanArchivePreorderTopology,
         records: UnsafeMutablePointer<FileNodeRecord>,
-        openParents: inout [(offset: Int, prefix: [UInt8])]
-    ) throws -> (id: String, url: URL?, name: String) {
+        openParents: inout [(offset: Int, id: String, prefix: [UInt8])],
+        explicitURL: inout URL?
+    ) throws -> (id: String, name: String) {
         let nameBytes = nameBytes(of: offset, in: frame)
         guard offset > 0 else {
-            return (rootID, nil, String(decoding: nameBytes, as: UTF8.self))
+            return (rootID, String(decoding: nameBytes, as: UTF8.self))
         }
         if flags.contains(.hasExplicitLocation) {
             guard let (id, path) = frame.explicitLocations[offset]?.idAndPath, !id.isEmpty, !path.isEmpty else {
@@ -732,7 +737,8 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                     throw ScanArchiveError.topology(localized: "node \(id) path is outside target")
                 }
             }
-            return (id, url, String(decoding: nameBytes, as: UTF8.self))
+            explicitURL = url
+            return (id, String(decoding: nameBytes, as: UTF8.self))
         }
 
         // The parent is a path inside the target, so a safe component below it is too.
@@ -745,10 +751,14 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
             openParents.removeLast()
         }
         if openParents.last?.offset != parent {
-            let prefix = parent >= frame.nodes.lowerBound
-                ? ScanArchiveService.pathPrefix(forParentID: records[parent].id)
-                : pathPrefix(forEarlierParent: parent, rootID: rootID, topology: topology)
-            openParents.append((parent, prefix))
+            if parent >= frame.nodes.lowerBound {
+                let id = records[parent].id
+                openParents.append((parent, id, ScanArchiveService.pathPrefix(forParentID: id)))
+            } else {
+                let prefix = pathPrefix(forEarlierParent: parent, rootID: rootID, topology: topology)
+                let id = String(decoding: prefix.count > 1 ? prefix.dropLast() : prefix[...], as: UTF8.self)
+                openParents.append((parent, id, prefix))
+            }
         }
         let prefix = openParents[openParents.count - 1].prefix
         let id = String(unsafeUninitializedCapacity: prefix.count + nameBytes.count) { destination in
@@ -759,7 +769,7 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         let name = flags.contains(.hasExplicitName)
             ? frame.explicitLocations[offset]?.name ?? ""
             : String(decoding: nameBytes, as: UTF8.self)
-        return (id, nil, name)
+        return (id, name)
     }
 
     /// Records in other frames may not exist yet, so this walks the name columns.

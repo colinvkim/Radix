@@ -110,7 +110,7 @@ nonisolated struct FileNodeSorting: Sendable {
                     ? sortKey(0)
                     : sortKey(Int64(record.pointee.descendantFileCount))
             case .lastModified:
-                record.pointee.lastModified.map { sortKey(date: $0) } ?? 0
+                record.lastModified.map { sortKey(date: $0) } ?? 0
             }
             return key ^ reversal
         }
@@ -155,7 +155,9 @@ nonisolated struct FileNodeSorting: Sendable {
         let names = approximation.compare(record(lhs).displayName, record(rhs).displayName)
         if names.order != 0 { return ((names.order < 0) != isNameDescending, names.isCertain) }
         if let result = Self.firstDifference(in: keysAfterName, lhs, rhs) { return (result, true) }
-        let ids = approximation.compare(record(lhs).id, record(rhs).id)
+        let ids = record(lhs).withIDBytes { lhs in
+            record(rhs).withIDBytes { rhs in approximation.compare(lhs, rhs) }
+        }
         return (ids.order == 0 ? lhs.offset < rhs.offset : ids.order < 0, ids.isCertain)
     }
 
@@ -377,7 +379,7 @@ nonisolated struct ApproximateTextOrder: Sendable {
         return lhs.withUTF8 { lhs in rhs.withUTF8 { rhs in compare(lhs, rhs) } }
     }
 
-    private func compare(
+    func compare(
         _ lhs: UnsafeBufferPointer<UInt8>,
         _ rhs: UnsafeBufferPointer<UInt8>
     ) -> (order: Int, isCertain: Bool) {

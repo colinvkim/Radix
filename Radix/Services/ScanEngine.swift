@@ -395,12 +395,14 @@ nonisolated final class ScanEngine: Sendable {
         let entries: [DirectoryEntry]
         let range: Range<Int>
         let parentKey: Int
+        let parentPath: String
         let parentWeight: Double
         let totalWeightUnits: Double
     }
 
     private struct PreparedOrdinaryLeafItem: Sendable {
         let weight: Double
+        let path: String
         let node: FileNodeRecord
         let sharedAllocationClaim: SharedAllocationClaim?
     }
@@ -443,7 +445,8 @@ nonisolated final class ScanEngine: Sendable {
     /// A completed directory scan awaiting parent assembly.
     private enum CompletedDirScan {
         case leaf(FileNodeRecord)
-        case traversableDirectory(metadata: NodeMetadata, url: URL, isListingComplete: Bool)
+        /// Has no totals yet.
+        case traversableDirectory(FileNodeRecord)
     }
 
     typealias DirectoryContentsProvider = @Sendable (
@@ -1879,6 +1882,28 @@ nonisolated final class ScanEngine: Sendable {
                     metrics.completedTraversalWeight += item.weight
                 }
 
+                // Its children share the string of its path.
+                let directoryPath = item.url.path
+                let isDirectoryReadable = candidate.metadata.isReadable && contents.incompleteListingError == nil
+                completedByKey[itemKey] = .traversableDirectory(FileNodeRecord(
+                    id: directoryPath,
+                    url: FileNodeRecord.explicitURL(item.url, id: directoryPath, isDirectory: true),
+                    name: ScanTarget.displayName(for: item.url, knownPath: directoryPath),
+                    isDirectory: true,
+                    isSymbolicLink: false,
+                    allocatedSize: 0,
+                    logicalSize: 0,
+                    descendantFileCount: 0,
+                    lastModified: candidate.metadata.lastModified,
+                    fileIdentity: candidate.metadata.fileIdentity,
+                    linkCount: candidate.metadata.linkCount,
+                    isPackage: candidate.metadata.isPackage,
+                    isAccessible: isDirectoryReadable,
+                    isSelfAccessible: isDirectoryReadable,
+                    isSynthetic: false,
+                    isAutoSummarized: false
+                ))
+
                 var lastQueuedLeafChunkStart: Int?
                 for (offset, childEntry) in childEntries.enumerated() {
                     if offset.isMultiple(of: 256) {
@@ -1898,6 +1923,7 @@ nonisolated final class ScanEngine: Sendable {
                                     entries: childEntries,
                                     range: chunkStart..<min(chunkStart + batchLimit, childEntries.count),
                                     parentKey: itemKey,
+                                    parentPath: directoryPath,
                                     parentWeight: item.weight,
                                     totalWeightUnits: totalWeightUnits
                                 )
@@ -1952,11 +1978,6 @@ nonisolated final class ScanEngine: Sendable {
                     warnings.append(warning)
                     continuation.yield(.warning(warning))
                 }
-                completedByKey[itemKey] = .traversableDirectory(
-                    metadata: candidate.metadata,
-                    url: item.url,
-                    isListingComplete: contents.incompleteListingError == nil
-                )
             }
         }
         #if DEBUG
@@ -2029,8 +2050,8 @@ nonisolated final class ScanEngine: Sendable {
             assert(nodeOffset == nextKey - key - 1)
 
             switch completed {
-            case .traversableDirectory(let metadata, let url, let isListingComplete):
-                if let identity = metadata.fileIdentity { expandedIdentities?.insert(identity) }
+            case .traversableDirectory(let directory):
+                if let identity = directory.fileIdentity { expandedIdentities?.insert(identity) }
                 // Traversable directories must still be materialized when empty.
                 var sortedChildKeys = childrenKeysByKey[key] ?? []
                 childrenKeysByKey[key] = nil
@@ -2038,7 +2059,6 @@ nonisolated final class ScanEngine: Sendable {
                 // so children are already unique here.
                 try sortDirectoryChildKeys(&sortedChildKeys, nodes: nodes, totalNodeCount: nextKey)
                 try Task.checkCancellation()
-                let directoryID = url.path
                 var allocatedSize: Int64 = 0
                 var logicalSize: Int64 = 0
                 var descendantFileCount = 0
@@ -2066,23 +2086,11 @@ nonisolated final class ScanEngine: Sendable {
                     parentRawIndices[childOffset] = UInt32(nodeOffset)
                 }
 
-                let assembled = FileNodeRecord(
-                    id: directoryID,
-                    url: FileNodeRecord.explicitURL(url, id: directoryID, isDirectory: true),
-                    name: ScanTarget.displayName(for: url, knownPath: directoryID),
-                    isDirectory: true,
-                    isSymbolicLink: false,
+                let assembled = directory.replacingTotals(
                     allocatedSize: allocatedSize,
                     logicalSize: logicalSize,
                     descendantFileCount: descendantFileCount,
-                    lastModified: metadata.lastModified,
-                    fileIdentity: metadata.fileIdentity,
-                    linkCount: metadata.linkCount,
-                    isPackage: metadata.isPackage,
-                    isAccessible: metadata.isReadable && isListingComplete && childrenAreAccessible,
-                    isSelfAccessible: metadata.isReadable && isListingComplete,
-                    isSynthetic: false,
-                    isAutoSummarized: false
+                    childrenAreAccessible: childrenAreAccessible
                 )
                 nodes.append(assembled)
                 parentRawIndices.append(UInt32.max)
@@ -2094,11 +2102,16 @@ nonisolated final class ScanEngine: Sendable {
 
                 metrics.completedItems = min(metrics.discoveredItems, metrics.completedItems + 1)
             case .leaf(let onlyChild):
-                let correctedChild = SharedAllocationDeduplicator.deduplicatedNode(
-                    onlyChild,
-                    duplicateAllocatedSize: duplicateAllocatedSizeByOwner[onlyChild.id] ?? 0,
-                    minimumAllocatedSize: summarizedAllocations[onlyChild.id]?.minimumAllocatedSize ?? 0
-                )
+                var correctedChild = onlyChild
+                // No other node can share its storage.
+                if onlyChild.isDirectory || onlyChild.linkCount > 1 || onlyChild.cloneIdentity != nil {
+                    let childID = onlyChild.id
+                    correctedChild = SharedAllocationDeduplicator.deduplicatedNode(
+                        onlyChild,
+                        duplicateAllocatedSize: duplicateAllocatedSizeByOwner[childID] ?? 0,
+                        minimumAllocatedSize: summarizedAllocations[childID]?.minimumAllocatedSize ?? 0
+                    )
+                }
                 nodes.append(correctedChild)
                 parentRawIndices.append(UInt32.max)
                 childSpans.append(FileTreeChildSpan())
@@ -2257,13 +2270,15 @@ nonisolated final class ScanEngine: Sendable {
                 continue
             }
             let node = makeFileNode(url: entry.url, metadata: metadata)
+            let path = node.id
             items.append(PreparedOrdinaryLeafItem(
                 weight: request.parentWeight / request.totalWeightUnits,
-                node: node,
+                path: path,
+                node: node.sharingPath(ofParent: request.parentPath),
                 sharedAllocationClaim: SharedAllocationDeduplicator.claim(
                     for: metadata,
-                    ownerNodeID: node.id,
-                    path: node.id
+                    ownerNodeID: path,
+                    path: path
                 )
             ))
         }
@@ -2286,7 +2301,7 @@ nonisolated final class ScanEngine: Sendable {
         childrenKeysByKey: inout [[Int]?]
     ) throws {
         let childNode = item.node
-        let childPath = childNode.id
+        let childPath = item.path
         if try !scanKeyByNodeID.insert(
             path: childPath, parentKey: parentKey, scanKey: nextKey, mayHaveChildren: false
         ) {

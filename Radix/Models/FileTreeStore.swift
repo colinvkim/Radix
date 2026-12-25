@@ -2354,25 +2354,11 @@ nonisolated struct FileTreeStore: Sendable {
         _ node: FileNodeRecord,
         totals: FileNodeChildTotals
     ) -> FileNodeRecord {
-        return FileNodeRecord(
-            id: node.id,
-            url: node.explicitURL,
-            name: node.name,
-            isDirectory: node.isDirectory,
-            isSymbolicLink: node.isSymbolicLink,
+        node.replacingTotals(
             allocatedSize: totals.allocatedSize,
             logicalSize: totals.logicalSize,
             descendantFileCount: totals.descendantFileCount,
-            lastModified: node.lastModified,
-            fileIdentity: node.fileIdentity,
-            linkCount: node.linkCount,
-            cloneIdentity: node.cloneIdentity,
-            mayShareDataBlocks: node.mayShareDataBlocks,
-            isPackage: node.isPackage,
-            isAccessible: node.isSelfAccessible && totals.childrenAreAccessible,
-            isSelfAccessible: node.isSelfAccessible,
-            isSynthetic: node.isSynthetic,
-            isAutoSummarized: node.isAutoSummarized
+            childrenAreAccessible: totals.childrenAreAccessible
         )
     }
 }

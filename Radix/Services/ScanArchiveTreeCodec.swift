@@ -461,12 +461,13 @@ nonisolated struct ScanArchiveFrameEncoder {
     }
 
     private mutating func appendIdentities(of node: FileNodeRecord, flags: inout ScanArchiveNodeFlags) {
-        switch node.fileIdentity {
+        let identity = node.fileIdentity
+        switch identity {
         case .fileSystem(let device, let inode, _, _)?:
             flags.insert(.hasFileSystemIdentity)
             let nodeVolume = ScanArchiveVolume(
                 device: device,
-                token: node.fileIdentity?.darwinIdentity?.volumeToken
+                token: identity?.darwinIdentity?.volumeToken
             )
             if nodeVolume != volume {
                 flags.insert(.changesVolume)
@@ -511,8 +512,7 @@ nonisolated struct ScanArchiveFrameEncoder {
             appendName(node.name.utf8)
             return
         }
-        var id = node.id
-        let didAppendComponent = id.withUTF8 { idBytes in
+        let didAppendComponent = withUnsafePointer(to: node) { $0.withIDBytes { idBytes in
             guard let parentPrefix, !node.isSynthetic,
                   let component = Self.component(of: idBytes, after: parentPrefix),
                   Self.path(of: node, matches: idBytes) else { return false }
@@ -524,7 +524,7 @@ nonisolated struct ScanArchiveFrameEncoder {
                 self[.explicitLocations].appendString(name)
             }
             return true
-        }
+        } }
         if !didAppendComponent {
             flags.insert(.hasExplicitLocation)
             if node.url.hasDirectoryPath != node.isDirectory { flags.insert(.invertsURLDirectoryHint) }

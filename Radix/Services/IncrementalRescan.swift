@@ -332,7 +332,7 @@ nonisolated struct IncrementalRescan: Sendable {
         let recent = checkpoint.capturedAt.addingTimeInterval(-Self.recentWriteInterval)
         candidates += try tree.nodeIndices(cancellation: cancellation) { node in
             !node.pointee.isDirectory && !node.pointee.isSynthetic
-                && node.pointee.lastModified.map { $0 > recent } == true
+                && node.lastModified.map { $0 > recent } == true
         }
         let chunkSize = 1_024
         let outdated = try ParallelWork.map(
@@ -546,7 +546,7 @@ nonisolated struct IncrementalRescan: Sendable {
                 return try await rescannedState(of: folder.url)
             }
             guard metadata.isDirectory, !metadata.isSymbolicLink else {
-                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata)))
+                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata).sharingPath(ofParent: folder.id)))
                 continue
             }
             if let error = boundaryPolicy.descentBoundaryError(
@@ -554,7 +554,7 @@ nonisolated struct IncrementalRescan: Sendable {
                 childDeviceID: metadata.fileIdentity?.fileSystemDeviceID,
                 isMountPoint: metadata.isMountPoint
             ) {
-                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata)))
+                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata).sharingPath(ofParent: folder.id)))
                 warnings.append(ScanWarningFactory.makeWarning(for: entry.url, error: error))
             } else if let index = tree.nodeIndex(id: entry.url.path), let known = tree.node(at: index),
                known.isDirectory, !known.isSymbolicLink,
@@ -566,7 +566,7 @@ nonisolated struct IncrementalRescan: Sendable {
                     changedFolders.append(index)
                 }
             } else if metadata.isDataless {
-                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata)))
+                children.append(.node(engine.makeFileNode(url: entry.url, metadata: metadata).sharingPath(ofParent: folder.id)))
             } else {
                 guard let contents = try await rescannedSnapshot(of: entry.url) else { continue }
                 children.append(.subtree(contents.treeStore))
@@ -717,7 +717,7 @@ nonisolated struct IncrementalRescan: Sendable {
                     summary.claims.cloneIdentities.forEach { record($0) }
                 }
                 let isShared = store.withNode(at: index) { node in
-                    !node.pointee.isDirectory && (node.pointee.linkCount > 1 || node.pointee.cloneIdentity != nil)
+                    !node.pointee.isDirectory && (node.pointee.linkCount > 1 || node.cloneIdentity != nil)
                 }
                 guard isShared == true, let node = store.node(at: index) else { continue }
                 if let known = other?.node(id: node.id), Self.isSameFile(known, node) { continue }
@@ -763,7 +763,7 @@ nonisolated struct IncrementalRescan: Sendable {
                 var files: [FileIdentity: SharedAllocationOwnerAccumulator.HardLinkPaths] = [:]
                 for index in try store.nodeIndices(cancellation: cancellation, where: { node in
                     !node.pointee.isDirectory && node.pointee.linkCount > 1
-                        && node.pointee.fileIdentity.map { identities.contains($0.comparable) } == true
+                        && node.fileIdentity.map { identities.contains($0.comparable) } == true
                 }) {
                     guard let node = store.node(at: index), let identity = node.fileIdentity?.comparable else { continue }
                     files[identity, default: .init(linkCount: 0)]
@@ -798,8 +798,8 @@ nonisolated struct IncrementalRescan: Sendable {
         let paths = try tree.nodeIndices(cancellation: cancellation) { node in
             guard !node.pointee.isDirectory else { return false }
             // A file with one path so far can have gained another.
-            return node.pointee.fileIdentity.map { identities.contains($0.comparable) } == true
-                || node.pointee.cloneIdentity.map(clones.contains) == true
+            return node.fileIdentity.map { identities.contains($0.comparable) } == true
+                || node.cloneIdentity.map(clones.contains) == true
         }
         var folders = Set(paths.compactMap { tree.parentIndex(of: $0) })
         for (id, summary) in tree.summarizedAllocations
