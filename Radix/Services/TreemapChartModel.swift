@@ -35,13 +35,21 @@ final class TreemapChartModel: ObservableObject {
     @Published private var renderState = TreemapChartRenderState()
     @Published private(set) var layoutReadiness = ChartLayoutReadiness()
 
+    /// How long a new size has to hold before the tiles are laid out again.
+    private static let resizeSettleDelay: Duration = .milliseconds(120)
+
     private let layoutService: any TreemapLayouting
+    private let sleep: (Duration) async throws -> Void
     private let layoutRequests = ChartLayoutRequestCoordinator<TreemapChartLayout>()
     private var spatialSelectionCache = TreemapSpatialSelectionCache()
     private var discardPileOverlayCache = DiscardPileVisualizationOverlayCache()
 
-    init(layoutService: any TreemapLayouting = TreemapLayoutService()) {
+    init(
+        layoutService: any TreemapLayouting = TreemapLayoutService(),
+        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) {
         self.layoutService = layoutService
+        self.sleep = sleep
     }
 
     var renderedLayout: TreemapChartLayout { renderState.layout }
@@ -124,6 +132,13 @@ final class TreemapChartModel: ObservableObject {
         size: CGSize,
         layoutID: String
     ) async -> Bool {
+        // Only the size changed. The current tiles stretch to fit meanwhile, so
+        // a resize in progress doesn't pay for a layout and a second redraw.
+        if layoutReadiness.renderedLayoutID == layoutID {
+            try? await sleep(Self.resizeSettleDelay)
+            guard !Task.isCancelled else { return false }
+        }
+
         let request = layoutRequests.start { [layoutService] in
             try await layoutService.layout(
                 in: treeStore,
