@@ -20,7 +20,7 @@ struct FileTreeEditTests {
                 let updated = try tree.applying(
                     updates.mapValues { $0.update(in: tree) }.keyed(in: tree), cancellation: ParallelCancellation()
                 )
-                    reference = try reference.rebuilt(
+                reference = try reference.rebuilt(
                     with: updates.mapValues { $0.update(in: reference) }.keyed(in: reference), cancellationCheck: {}
                 )
                 // Folders that nothing touched keep their place.
@@ -169,6 +169,65 @@ struct FileTreeEditTests {
             #expect(tree.childIDs(of: "/root/a") == contents.childIDs(of: "/root/a"))
         }
         #expect(tree.backingNodeCapacity < 5_000)
+    }
+
+    /// They share what the first of them has to make for all.
+    @Test
+    func testTreesFromSameBaseCanChangeAtTheSameTime() async throws {
+        var generator = TreeGenerator(seed: 5, reusesNames: true)
+        for _ in 0..<20 {
+            let base = generator.tree()
+            let updates = generator.updates(to: base)
+            let tree = try base.applying(
+                updates.mapValues { $0.update(in: base) }.keyed(in: base), cancellation: ParallelCancellation()
+            )
+            let ids = Array(tree.indexedNodeIDs().dropFirst())
+            guard !ids.isEmpty else { continue }
+            let fresh = try tree.rebuilt(with: [:], cancellationCheck: {})
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                for id in ids.prefix(8) {
+                    for source in [base, tree, fresh] where source.node(id: id) != nil {
+                        group.addTask {
+                            try expectEqual(
+                                source.removingSubtrees(rootedAt: [id], cancellationCheck: {}),
+                                source.rebuilt(removing: [id]), "without \(id)"
+                            )
+                        }
+                    }
+                }
+                try await group.waitForAll()
+            }
+        }
+    }
+
+    @Test
+    func testReadingSummarizedFolderAgainForgetsItsPreviousFiles() throws {
+        func contents(round: Int) -> FileTreeStore {
+            var claims = SharedAllocationOwnerAccumulator()
+            for file in 0..<200 {
+                claims.recordSummarizedMember(SharedAllocationClaim(
+                    hardLinkIdentity: FileIdentity(device: 1, inode: UInt64(file)), cloneIdentity: nil,
+                    ownerNodeID: "/root/a", path: "/root/a/\(file)", allocatedSize: Int64(round), cloneAllocatedSize: 0,
+                    linkCount: 2
+                ))
+            }
+            var contents = FileTreeStore(root: node(
+                "/root/a", directory: true, size: 200 * Int64(round), inode: 2, isSummarized: true, fileCount: 200
+            ))
+            contents.summarizedAllocations["/root/a"] = SharedAllocationDeduplicator.Summary(
+                claims: claims, minimumAllocatedSize: 0
+            )
+            return contents
+        }
+        var tree = FileTreeStore(root: node("/root", directory: true, size: 0, inode: 1), childrenByID: [
+            "/root": [node("/root/a", directory: true, size: 0, inode: 2)],
+        ])
+        for round in 1...50 {
+            tree = try #require(try tree.replacingSubtrees(["/root/a": contents(round: round)]))
+            #expect(tree.root.allocatedSize == 200 * Int64(round))
+        }
+        let overlay = try #require(tree.overlay)
+        #expect(overlay.value.addedSharedAllocations.count == 200)
     }
 }
 
@@ -333,14 +392,14 @@ private extension [String: FileTreeFolderUpdate] {
 
 private func node(
     _ path: String, directory: Bool, size: Int64, dataSize: Int64? = nil, inode: UInt64, links: UInt64 = 1,
-    clone: CloneIdentity? = nil, isSymbolicLink: Bool = false, isAccessible: Bool = true, isSummarized: Bool = false,
-    fileCount: Int = 0
+    clone: CloneIdentity? = nil, isSymbolicLink: Bool = false, isAccessible: Bool = true, isPackage: Bool = false,
+    isSummarized: Bool = false, fileCount: Int = 0
 ) -> FileNodeRecord {
     FileNodeRecord(
         id: path, url: nil, name: path.split(separator: "/").last.map(String.init) ?? "/", isDirectory: directory,
         isSymbolicLink: isSymbolicLink, allocatedSize: size, dataAllocatedSize: dataSize, logicalSize: size / 2,
         descendantFileCount: fileCount, lastModified: nil, fileIdentity: FileIdentity(device: 1, inode: inode),
-        linkCount: links, cloneIdentity: clone, isPackage: false, isAccessible: isAccessible,
+        linkCount: links, cloneIdentity: clone, isPackage: isPackage, isAccessible: isAccessible,
         isSelfAccessible: isAccessible, isSynthetic: false, isAutoSummarized: isSummarized
     )
 }
@@ -397,7 +456,9 @@ private struct TreeGenerator {
                 )
             } else {
                 updates[folder.id] = .listing(
-                    node(folder.id, directory: true, size: 0, inode: 1, isAccessible: chance(0.9)),
+                    node(
+                        folder.id, directory: true, size: 0, inode: 1, isAccessible: chance(0.9), isPackage: chance(0.2)
+                    ),
                     children(of: folder.id, in: tree)
                 )
             }
@@ -462,7 +523,8 @@ private struct TreeGenerator {
                         summaries[child] = summary
                     } else {
                         children.append(node(
-                            child, directory: true, size: 0, inode: 1, isAccessible: generator.chance(0.95)
+                            child, directory: true, size: 0, inode: 1, isAccessible: generator.chance(0.95),
+                            isPackage: generator.chance(0.2)
                         ))
                         if generator.chance(0.9) { add(child, depth - 1, &generator) }
                     }
@@ -483,7 +545,7 @@ private struct TreeGenerator {
         return node(
             path, directory: false, size: shared.size, dataSize: shared.dataSize, inode: shared.inode,
             links: shared.links, clone: shared.clone, isSymbolicLink: chance(0.05), isAccessible: chance(0.95)
-        )
+        ).sharingPath(ofParent: String(path[..<path.lastIndex(of: "/")!]))
     }
 
     private mutating func sharedFile() -> (size: Int64, dataSize: Int64, inode: UInt64, links: UInt64, clone: CloneIdentity?) {
@@ -508,8 +570,10 @@ private struct TreeGenerator {
                 allocatedSize: shared.size, cloneAllocatedSize: shared.dataSize, linkCount: shared.links
             ))
         }
+        let isPackage = chance(0.5)
         let folder = node(
-            path, directory: true, size: size, inode: 1, isAccessible: chance(0.95), isSummarized: true, fileCount: count
+            path, directory: true, size: size, inode: 1, isAccessible: chance(0.95),
+            isPackage: isPackage, isSummarized: !isPackage, fileCount: count
         )
         return (folder, SharedAllocationDeduplicator.Summary(claims: claims, minimumAllocatedSize: folderSize))
     }

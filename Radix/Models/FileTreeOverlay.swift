@@ -286,6 +286,13 @@ nonisolated struct FileTreeOverlay: ~Copyable, Sendable {
         }
     }
 
+    /// Without this, a folder that is read again and again would leave the keys of all the
+    /// files it ever had.
+    mutating func forgetSharedAllocationsOfRemovedNodes() {
+        let removedNodes = changes.removedNodes
+        changes.addedSharedAllocations.removeAll { removedNodes.contains(SharedAllocationIndex.node(of: $0)) }
+    }
+
     /// Makes the nodes from `firstOffset` on known by their IDs, which must be unique.
     mutating func addNodeIDs(from firstOffset: Int) throws {
         var entries: [UInt64] = []

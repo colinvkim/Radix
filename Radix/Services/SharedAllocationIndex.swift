@@ -114,6 +114,8 @@ nonisolated struct SharedAllocationUpdate {
     private var removedNodes: [String: RemovedNode] = [:]
     private(set) var addedNodes: [(index: FileTreeNodeIndex, claims: SharedAllocationClaims)] = []
 
+    var hasRemovedNodes: Bool { !removedNodes.isEmpty }
+
     mutating func remove(_ node: UnsafePointer<FileNodeRecord>, _ claims: SharedAllocationClaims) {
         removedNodes[node.id] = RemovedNode(
             claims: claims,

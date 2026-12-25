@@ -193,6 +193,7 @@ nonisolated struct FileTreeEdit: ~Copyable {
     /// Brings everything up to date that depends on the changes.
     consuming func updatedTree(cancellationCheck: () throws -> Void) throws -> FileTreeStore {
         try overlay.addNodeIDs(from: source.nodeIndexUpperBound)
+        if sharedAllocations.hasRemovedNodes { overlay.forgetSharedAllocationsOfRemovedNodes() }
         for (index, allocatedSize) in try sharedAllocations.allocatedSizeReplacements(
             in: overlay, summaries: summaries, index: source.sharedAllocationIndex, cancellationCheck: cancellationCheck
         ) {

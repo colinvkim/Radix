@@ -320,7 +320,7 @@ nonisolated struct FileTreeStore: Sendable {
     private let topologyArena: FileTreeTopologyArena
     let aggregateStats: ScanAggregateStats
     /// Changes since the arrays above were made. A logical scope is a part of the changed tree.
-    private let overlay: FileTreeOverlay.Storage?
+    let overlay: FileTreeOverlay.Storage?
     private let logicalScope: LogicalScope?
     /// Covers the arrays above without the changes.
     let sharedAllocationIndex: SharedAllocationIndex
