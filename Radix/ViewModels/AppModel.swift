@@ -2406,8 +2406,7 @@ final class AppModel: ObservableObject {
             }
 
             let resolvedURLs = selection.discardPileBatch?.resolvedURLsByOperationID ?? [:]
-            let urls = selection.nodes.map(\.url) + Array(resolvedURLs.values)
-            if let cloudImpact = cloudStorageImpact(of: urls) {
+            if let cloudImpact = cloudStorageImpact(of: selection.nodes, and: resolvedURLs.values) {
                 pendingCloudFileAction = PendingCloudFileAction(
                     request: .cleanup(selection),
                     cloudImpact: cloudImpact
@@ -2458,7 +2457,7 @@ final class AppModel: ObservableObject {
         let nodes = topLevelTrashNodes(from: requestedNodes)
         let (updatedPile, addedNodeIDs, newNodeIDs) = trashFlow.discardPileAdding(nodes, in: snapshot)
         if !cloudWarningAccepted,
-           let cloudImpact = cloudStorageImpact(of: nodes.filter { addedNodeIDs.contains($0.id) }.map(\.url)) {
+           let cloudImpact = cloudStorageImpact(of: nodes.filter { addedNodeIDs.contains($0.id) }) {
             pendingCloudFileAction = PendingCloudFileAction(
                 request: .addToDiscardPile(nodes),
                 cloudImpact: cloudImpact
@@ -2474,32 +2473,13 @@ final class AppModel: ObservableObject {
     }
 
     private func cloudStorageImpact(
-        of urls: [URL]
+        of nodes: some Sequence<FileNodeRecord>,
+        and urls: some Sequence<URL> = []
     ) -> CloudStorageLocation.Impact? {
-        var containsCloudStorage = false
-        var existenceByRootPath: [String: Bool] = [:]
-        let cloudRootExists = { (root: URL) -> Bool in
-            if let cachedExistence = existenceByRootPath[root.path] {
-                return cachedExistence
-            }
-            let rootExists = self.dependencies.systemActions.fileExists(root)
-            existenceByRootPath[root.path] = rootExists
-            return rootExists
-        }
-        for url in urls {
-            switch CloudStorageLocation.impact(
-                of: url,
-                cloudRootExists: cloudRootExists
-            ) {
-            case .storedInCloud:
-                return .storedInCloud
-            case .containsCloudStorage:
-                containsCloudStorage = true
-            case nil:
-                continue
-            }
-        }
-        return containsCloudStorage ? .containsCloudStorage : nil
+        CloudStorageLocation.impact(
+            ofPaths: nodes.map { $0.explicitURL?.path ?? $0.id } + urls.map(\.path),
+            cloudRootExists: dependencies.systemActions.fileExists
+        )
     }
 
     private func performConfirmedCleanup(_ selection: PendingTrashSelection) {

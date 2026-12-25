@@ -323,6 +323,57 @@ struct ScanExclusionMatcherTests {
                 cloudRootExists: { _ in true }
             ) == nil)
     }
+
+    @Test(arguments: [true, false])
+    func testCloudStorageLocationOfManyItemsMatchesEachItem(rootsExist: Bool) {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let names = ["", "/file.bin", "/CloudStorage", "/Mobile Documents", "/CloudStorageBackup", "/Library", "/a/b"]
+        let folders = [
+            "", "/Users", "/Users/alex", "/Users/alex/Library", "/Users/alex/Library/CloudStorage",
+            "/Users/alex/Library/CloudStorage/Dropbox", "/Users/alex/Library/Mobile Documents",
+            "/Users/alex/Library/Caches", "/Users/alex/Documents", "/Library", "/Library/CloudStorage",
+            "/System", "/System/Volumes", "/System/Volumes/Data", "/private", "/private/var", "/private/tmp",
+            "/Volumes", "/Volumes/Backup", "/Volumes/Backup/Users/alex/Library", "/Users/älex/Library",
+            home, home + "/Library", home + "/Library/CloudStorage"
+        ]
+        let paths = ["/", "/Users", "/System/Volumes/Data"] + ["", "/System/Volumes/Data"].flatMap { prefix in
+            folders.flatMap { folder in names.map { prefix + folder + $0 } }.filter { !$0.isEmpty }
+        }
+        func impact(_ paths: [String]) -> CloudStorageLocation.Impact? {
+            CloudStorageLocation.impact(ofPaths: paths, cloudRootExists: { _ in rootsExist })
+        }
+        func impactOfEach(_ path: String) -> CloudStorageLocation.Impact? {
+            CloudStorageLocation.impact(of: URL(filePath: path), cloudRootExists: { _ in rootsExist })
+        }
+
+        for path in paths {
+            #expect(impact([path]) == impactOfEach(path), "\(path)")
+            // What a sibling showed about the folder must not change the answer.
+            let sibling = String(path[..<path.lastIndex(of: "/")!]) + "/unrelated.bin"
+            #expect(impact([sibling, path]) == impactOfEach(path), "\(path)")
+        }
+        #expect(impact(paths) == .storedInCloud)
+        let notStored = paths.filter { impactOfEach($0) != .storedInCloud }
+        #expect(impact(notStored) == (rootsExist ? .containsCloudStorage : nil))
+        #expect(impact(paths.filter { impactOfEach($0) == nil }) == nil)
+        #expect(impact([]) == nil)
+    }
+
+    @Test
+    func testCloudStorageLocationOfManyItemsLooksUpEachRootOnce() {
+        var lookups: [String] = []
+        let impact = CloudStorageLocation.impact(
+            ofPaths: ["/Users/alex", "/Users/alex/Library", "/Users/alex/Documents/file.bin"],
+            cloudRootExists: { root in
+                lookups.append(root.path)
+                return false
+            }
+        )
+
+        #expect(impact == nil)
+        #expect(lookups.count == Set(lookups).count)
+        #expect(Set(lookups).isSuperset(of: ["/Users/alex/Library/CloudStorage", "/Users/alex/Library/Mobile Documents"]))
+    }
 }
 
 extension ScanExclusionMatcher {
