@@ -20,15 +20,14 @@ nonisolated enum ScanDirectoryEntryFilter {
             if index.isMultiple(of: 64) {
                 try cancellationCheck()
             }
-            let isDirectory = entry.metadata?.isDirectory ?? entry.isDirectoryHint ?? entry.url.hasDirectoryPath
-            let childPath = entry.url.path
+            let isDirectory = entry.metadata?.isDirectory ?? entry.isDirectoryHint ?? entry.hasDirectoryPath
             guard includes(
-                childName: entry.url.lastPathComponent,
+                childName: entry.name,
                 parentPath: parentPath,
                 behavior: behavior
             ),
                   !exclusionMatcher.excludesKnownNormalizedPath(
-                    childPath,
+                    entry.path,
                     isDirectory: isDirectory
                   ) else {
                 continue

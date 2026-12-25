@@ -226,12 +226,12 @@ nonisolated final class ScanEngine: Sendable {
             rootDeviceID != nil
         }
 
-        func descentBoundaryError(for url: URL, childDeviceID: UInt64?, isMountPoint: Bool) -> Error? {
+        func descentBoundaryError(for url: @autoclosure () -> URL, childDeviceID: UInt64?, isMountPoint: Bool) -> Error? {
             guard shouldStopDescent(childDeviceID: childDeviceID, isMountPoint: isMountPoint) else { return nil }
             return NSError(
                 domain: NSPOSIXErrorDomain,
                 code: Int(EXDEV),
-                userInfo: [NSURLErrorKey: url]
+                userInfo: [NSURLErrorKey: url()]
             )
         }
 
@@ -267,40 +267,34 @@ nonisolated final class ScanEngine: Sendable {
     /// `weight` is this subtree's share of the scan's total progress (the root is 1);
     /// a directory's weight is split among its children when it is enumerated.
     private struct ScanWorkItem: Sendable {
-        let url: URL
-        let metadata: NodeMetadata?
-        let localizedEnumerationError: Error?
-        let isDirectoryHint: Bool?
+        let entry: DirectoryEntry
+        let path: String
         let parentKey: Int
         let depth: Int
         let weight: Double
         let parentDirectoryLease: ScanDirectoryDescriptorPool.Lease?
-        let nativeName: BulkDirectoryEnumerator.NativeName?
         let skipsDescendantAutoSummaryProbe: Bool
 
         init(
-            url: URL,
-            metadata: NodeMetadata?,
-            localizedEnumerationError: Error?,
-            isDirectoryHint: Bool?,
+            entry: DirectoryEntry,
             parentKey: Int,
             depth: Int,
             weight: Double,
             parentDirectoryLease: ScanDirectoryDescriptorPool.Lease? = nil,
-            nativeName: BulkDirectoryEnumerator.NativeName? = nil,
             skipsDescendantAutoSummaryProbe: Bool = false
         ) {
-            self.url = url
-            self.metadata = metadata
-            self.localizedEnumerationError = localizedEnumerationError
-            self.isDirectoryHint = isDirectoryHint
+            self.entry = entry
+            path = entry.path
             self.parentKey = parentKey
             self.depth = depth
             self.weight = weight
             self.parentDirectoryLease = parentDirectoryLease
-            self.nativeName = nativeName
             self.skipsDescendantAutoSummaryProbe = skipsDescendantAutoSummaryProbe
         }
+
+        var url: URL { entry.url }
+
+        var isLikelyTraversableDirectory: Bool { ScanEngine.isLikelyTraversableDirectory(entry: entry) }
     }
 
     struct DirectoryEnumerationFailure: Sendable {
@@ -360,6 +354,9 @@ nonisolated final class ScanEngine: Sendable {
         let totalWeightUnits: Double
         let isNodeDependencyLayout: Bool
         let isAtomicSummaryCandidate: Bool
+        /// The files of a directory that will be expanded and has few enough entries to
+        /// prepare in one batch.
+        let preparedLeaves: PreparedOrdinaryLeafBatch?
     }
 
     private struct DirectoryTraversalFailure: Sendable {
@@ -395,12 +392,14 @@ nonisolated final class ScanEngine: Sendable {
         let entries: [DirectoryEntry]
         let range: Range<Int>
         let parentKey: Int
+        let parentPath: String
         let parentWeight: Double
         let totalWeightUnits: Double
     }
 
     private struct PreparedOrdinaryLeafItem: Sendable {
         let weight: Double
+        let path: String
         let node: FileNodeRecord
         let sharedAllocationClaim: SharedAllocationClaim?
     }
@@ -438,12 +437,6 @@ nonisolated final class ScanEngine: Sendable {
         case package(PackageSummaryResult)
         case atomicDirectory(AtomicDirectoryScanResult)
         case ordinaryLeaves(PreparedOrdinaryLeafBatch)
-    }
-
-    /// A completed directory scan awaiting parent assembly.
-    private enum CompletedDirScan {
-        case leaf(FileNodeRecord)
-        case traversableDirectory(metadata: NodeMetadata, url: URL, isListingComplete: Bool)
     }
 
     typealias DirectoryContentsProvider = @Sendable (
@@ -953,7 +946,7 @@ nonisolated final class ScanEngine: Sendable {
             ?? AtomicDirectoryThresholds.minDepthForSummarization
         adjusted.autoSummarizeMinDepthForSummarization = max(minimumDepth - depth, 0)
         if depth >= 1,
-           AtomicDirectorySummarizer.isNodeDependencyLayoutDirectory(at: subtreeURL) {
+           AtomicDirectorySummarizer.isNodeDependencyLayoutDirectory(named: subtreeURL.lastPathComponent, at: subtreeURL) {
             adjusted.autoSummarizeMinDepthForSummarization = 0
         }
         return adjusted
@@ -1238,19 +1231,14 @@ nonisolated final class ScanEngine: Sendable {
         metrics.pendingDirectoryCount = 1
         var workStack: [ScanWorkItem] = [
             ScanWorkItem(
-                url: target.url,
-                metadata: rootMetadata,
-                localizedEnumerationError: nil,
-                isDirectoryHint: nil,
+                entry: DirectoryEntry(url: target.url, metadata: rootMetadata),
                 parentKey: -1,
                 depth: 0,
                 weight: 1
             )
         ]
-        var completedByKey: [CompletedDirScan?] = []
-        var childrenKeysByKey: [[Int]?] = []
-        var scanKeyByNodeID = ScanPathIndex()
-        var nextKey = 0
+        var tree = ScanTreeAssembler()
+        var discoveredPaths = ScanPathIndex()
 
         #if DEBUG
         let traversalStart = diagnostics?.start()
@@ -1280,9 +1268,8 @@ nonisolated final class ScanEngine: Sendable {
                       let item = workStack.popLast() {
                     try Task.checkCancellation()
 
-                    let itemPath = item.url.path
-                    if try !scanKeyByNodeID.insert(
-                        path: itemPath, parentKey: item.parentKey, scanKey: nextKey, mayHaveChildren: true
+                    if !discoveredPaths.insert(
+                        path: item.path, parentKey: item.parentKey, scanKey: tree.count, mayHaveChildren: true
                     ) {
                         releasePendingDirectoryIfNeeded(for: item, metrics: &metrics)
                         recordDuplicateNode(
@@ -1297,25 +1284,15 @@ nonisolated final class ScanEngine: Sendable {
                         continue
                     }
 
-                    let preloadedListing = reusableProbeListings.removeValue(forKey: item.url.path)
+                    let preloadedListing = reusableProbeListings.removeValue(forKey: item.path)
                     if let preloadedListing {
                         reusableProbeListingCost -= max(1, preloadedListing.entries.count)
                     }
 
-                    let itemKey = nextKey
-                    nextKey += 1
-                    completedByKey.append(nil)
-                    childrenKeysByKey.append(nil)
-
-                    if item.parentKey >= 0 {
-                        if childrenKeysByKey[item.parentKey] == nil {
-                            childrenKeysByKey[item.parentKey] = []
-                        }
-                        childrenKeysByKey[item.parentKey]!.append(itemKey)
-                    }
+                    let itemKey = tree.addItem(parentKey: item.parentKey)
 
                     let meta: NodeMetadata
-                    if let localizedEnumerationError = item.localizedEnumerationError {
+                    if let localizedEnumerationError = item.entry.localizedEnumerationError {
                         releasePendingDirectoryIfNeeded(for: item, metrics: &metrics)
                         recordUnavailableItem(
                             item,
@@ -1326,10 +1303,10 @@ nonisolated final class ScanEngine: Sendable {
                             continuation: continuation,
                             emissionState: &emissionState,
                             summaryPool: atomicSummaryPool,
-                            completedByKey: &completedByKey
+                            tree: &tree
                         )
                         continue
-                    } else if let itemMetadata = item.metadata {
+                    } else if let itemMetadata = item.entry.metadata {
                         meta = itemMetadata
                     } else {
                         do {
@@ -1345,12 +1322,12 @@ nonisolated final class ScanEngine: Sendable {
                                 continuation: continuation,
                                 emissionState: &emissionState,
                                 summaryPool: atomicSummaryPool,
-                                completedByKey: &completedByKey
+                                tree: &tree
                             )
                             continue
                         }
                     }
-                    metrics.currentPath = item.url.path
+                    metrics.currentPath = item.path
 
                     let traversesDirectory = shouldTraverseDirectory(
                         metadata: meta,
@@ -1377,9 +1354,10 @@ nonisolated final class ScanEngine: Sendable {
                         activeDirectoryTasks += 1
                         group.addTask {
                             let traversalStart = ScanEngine.debugUptimeNanoseconds()
+                            let url = taskItem.url
                             do {
                                 let contents = try await ScanEngine.directoryEntries(
-                                    of: taskItem.url,
+                                    of: url,
                                     includeHiddenFiles: options.includeHiddenFiles,
                                     behavior: behavior,
                                     exclusionMatcher: exclusionMatcher,
@@ -1391,9 +1369,9 @@ nonisolated final class ScanEngine: Sendable {
                                     directoryNamespaceResolver: directoryNamespaceResolver,
                                     directoryDescriptorPool: directoryDescriptorPool,
                                     parentDirectoryLease: taskItem.parentDirectoryLease,
-                                    nativeName: taskItem.nativeName,
+                                    nativeName: taskItem.entry.nativeName,
                                     expectedIdentity: Self.verifiesDirectoryIdentity(
-                                        at: taskItem.url
+                                        at: url, named: taskItem.entry.name
                                     ) ? taskMetadata.fileIdentity : nil,
                                     classificationWorkerLimit: effectiveDirectoryClassificationWorkerLimit,
                                     preloadedListing: preloadedListing,
@@ -1420,7 +1398,7 @@ nonisolated final class ScanEngine: Sendable {
                                     }
                                 }
                                 let isNodeDependencyLayout = AtomicDirectorySummarizer
-                                    .isNodeDependencyLayoutDirectory(at: taskItem.url)
+                                    .isNodeDependencyLayoutDirectory(named: taskItem.entry.name, at: url)
                                 let canProbeForAutoSummary = Self.canProbeForAutoSummary(
                                     depth: taskItem.depth,
                                     minimumDepth: autoSummarizeMinDepth,
@@ -1428,10 +1406,10 @@ nonisolated final class ScanEngine: Sendable {
                                 )
                                 let isAtomicSummaryCandidate: Bool
                                 if options.autoSummarizeDirectories, canProbeForAutoSummary,
-                                   preservesExpansion?(taskItem.url.path, taskMetadata.fileIdentity) != true,
+                                   preservesExpansion?(taskItem.path, taskMetadata.fileIdentity) != true,
                                    contents.incompleteListingError == nil {
                                     isAtomicSummaryCandidate = try scanAtomicDirectorySummarizer.isAtomicSummaryCandidate(
-                                        url: taskItem.url,
+                                        url: url,
                                         childEntries: contents.entries,
                                         isNodeDependencyLayout: isNodeDependencyLayout,
                                         minFileCount: autoSummarizeMinFileCount,
@@ -1442,6 +1420,19 @@ nonisolated final class ScanEngine: Sendable {
                                 } else {
                                     isAtomicSummaryCandidate = false
                                 }
+                                let preparesLeaves = !isAtomicSummaryCandidate
+                                    && contents.entries.count <= self.workerSideLeafPreparationBatchLimit
+                                let preparedLeaves = preparesLeaves ? try self.prepareOrdinaryLeaves(
+                                    OrdinaryLeafPreparationRequest(
+                                        entries: contents.entries,
+                                        range: contents.entries.indices,
+                                        parentKey: taskItemKey,
+                                        parentPath: taskItem.path,
+                                        parentWeight: taskItem.weight,
+                                        totalWeightUnits: totalWeightUnits
+                                    ),
+                                    cancellationCheck: cancellationCheck
+                                ) : nil
                                 return .directory(.success(DirectoryTraversalSuccess(
                                     item: taskItem,
                                     itemKey: taskItemKey,
@@ -1450,7 +1441,8 @@ nonisolated final class ScanEngine: Sendable {
                                     childDirectoryCount: childDirectoryCount,
                                     totalWeightUnits: totalWeightUnits,
                                     isNodeDependencyLayout: isNodeDependencyLayout,
-                                    isAtomicSummaryCandidate: isAtomicSummaryCandidate
+                                    isAtomicSummaryCandidate: isAtomicSummaryCandidate,
+                                    preparedLeaves: preparedLeaves
                                 )))
                             } catch is CancellationError {
                                 throw CancellationError()
@@ -1459,7 +1451,7 @@ nonisolated final class ScanEngine: Sendable {
                                     item: taskItem,
                                     itemKey: taskItemKey,
                                     metadata: taskMetadata,
-                                    warning: ScanWarningFactory.makeWarning(for: taskItem.url, error: error),
+                                    warning: ScanWarningFactory.makeWarning(for: url, error: error),
                                     elapsedNanoseconds: ScanEngine.debugUptimeNanoseconds() - traversalStart,
                                     diagnosticDetail: "error=\(ScanWarningFactory.diagnosticErrorDescription(error))"
                                 )))
@@ -1517,7 +1509,7 @@ nonisolated final class ScanEngine: Sendable {
                         }
                         publishProgressIfDue(metrics: &metrics, continuation: continuation, emissionState: &emissionState, summaryPool: atomicSummaryPool)
 
-                        completedByKey[itemKey] = .leaf(leafResult.node)
+                        tree.recordLeaf(leafResult.node, forKey: itemKey)
                     }
                 }
 
@@ -1563,7 +1555,7 @@ nonisolated final class ScanEngine: Sendable {
                             childEntries: candidate.contents.entries,
                             metadata: candidate.metadata,
                             expectedRootIdentity: Self.verifiesDirectoryIdentity(
-                                at: candidate.item.url
+                                at: candidate.item.url, named: candidate.item.entry.name
                             ) ? candidate.metadata.fileIdentity : nil,
                             includeHiddenFiles: options.includeHiddenFiles,
                             treatPackagesAsDirectories: options.treatPackagesAsDirectories,
@@ -1612,6 +1604,7 @@ nonisolated final class ScanEngine: Sendable {
                 }
                 guard let traversalResult = try await group.next() else { break }
                 var directoryToExpand: AtomicDirectoryScanCandidate?
+                var preparedLeaves: PreparedOrdinaryLeafBatch?
                 var probeFullyExhaustedForExpansion = false
 
                 switch traversalResult {
@@ -1638,7 +1631,7 @@ nonisolated final class ScanEngine: Sendable {
                     )
                     #endif
 
-                    metrics.currentPath = item.url.path
+                    metrics.currentPath = item.path
                     metrics.discoveredItems += childEntries.count
                     metrics.enumeratedDirectoryCount += 1
                     releasePendingDirectoryIfNeeded(for: item, metrics: &metrics)
@@ -1669,6 +1662,7 @@ nonisolated final class ScanEngine: Sendable {
                         pendingAtomicScans.append(candidate)
                     } else {
                         directoryToExpand = candidate
+                        preparedLeaves = success.preparedLeaves
                     }
                     publishProgress(
                         metrics: &metrics,
@@ -1700,9 +1694,9 @@ nonisolated final class ScanEngine: Sendable {
                     atomicSummaryPool.updateProgress(metrics, continuation: continuation)
 
                     let inaccessibleNode = FileNodeRecord(
-                        id: item.url.path,
-                        url: item.url,
-                        name: ScanTarget.displayName(for: item.url),
+                        id: item.path,
+                        url: item.entry.explicitURL(path: item.path, isDirectory: true),
+                        name: item.entry.displayName(path: item.path),
                         isDirectory: true,
                         isSymbolicLink: meta.isSymbolicLink,
                         allocatedSize: 0,
@@ -1717,7 +1711,7 @@ nonisolated final class ScanEngine: Sendable {
                         isSynthetic: false,
                         isAutoSummarized: false
                     )
-                    completedByKey[itemKey] = .leaf(inaccessibleNode)
+                    tree.recordLeaf(inaccessibleNode, forKey: itemKey)
                 case .package(let packageResult):
                     activePackageTasks -= 1
                     let leafResult = packageResult.leaf
@@ -1746,7 +1740,7 @@ nonisolated final class ScanEngine: Sendable {
                         continuation: continuation,
                         summaryPool: atomicSummaryPool
                     )
-                    completedByKey[packageResult.itemKey] = .leaf(leafResult.node)
+                    tree.recordLeaf(leafResult.node, forKey: packageResult.itemKey)
 
                 case .atomicDirectory(let atomicResult):
                     activePackageTasks -= 1
@@ -1782,9 +1776,9 @@ nonisolated final class ScanEngine: Sendable {
                     let item = candidate.item
                     let meta = candidate.metadata
                     let atomicNode = FileNodeRecord(
-                        id: item.url.path,
-                        url: item.url,
-                        name: ScanTarget.displayName(for: item.url),
+                        id: item.path,
+                        url: item.entry.explicitURL(path: item.path, isDirectory: true),
+                        name: item.entry.displayName(path: item.path),
                         isDirectory: true,
                         isSymbolicLink: false,
                         allocatedSize: max(meta.allocatedSize, summary.allocatedSize),
@@ -1844,23 +1838,25 @@ nonisolated final class ScanEngine: Sendable {
                         summaryPool: atomicSummaryPool
                     )
 
-                    completedByKey[candidate.itemKey] = .leaf(atomicNode)
+                    tree.recordLeaf(atomicNode, forKey: candidate.itemKey)
                 case .ordinaryLeaves(let batch):
                     activeOrdinaryLeafTasks -= 1
-                    for item in batch.items {
+                    preparedLeaves = batch
+                }
+
+                if let preparedLeaves {
+                    for item in preparedLeaves.items {
                         try recordPreparedOrdinaryLeaf(
                             item,
-                            parentKey: batch.parentKey,
-                            nextKey: &nextKey,
-                            scanKeyByNodeID: &scanKeyByNodeID,
+                            parentKey: preparedLeaves.parentKey,
+                            tree: &tree,
+                            discoveredPaths: &discoveredPaths,
                             sharedAllocationAccumulator: &sharedAllocationAccumulator,
                             metrics: &metrics,
                             warnings: &warnings,
                             continuation: continuation,
                             emissionState: &emissionState,
-                            summaryPool: atomicSummaryPool,
-                            completedByKey: &completedByKey,
-                            childrenKeysByKey: &childrenKeysByKey
+                            summaryPool: atomicSummaryPool
                         )
                     }
                 }
@@ -1877,6 +1873,27 @@ nonisolated final class ScanEngine: Sendable {
                     metrics.completedTraversalWeight += item.weight
                 }
 
+                // Its children share the string of `item.path`.
+                let isDirectoryReadable = candidate.metadata.isReadable && contents.incompleteListingError == nil
+                tree.recordExpandedDirectory(FileNodeRecord(
+                    id: item.path,
+                    url: item.entry.explicitURL(path: item.path, isDirectory: true),
+                    name: item.entry.displayName(path: item.path),
+                    isDirectory: true,
+                    isSymbolicLink: false,
+                    allocatedSize: 0,
+                    logicalSize: 0,
+                    descendantFileCount: 0,
+                    lastModified: candidate.metadata.lastModified,
+                    fileIdentity: candidate.metadata.fileIdentity,
+                    linkCount: candidate.metadata.linkCount,
+                    isPackage: candidate.metadata.isPackage,
+                    isAccessible: isDirectoryReadable,
+                    isSelfAccessible: isDirectoryReadable,
+                    isSynthetic: false,
+                    isAutoSummarized: false
+                ), forKey: itemKey)
+
                 var lastQueuedLeafChunkStart: Int?
                 for (offset, childEntry) in childEntries.enumerated() {
                     if offset.isMultiple(of: 256) {
@@ -1888,6 +1905,7 @@ nonisolated final class ScanEngine: Sendable {
                     // allocating work-stack items or serializing wide suffixes here.
                     if let childMetadata = childEntry.metadata,
                        !childMetadata.isDirectory || childMetadata.isSymbolicLink {
+                        guard preparedLeaves == nil else { continue }
                         let batchLimit = workerSideLeafPreparationBatchLimit
                         let chunkStart = (offset / batchLimit) * batchLimit
                         if lastQueuedLeafChunkStart != chunkStart {
@@ -1896,6 +1914,7 @@ nonisolated final class ScanEngine: Sendable {
                                     entries: childEntries,
                                     range: chunkStart..<min(chunkStart + batchLimit, childEntries.count),
                                     parentKey: itemKey,
+                                    parentPath: item.path,
                                     parentWeight: item.weight,
                                     totalWeightUnits: totalWeightUnits
                                 )
@@ -1910,15 +1929,11 @@ nonisolated final class ScanEngine: Sendable {
                         / totalWeightUnits
                     workStack.append(
                         ScanWorkItem(
-                            url: childEntry.url,
-                            metadata: childEntry.metadata,
-                            localizedEnumerationError: childEntry.localizedEnumerationError,
-                            isDirectoryHint: childEntry.isDirectoryHint,
+                            entry: childEntry,
                             parentKey: itemKey,
                             depth: item.depth + 1,
                             weight: childWeight,
                             parentDirectoryLease: contents.directoryLease,
-                            nativeName: childEntry.nativeName,
                             skipsDescendantAutoSummaryProbe: item.skipsDescendantAutoSummaryProbe
                                 || probeFullyExhaustedForExpansion
                         )
@@ -1950,11 +1965,6 @@ nonisolated final class ScanEngine: Sendable {
                     warnings.append(warning)
                     continuation.yield(.warning(warning))
                 }
-                completedByKey[itemKey] = .traversableDirectory(
-                    metadata: candidate.metadata,
-                    url: item.url,
-                    isListingComplete: contents.incompleteListingError == nil
-                )
             }
         }
         #if DEBUG
@@ -1962,11 +1972,11 @@ nonisolated final class ScanEngine: Sendable {
             operation: "scan.traverse",
             url: target.url,
             startedAt: traversalStart,
-            itemCount: nextKey
+            itemCount: tree.count
         )
         #endif
 
-        scanKeyByNodeID.releaseDiscoveryState()
+        discoveredPaths = ScanPathIndex()
 
         metrics.currentPath = String(
             localized: "Summarizing results…",
@@ -1984,203 +1994,45 @@ nonisolated final class ScanEngine: Sendable {
         #if DEBUG
         let finalizationStart = diagnostics?.start()
         #endif
-        let finalizationTotal = max(nextKey * 2, 1)
-        let finalizationProgressInterval = max(512, finalizationTotal / 100)
-        var finalizedItems = 0
-        #if DEBUG
-        let correctionResolutionStart = diagnostics?.start()
-        #endif
         let duplicateAllocatedSizeByOwner = try sharedAllocationAccumulator.duplicateAllocatedSizeByOwner {
             try Task.checkCancellation()
         }
-        #if DEBUG
-        diagnostics?.record(
-            operation: "scan.finalize.resolve_corrections",
-            url: target.url,
-            startedAt: correctionResolutionStart,
-            itemCount: duplicateAllocatedSizeByOwner.count
-        )
-        #endif
-        var nodes: [FileNodeRecord] = []
-        nodes.reserveCapacity(nextKey)
-        var parentRawIndices: [UInt32] = []
-        parentRawIndices.reserveCapacity(nextKey)
-        var childSpans: [FileTreeChildSpan] = []
-        childSpans.reserveCapacity(nextKey)
-        var childIndices: [FileTreeNodeIndex] = []
-        childIndices.reserveCapacity(max(nextKey - 1, 0))
-        var aggregateStats = ScanAggregateStats.Accumulator()
-        #if DEBUG
-        let assemblyStart = diagnostics?.start()
-        #endif
-        for key in (0..<nextKey).reversed() {
-            if finalizedItems.isMultiple(of: 256) {
-                try Task.checkCancellation()
-            }
-            guard let completed = completedByKey[key] else {
-                assertionFailure("Missing completed scan result for key \(key).")
-                throw ScanEngineError.missingRootNode
-            }
-            completedByKey[key] = nil
-            finalizedItems += 1
-            let nodeOffset = nodes.count
-            assert(nodeOffset == nextKey - key - 1)
-
-            switch completed {
-            case .traversableDirectory(let metadata, let url, let isListingComplete):
-                if let identity = metadata.fileIdentity { expandedIdentities?.insert(identity) }
-                // Traversable directories must still be materialized when empty.
-                var sortedChildKeys = childrenKeysByKey[key] ?? []
-                childrenKeysByKey[key] = nil
-                // Duplicate paths are rejected before keys are assigned in phase 1,
-                // so children are already unique here.
-                try sortDirectoryChildKeys(&sortedChildKeys, nodes: nodes, totalNodeCount: nextKey)
-                try Task.checkCancellation()
-                let directoryID = url.path
-                var allocatedSize: Int64 = 0
-                var logicalSize: Int64 = 0
-                var descendantFileCount = 0
-                var childrenAreAccessible = true
-                let childSpanStart = childIndices.count
-                for (offset, childKey) in sortedChildKeys.enumerated() {
-                    if offset.isMultiple(of: 256) {
-                        try Task.checkCancellation()
-                    }
-                    let childOffset = nextKey - childKey - 1
-                    let child = nodes[childOffset]
-                    allocatedSize = ScanIntegerMath.addingClamped(allocatedSize, child.allocatedSize)
-                    logicalSize = ScanIntegerMath.addingClamped(logicalSize, child.logicalSize)
-                    childrenAreAccessible = childrenAreAccessible && child.isAccessible
-                    if child.isDirectory {
-                        descendantFileCount = ScanIntegerMath.addingClamped(
-                            descendantFileCount,
-                            child.descendantFileCount
-                        )
-                    } else if !child.isSymbolicLink && !child.isSynthetic {
-                        descendantFileCount = ScanIntegerMath.addingClamped(descendantFileCount, 1)
-                    }
-                    let childIndex = FileTreeNodeIndex(rawValue: UInt32(childOffset))
-                    childIndices.append(childIndex)
-                    parentRawIndices[childOffset] = UInt32(nodeOffset)
-                }
-
-                let assembled = FileNodeRecord(
-                    id: directoryID,
-                    url: url,
-                    name: ScanTarget.displayName(for: url, knownPath: directoryID),
-                    isDirectory: true,
-                    isSymbolicLink: false,
-                    allocatedSize: allocatedSize,
-                    logicalSize: logicalSize,
-                    descendantFileCount: descendantFileCount,
-                    lastModified: metadata.lastModified,
-                    fileIdentity: metadata.fileIdentity,
-                    linkCount: metadata.linkCount,
-                    isPackage: metadata.isPackage,
-                    isAccessible: metadata.isReadable && isListingComplete && childrenAreAccessible,
-                    isSelfAccessible: metadata.isReadable && isListingComplete,
-                    isSynthetic: false,
-                    isAutoSummarized: false
-                )
-                nodes.append(assembled)
-                parentRawIndices.append(UInt32.max)
-                childSpans.append(FileTreeChildSpan(
-                    start: UInt32(childSpanStart),
-                    count: UInt32(childIndices.count - childSpanStart)
-                ))
-                aggregateStats.include(assembled, hasMaterializedChildren: childIndices.count > childSpanStart)
-
-                metrics.completedItems = min(metrics.discoveredItems, metrics.completedItems + 1)
-            case .leaf(let onlyChild):
-                let correctedChild = SharedAllocationDeduplicator.deduplicatedNode(
-                    onlyChild,
-                    duplicateAllocatedSize: duplicateAllocatedSizeByOwner[onlyChild.id] ?? 0,
-                    minimumAllocatedSize: summarizedAllocations[onlyChild.id]?.minimumAllocatedSize ?? 0
-                )
-                nodes.append(correctedChild)
-                parentRawIndices.append(UInt32.max)
-                childSpans.append(FileTreeChildSpan())
-                aggregateStats.include(correctedChild, hasMaterializedChildren: false)
-            }
-
-            if finalizedItems.isMultiple(of: finalizationProgressInterval) || finalizedItems == nextKey {
-                try Task.checkCancellation()
-                metrics.finalizationFraction = Double(finalizedItems) / Double(finalizationTotal)
-                metrics.recalculateProgress()
-                atomicSummaryPool.updateProgress(
-                    metrics,
-                    continuation: continuation,
-                    force: true
-                )
-            }
+        if expandedIdentities != nil {
+            expandedIdentities = tree.expandedDirectoryIdentities()
         }
-        guard let rootNode = nodes.last else {
+        guard tree.isComplete else {
+            assertionFailure("Missing completed scan result.")
             throw ScanEngineError.missingRootNode
         }
-        #if DEBUG
-        diagnostics?.record(
-            operation: "scan.finalize.assemble",
-            url: target.url,
-            startedAt: assemblyStart,
-            itemCount: finalizedItems
-        )
-        let indexStart = diagnostics?.start()
-        #endif
-
-        let indexByNodeID = try scanKeyByNodeID.nodeIndex(
-            nodes: nodes,
-            progressInterval: finalizationProgressInterval,
-            cancellationCheck: Task.checkCancellation
-        ) { indexedItems in
-            metrics.finalizationFraction = Double(nextKey + indexedItems) / Double(finalizationTotal)
-            metrics.recalculateProgress()
-            atomicSummaryPool.updateProgress(
-                metrics, continuation: continuation, force: true
-            )
+        let cancellation = ParallelCancellation()
+        var store = try await withTaskCancellationHandler {
+            try tree.makeStore(
+                duplicateAllocatedSizeByOwner: duplicateAllocatedSizeByOwner,
+                summarizedAllocations: summarizedAllocations,
+                cancellation: cancellation
+            ) { fraction in
+                metrics.finalizationFraction = fraction
+                metrics.recalculateProgress()
+                atomicSummaryPool.updateProgress(metrics, continuation: continuation, force: true)
+            }
+        } onCancel: {
+            cancellation.cancel()
         }
-        #if DEBUG
-        diagnostics?.record(
-            operation: "scan.finalize.index",
-            url: target.url,
-            startedAt: indexStart,
-            itemCount: nodes.count
-        )
-        #endif
-
-        let rootIndex = FileTreeNodeIndex(rawValue: UInt32(nodes.count - 1))
-        metrics.completedItems = max(metrics.completedItems, metrics.discoveredItems)
-        metrics.finalizationFraction = 1
-        metrics.recalculateProgress()
-        publishProgressIfDue(metrics: &metrics, continuation: continuation, emissionState: &emissionState, summaryPool: atomicSummaryPool)
-
-        #if DEBUG
-        let storeConstructionStart = diagnostics?.start()
-        #endif
-        var store = try FileTreeStore(
-            verifiedRootIndex: rootIndex,
-            nodes: nodes,
-            indexByNodeID: indexByNodeID,
-            parentRawIndices: parentRawIndices,
-            childSpans: childSpans,
-            childIndices: childIndices,
-            aggregateStats: aggregateStats.stats(root: rootNode),
-            cancellationCheck: Task.checkCancellation
-        )
         store.summarizedAllocations = summarizedAllocations
         #if DEBUG
-        diagnostics?.record(
-            operation: "scan.finalize.store",
-            url: target.url,
-            startedAt: storeConstructionStart,
-            itemCount: nodes.count
-        )
         diagnostics?.record(
             operation: "scan.finalize.total",
             url: target.url,
             startedAt: finalizationStart,
-            itemCount: finalizedItems
+            itemCount: store.nodeCount
         )
         #endif
+
+        // The directories with children are the ones that were still incomplete.
+        metrics.completedItems = metrics.discoveredItems
+        metrics.finalizationFraction = 1
+        metrics.recalculateProgress()
+        publishProgressIfDue(metrics: &metrics, continuation: continuation, emissionState: &emissionState, summaryPool: atomicSummaryPool)
         await atomicSummaryPool.finish()
         directoryDescriptorPool?.invalidate()
         return store
@@ -2188,54 +2040,6 @@ nonisolated final class ScanEngine: Sendable {
             directoryDescriptorPool?.invalidate()
             await atomicSummaryPool.cancelAndFinish(with: error)
             throw error
-        }
-    }
-
-
-    private func sortDirectoryChildKeys(
-        _ childKeys: inout [Int],
-        nodes: [FileNodeRecord],
-        totalNodeCount: Int
-    ) throws {
-        let shouldPrepareNames: Bool
-        if childKeys.count >= 1_024 {
-            let size = nodes[totalNodeCount - childKeys[0] - 1].allocatedSize
-            shouldPrepareNames = try childKeys.enumerated().allSatisfy { offset, key in
-                if offset.isMultiple(of: 256) { try Task.checkCancellation() }
-                let node = nodes[totalNodeCount - key - 1]
-                return node.allocatedSize == size && node.name.utf8.count <= 15
-            }
-        } else {
-            shouldPrepareNames = false
-        }
-        guard shouldPrepareNames else {
-            try CancellableSort.sort(&childKeys, cancellationCheck: Task.checkCancellation) { lhsKey, rhsKey in
-                let lhsOffset = totalNodeCount - lhsKey - 1
-                let rhsOffset = totalNodeCount - rhsKey - 1
-                let lhsSize = nodes[lhsOffset].allocatedSize
-                let rhsSize = nodes[rhsOffset].allocatedSize
-                if lhsSize == rhsSize {
-                    return nodes[lhsOffset].name.localizedStandardCompare(nodes[rhsOffset].name) == .orderedAscending
-                }
-                return lhsSize > rhsSize
-            }
-            return
-        }
-        // Short names otherwise bridge to NSString for each comparison. Prepare
-        // once for a size tie; other directories avoid the extra sort storage.
-        var entries: [(key: Int, name: String)] = []
-        entries.reserveCapacity(childKeys.count)
-        for (offset, key) in childKeys.enumerated() {
-            if offset.isMultiple(of: 256) { try Task.checkCancellation() }
-            let node = nodes[totalNodeCount - key - 1]
-            entries.append((key, (node.name as NSString) as String))
-        }
-        try CancellableSort.sort(&entries, cancellationCheck: Task.checkCancellation) { lhs, rhs in
-            lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
-        }
-        for (offset, entry) in entries.enumerated() {
-            if offset.isMultiple(of: 256) { try Task.checkCancellation() }
-            childKeys[offset] = entry.key
         }
     }
 
@@ -2254,14 +2058,21 @@ nonisolated final class ScanEngine: Sendable {
                   !metadata.isDirectory || metadata.isSymbolicLink else {
                 continue
             }
-            let node = makeFileNode(url: entry.url, metadata: metadata)
+            let path = entry.path
+            let node = makeFileNode(
+                path: path,
+                explicitURL: entry.explicitURL(path: path, isDirectory: metadata.isDirectory),
+                name: entry.displayName(path: path),
+                metadata: metadata
+            )
             items.append(PreparedOrdinaryLeafItem(
                 weight: request.parentWeight / request.totalWeightUnits,
-                node: node,
+                path: path,
+                node: node.sharingPath(ofParent: request.parentPath),
                 sharedAllocationClaim: SharedAllocationDeduplicator.claim(
                     for: metadata,
-                    ownerNodeID: node.id,
-                    path: node.id
+                    ownerNodeID: path,
+                    path: path
                 )
             ))
         }
@@ -2272,21 +2083,19 @@ nonisolated final class ScanEngine: Sendable {
     private func recordPreparedOrdinaryLeaf(
         _ item: PreparedOrdinaryLeafItem,
         parentKey: Int,
-        nextKey: inout Int,
-        scanKeyByNodeID: inout ScanPathIndex,
+        tree: inout ScanTreeAssembler,
+        discoveredPaths: inout ScanPathIndex,
         sharedAllocationAccumulator: inout SharedAllocationOwnerAccumulator,
         metrics: inout ScanMetrics,
         warnings: inout [ScanWarning],
         continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation,
         emissionState: inout ScanEmissionState,
-        summaryPool: AtomicDirectorySummaryPool,
-        completedByKey: inout [CompletedDirScan?],
-        childrenKeysByKey: inout [[Int]?]
+        summaryPool: AtomicDirectorySummaryPool
     ) throws {
         let childNode = item.node
-        let childPath = childNode.id
-        if try !scanKeyByNodeID.insert(
-            path: childPath, parentKey: parentKey, scanKey: nextKey, mayHaveChildren: false
+        let childPath = item.path
+        if !discoveredPaths.insert(
+            path: childPath, name: childNode.name, parentKey: parentKey, scanKey: tree.count, mayHaveChildren: false
         ) {
             recordDuplicateNode(
                 at: childNode.url,
@@ -2300,15 +2109,7 @@ nonisolated final class ScanEngine: Sendable {
             return
         }
 
-        let childKey = nextKey
-        nextKey += 1
-        completedByKey.append(nil)
-        childrenKeysByKey.append(nil)
-        if childrenKeysByKey[parentKey] == nil {
-            childrenKeysByKey[parentKey] = []
-        }
-        childrenKeysByKey[parentKey]!.append(childKey)
-
+        tree.addLeaf(childNode, parentKey: parentKey)
         if let sharedAllocationClaim = item.sharedAllocationClaim {
             sharedAllocationAccumulator.record(sharedAllocationClaim)
         }
@@ -2320,7 +2121,6 @@ nonisolated final class ScanEngine: Sendable {
             emissionState: &emissionState,
             summaryPool: summaryPool
         )
-        completedByKey[childKey] = .leaf(childNode)
     }
 
     private func applyLeafMetrics(
@@ -2368,13 +2168,9 @@ nonisolated final class ScanEngine: Sendable {
 
     /// Classifies an item the same way at discovery time and at pop time so the
     /// frontier accounting in `ScanMetrics` stays balanced.
-    private static func isLikelyTraversableDirectory(
-        metadata: NodeMetadata?,
-        url: URL,
-        isDirectoryHint: Bool? = nil
-    ) -> Bool {
-        guard let metadata else {
-            return isDirectoryHint ?? url.hasDirectoryPath
+    private static func isLikelyTraversableDirectory(entry: DirectoryEntry) -> Bool {
+        guard let metadata = entry.metadata else {
+            return entry.isDirectoryHint ?? entry.hasDirectoryPath
         }
         return metadata.isDirectory && !metadata.isSymbolicLink
     }
@@ -2383,23 +2179,11 @@ nonisolated final class ScanEngine: Sendable {
         isLikelyTraversableDirectory(entry: entry) ? directoryChildWeightUnits : 1
     }
 
-    private static func isLikelyTraversableDirectory(entry: DirectoryEntry) -> Bool {
-        isLikelyTraversableDirectory(
-            metadata: entry.metadata,
-            url: entry.url,
-            isDirectoryHint: entry.isDirectoryHint
-        )
-    }
-
     /// Removes an item's frontier claim once its fate is known (enumerated, leaf,
     /// duplicate, or unavailable). Uses the same classifier as discovery so the
     /// pending count stays balanced.
     private func releasePendingDirectoryIfNeeded(for item: ScanWorkItem, metrics: inout ScanMetrics) {
-        guard Self.isLikelyTraversableDirectory(
-            metadata: item.metadata,
-            url: item.url,
-            isDirectoryHint: item.isDirectoryHint
-        ) else { return }
+        guard item.isLikelyTraversableDirectory else { return }
         metrics.pendingDirectoryCount = max(metrics.pendingDirectoryCount - 1, 0)
     }
 
@@ -2434,13 +2218,8 @@ nonisolated final class ScanEngine: Sendable {
         continuation: AsyncThrowingStream<ScanProgressEvent, Error>.Continuation,
         emissionState: inout ScanEmissionState,
         summaryPool: AtomicDirectorySummaryPool? = nil,
-        completedByKey: inout [CompletedDirScan?]
+        tree: inout ScanTreeAssembler
     ) {
-        let isDirectory = Self.isLikelyTraversableDirectory(
-            metadata: item.metadata,
-            url: item.url,
-            isDirectoryHint: item.isDirectoryHint
-        )
         let warning = ScanWarningFactory.makeWarning(for: item.url, error: error)
         warnings.append(warning)
         continuation.yield(.warning(warning))
@@ -2453,16 +2232,15 @@ nonisolated final class ScanEngine: Sendable {
             summaryPool: summaryPool
         )
 
-        completedByKey[itemKey] = .leaf(
-            makeUnavailableNode(for: item.url, isDirectory: isDirectory)
-        )
+        tree.recordLeaf(makeUnavailableNode(for: item.url, isDirectory: item.isLikelyTraversableDirectory), forKey: itemKey)
     }
 
     private func makeUnavailableNode(for url: URL, isDirectory: Bool) -> FileNodeRecord {
-        FileNodeRecord(
-            id: url.path,
-            url: url,
-            name: ScanTarget.displayName(for: url),
+        let path = url.path
+        return FileNodeRecord(
+            id: path,
+            url: FileNodeRecord.explicitURL(url, id: path, isDirectory: isDirectory),
+            name: ScanTarget.displayName(for: url, knownPath: path),
             isDirectory: isDirectory,
             isSymbolicLink: false,
             allocatedSize: 0,
@@ -2836,8 +2614,8 @@ nonisolated final class ScanEngine: Sendable {
     /// Startup-volume firmlinks resolve from the sealed System volume into the
     /// Data volume, so the identity that bulk enumeration reports for them never
     /// matches the opened descriptor.
-    static func verifiesDirectoryIdentity(at url: URL) -> Bool {
-        !TrashSafetyPolicy.isStartupVolumeFirmlinkRoot(url)
+    static func verifiesDirectoryIdentity(at url: @autoclosure () -> URL, named name: String) -> Bool {
+        !TrashSafetyPolicy.isStartupVolumeFirmlinkRoot(url(), named: name)
     }
 
     func makeFileNode(
@@ -2845,10 +2623,24 @@ nonisolated final class ScanEngine: Sendable {
         metadata: NodeMetadata
     ) -> FileNodeRecord {
         let path = url.path
-        return FileNodeRecord(
-            id: path,
-            url: url,
+        return makeFileNode(
+            path: path,
+            explicitURL: FileNodeRecord.explicitURL(url, id: path, isDirectory: metadata.isDirectory),
             name: ScanTarget.displayName(for: url, knownPath: path),
+            metadata: metadata
+        )
+    }
+
+    private func makeFileNode(
+        path: String,
+        explicitURL: URL?,
+        name: String,
+        metadata: NodeMetadata
+    ) -> FileNodeRecord {
+        FileNodeRecord(
+            id: path,
+            url: explicitURL,
+            name: name,
             isDirectory: metadata.isDirectory,
             isSymbolicLink: metadata.isSymbolicLink,
             allocatedSize: metadata.allocatedSize,
@@ -2895,18 +2687,19 @@ nonisolated final class ScanEngine: Sendable {
                 representedItemCount: 0,
                 ownerNodeID: url.path,
                 expectedRootIdentity: Self.verifiesDirectoryIdentity(
-                    at: url
+                    at: url, named: url.lastPathComponent
                 ) ? metadata.fileIdentity : nil,
                 exclusionMatcher: exclusionMatcher,
                 cancellationCheck: cancellationCheck,
                 metrics: metrics,
                 continuation: continuation
             )
+            let path = url.path
             return LeafNodeResult(
                 node: FileNodeRecord(
-                    id: url.path,
-                    url: url,
-                    name: ScanTarget.displayName(for: url),
+                    id: path,
+                    url: FileNodeRecord.explicitURL(url, id: path, isDirectory: true),
+                    name: ScanTarget.displayName(for: url, knownPath: path),
                     isDirectory: true,
                     isSymbolicLink: false,
                     allocatedSize: max(metadata.allocatedSize, summary.allocatedSize),

@@ -174,6 +174,7 @@ nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
         afterNode: FileNodeRecord?,
         beforeAllocatedSize: Int64? = nil,
         afterAllocatedSize: Int64? = nil,
+        itemKind: String? = nil,
         movedFromRelativePath: String? = nil
     ) {
         let displayNode = afterNode ?? beforeNode
@@ -188,7 +189,7 @@ nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
         self.beforeLogicalSize = beforeNode?.logicalSize
         self.afterLogicalSize = afterNode?.logicalSize
         self.isDirectory = displayNode?.isDirectory ?? false
-        self.itemKind = displayNode?.itemKind ?? String(localized: "Item")
+        self.itemKind = itemKind ?? displayNode?.itemKind ?? String(localized: "Item")
         self.beforeDescendantFileCount = beforeNode?.descendantFileCount
         self.afterDescendantFileCount = afterNode?.descendantFileCount
         self.lastModified = afterNode?.lastModified ?? beforeNode?.lastModified
@@ -459,104 +460,66 @@ nonisolated struct ScanComparisonService: Sendable {
         finishProfile(.prepareInputs, startedAt: matchingStartedAt)
 
         let sharedInspectionStartedAt = profileStart()
+        let (beforeStore, afterStore) = (before.treeStore, after.treeStore)
+        let boundaries = match.parentsOfAddedAndRemoved().filter { pair in
+            Self.isMaterializationBoundary(pair, before: beforeStore, after: afterStore)
+        }
+        let warningBoundaries = Self.warningBoundaryPaths(in: before)
+            .union(Self.warningBoundaryPaths(in: after))
+        let warningBoundaryIndex = RelativePathPrefixTree(paths: warningBoundaries)
+
         var beforeNodes: [String: FileNodeRecord] = [:]
         var afterNodes: [String: FileNodeRecord] = [:]
-        var allocatedSizes: (before: [String: Int64], after: [String: Int64]) = ([:], [:])
-        var paths = PathPartition(added: [], removed: [], shared: [])
-        let (beforeStore, afterStore) = (before.treeStore, after.treeStore)
-
-        for index in match.removed {
+        // A warning represents unknown coverage, never proof that a path was created or
+        // deleted. Suppress a collapsed ancestor row too when it contains a warning boundary.
+        var removed: [ComparedNode] = []
+        for index in Self.topLevelNodes(match.removed, excludingDescendantsOf: boundaries.map(\.before), in: beforeStore) {
             try Task.checkCancellation()
             guard let node = beforeStore.node(at: index),
-                  let path = Self.relativePath(for: node.id, rootID: beforeStore.rootID) else { continue }
-            paths.removed.insert(path)
+                  let path = Self.relativePath(for: node.id, rootID: beforeStore.rootID),
+                  !warningBoundaryIndex.overlaps(path) else { continue }
             beforeNodes[path] = node
-            allocatedSizes.before[path] = match.beforeAllocatedSize(at: index)
+            removed.append(ComparedNode(path: path, node: node, allocatedSize: match.beforeAllocatedSize(at: index)))
         }
-        for index in match.added {
+        var added: [ComparedNode] = []
+        for index in Self.topLevelNodes(match.added, excludingDescendantsOf: boundaries.map(\.after), in: afterStore) {
             try Task.checkCancellation()
             guard let node = afterStore.node(at: index),
-                  let path = Self.relativePath(for: node.id, rootID: afterStore.rootID) else { continue }
-            paths.added.insert(path)
+                  let path = Self.relativePath(for: node.id, rootID: afterStore.rootID),
+                  !warningBoundaryIndex.overlaps(path) else { continue }
             afterNodes[path] = node
-            allocatedSizes.after[path] = match.afterAllocatedSize(at: index)
+            added.append(ComparedNode(path: path, node: node, allocatedSize: match.afterAllocatedSize(at: index)))
         }
-        for pair in match.resized {
+
+        var resized: [(before: ComparedNode, after: ComparedNode)] = []
+        for pair in match.resized where !Self.isRedundantDirectory(pair, before: beforeStore, after: afterStore) {
             try Task.checkCancellation()
             guard let beforeNode = beforeStore.node(at: pair.before), let afterNode = afterStore.node(at: pair.after),
-                  let path = Self.relativePath(for: beforeNode.id, rootID: beforeStore.rootID) else { continue }
-            paths.shared.append(path)
+                  let path = Self.relativePath(for: beforeNode.id, rootID: beforeStore.rootID),
+                  !warningBoundaryIndex.overlaps(path) else { continue }
             beforeNodes[path] = beforeNode
             afterNodes[path] = afterNode
-            allocatedSizes.before[path] = match.beforeAllocatedSize(at: pair.before)
-            allocatedSizes.after[path] = match.afterAllocatedSize(at: pair.after)
+            resized.append((
+                ComparedNode(path: path, node: beforeNode, allocatedSize: match.beforeAllocatedSize(at: pair.before)),
+                ComparedNode(path: path, node: afterNode, allocatedSize: match.afterAllocatedSize(at: pair.after))
+            ))
         }
         finishProfile(.inspectSharedNodes, startedAt: sharedInspectionStartedAt)
 
         let ancestorHydrationStartedAt = profileStart()
-        let ancestorPaths = Self.changedPathAncestors(
-            addedPaths: paths.added,
-            removedPaths: paths.removed,
-            sharedPaths: paths.shared
-        )
+        let evidenceAncestorPaths = Self.ancestorPaths(of: [removed, added].joined().map(\.path))
+        let ancestorPaths = Self.ancestorPaths(of: resized.map(\.before.path), addingTo: evidenceAncestorPaths)
         Self.addNodes(at: ancestorPaths, from: beforeStore, to: &beforeNodes)
         Self.addNodes(at: ancestorPaths, from: afterStore, to: &afterNodes)
         finishProfile(.hydrateAncestors, startedAt: ancestorHydrationStartedAt)
 
-        return try makeComparison(
-            before: before,
-            after: after,
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes,
-            pathPartition: paths,
-            allocatedSizes: allocatedSizes
-        )
-    }
-
-    private func makeComparison(
-        before: ScanSnapshot,
-        after: ScanSnapshot,
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord],
-        pathPartition: PathPartition,
-        allocatedSizes: (before: [String: Int64], after: [String: Int64])
-    ) throws -> ScanComparison {
         let pathClassificationStartedAt = profileStart()
-        let addedPaths = pathPartition.added
-        let removedPaths = pathPartition.removed
-        let sharedPaths = pathPartition.shared
-        let materializationBoundaryPaths = Self.materializationBoundaryPaths(
-            addedPaths: addedPaths,
-            removedPaths: removedPaths,
-            beforeNodes: beforeNodes,
-            afterNodes: afterNodes,
-            beforeStore: before.treeStore,
-            afterStore: after.treeStore
-        )
-        let visibleAddedPaths = Self.visibleTopLevelPaths(
-            in: addedPaths,
-            excludingDescendantsOf: materializationBoundaryPaths,
-            nodes: afterNodes,
-            treeStore: after.treeStore
-        )
-        let visibleRemovedPaths = Self.visibleTopLevelPaths(
-            in: removedPaths,
-            excludingDescendantsOf: materializationBoundaryPaths,
-            nodes: beforeNodes,
-            treeStore: before.treeStore
-        )
-        let warningBoundaries = Self.warningBoundaryPaths(in: before)
-            .union(Self.warningBoundaryPaths(in: after))
-        let warningBoundaryIndex = RelativePathPrefixTree(paths: warningBoundaries)
-        // A warning represents unknown coverage, never proof that a path was created or
-        // deleted. Suppress a collapsed ancestor row too when it contains a warning boundary.
-        let coveredAddedPaths = visibleAddedPaths.filter { !warningBoundaryIndex.overlaps($0) }
-        let coveredRemovedPaths = visibleRemovedPaths.filter { !warningBoundaryIndex.overlaps($0) }
         let movedPathPairs = try Self.movedPathPairs(
             beforeNodes: beforeNodes,
             afterNodes: afterNodes,
-            removedPaths: coveredRemovedPaths,
-            addedPaths: coveredAddedPaths,
+            removedPaths: removed.map(\.path),
+            addedPaths: added.map(\.path),
+            ancestorPaths: evidenceAncestorPaths,
             beforeRootIdentity: before.root.fileIdentity,
             afterRootIdentity: after.root.fileIdentity
         )
@@ -565,82 +528,51 @@ nonisolated struct ScanComparisonService: Sendable {
         finishProfile(.classifyPaths, startedAt: pathClassificationStartedAt)
 
         let rowBuildingStartedAt = profileStart()
+        // Localizing the kind of every row takes longer than all else about it.
+        let kindTitles = FileNodeKindLabel.allCases.map(\.title)
         var rows: [ScanComparisonRow] = []
-        rows.reserveCapacity(coveredAddedPaths.count + coveredRemovedPaths.count)
-
-        for movedPathPair in movedPathPairs {
+        rows.reserveCapacity(added.count + removed.count + resized.count)
+        func appendRow(
+            _ kind: ScanComparisonChangeKind,
+            before: ComparedNode? = nil,
+            after: ComparedNode? = nil
+        ) throws {
             try Task.checkCancellation()
+            guard let displayed = after ?? before else { return }
             rows.append(ScanComparisonRow(
-                relativePath: movedPathPair.afterRelativePath,
-                kind: .moved,
-                beforeNode: beforeNodes[movedPathPair.beforeRelativePath],
-                afterNode: afterNodes[movedPathPair.afterRelativePath],
-                beforeAllocatedSize: allocatedSizes.before[movedPathPair.beforeRelativePath],
-                afterAllocatedSize: allocatedSizes.after[movedPathPair.afterRelativePath],
-                movedFromRelativePath: movedPathPair.beforeRelativePath
+                relativePath: displayed.path,
+                kind: kind,
+                beforeNode: before?.node,
+                afterNode: after?.node,
+                beforeAllocatedSize: before?.allocatedSize,
+                afterAllocatedSize: after?.allocatedSize,
+                itemKind: kindTitles[displayed.node.kindLabel.rawValue],
+                movedFromRelativePath: kind == .moved ? before?.path : nil
             ))
         }
 
-        for relativePath in coveredAddedPaths.subtracting(movedAddedPaths) {
-            try Task.checkCancellation()
-            rows.append(ScanComparisonRow(
-                relativePath: relativePath,
-                kind: .added,
-                beforeNode: nil,
-                afterNode: afterNodes[relativePath],
-                afterAllocatedSize: allocatedSizes.after[relativePath]
-            ))
-        }
-
-        for relativePath in coveredRemovedPaths.subtracting(movedRemovedPaths) {
-            try Task.checkCancellation()
-            rows.append(ScanComparisonRow(
-                relativePath: relativePath,
-                kind: .removed,
-                beforeNode: beforeNodes[relativePath],
-                afterNode: nil,
-                beforeAllocatedSize: allocatedSizes.before[relativePath]
-            ))
-        }
-
-        for relativePath in sharedPaths {
-            try Task.checkCancellation()
-            guard let beforeNode = beforeNodes[relativePath],
-                  let afterNode = afterNodes[relativePath] else {
-                continue
+        var movedFrom: [String: ComparedNode] = [:]
+        for node in removed {
+            if movedRemovedPaths.contains(node.path) {
+                movedFrom[node.path] = node
+            } else {
+                try appendRow(.removed, before: node)
             }
-            let beforeAllocatedSize = allocatedSizes.before[relativePath] ?? beforeNode.allocatedSize
-            let afterAllocatedSize = allocatedSizes.after[relativePath] ?? afterNode.allocatedSize
-            let delta = afterAllocatedSize - beforeAllocatedSize
-            guard delta != 0, !warningBoundaryIndex.overlaps(relativePath) else { continue }
-            // A normal materialized directory's aggregate is already represented by descendant
-            // additions, removals, and size changes. This includes a directory that was empty
-            // in one snapshot and gained or lost indexed children in the other; emitting its
-            // aggregate too would double-count those child rows. Opaque leaf directories remain
-            // direct evidence because their descendants were not indexed.
-            let beforeHasIndexedChildren = before.treeStore.containsChildren(id: beforeNode.id)
-            let afterHasIndexedChildren = after.treeStore.containsChildren(id: afterNode.id)
-            let beforeIsOpaque = Self.isOpaqueDirectory(
-                beforeNode,
-                hasIndexedChildren: beforeHasIndexedChildren
-            )
-            let afterIsOpaque = Self.isOpaqueDirectory(
-                afterNode,
-                hasIndexedChildren: afterHasIndexedChildren
-            )
-            let isRedundantDirectory = beforeNode.isDirectory && afterNode.isDirectory
-                && !beforeIsOpaque
-                && !afterIsOpaque
-                && (beforeHasIndexedChildren || afterHasIndexedChildren)
-            guard !isRedundantDirectory else { continue }
-            rows.append(ScanComparisonRow(
-                relativePath: relativePath,
-                kind: delta > 0 ? .grew : .shrank,
-                beforeNode: beforeNode,
-                afterNode: afterNode,
-                beforeAllocatedSize: beforeAllocatedSize,
-                afterAllocatedSize: afterAllocatedSize
-            ))
+        }
+        var movedTo: [String: ComparedNode] = [:]
+        for node in added {
+            if movedAddedPaths.contains(node.path) {
+                movedTo[node.path] = node
+            } else {
+                try appendRow(.added, after: node)
+            }
+        }
+        for pair in movedPathPairs {
+            try appendRow(.moved, before: movedFrom[pair.beforeRelativePath], after: movedTo[pair.afterRelativePath])
+        }
+        for pair in resized {
+            let kind: ScanComparisonChangeKind = pair.after.allocatedSize > pair.before.allocatedSize ? .grew : .shrank
+            try appendRow(kind, before: pair.before, after: pair.after)
         }
         finishProfile(.buildRows, startedAt: rowBuildingStartedAt)
 
@@ -684,10 +616,10 @@ nonisolated struct ScanComparisonService: Sendable {
         return comparison
     }
 
-    private struct PathPartition {
-        var added: Set<String>
-        var removed: Set<String>
-        var shared: [String]
+    private struct ComparedNode {
+        let path: String
+        let node: FileNodeRecord
+        let allocatedSize: Int64
     }
 
     private static func addNodes(
@@ -726,34 +658,24 @@ nonisolated struct ScanComparisonService: Sendable {
         return relativePath(for: String(nodeID), rootID: rootID) != nil
     }
 
-    private static func visibleTopLevelPaths(
-        in paths: Set<String>,
-        excludingDescendantsOf boundaryPaths: Set<String>,
-        nodes: [String: FileNodeRecord],
-        treeStore: FileTreeStore
-    ) -> Set<String> {
-        var ancestorIndices = Set<FileTreeNodeIndex>()
-        ancestorIndices.reserveCapacity(paths.count + boundaryPaths.count)
-        for relativePath in paths {
-            if let node = nodes[relativePath],
-               let nodeIndex = treeStore.nodeIndex(id: node.id) {
-                ancestorIndices.insert(nodeIndex)
+    /// The nodes that no other of them and none of the boundaries contain.
+    private static func topLevelNodes(
+        _ nodes: [FileTreeNodeIndex],
+        excludingDescendantsOf boundaries: [FileTreeNodeIndex],
+        in treeStore: FileTreeStore
+    ) -> [FileTreeNodeIndex] {
+        guard !nodes.isEmpty else { return [] }
+        var hidesDescendants = Array(repeating: false, count: treeStore.nodeIndexUpperBound)
+        for index in nodes { hidesDescendants[Int(index.rawValue)] = true }
+        for index in boundaries { hidesDescendants[Int(index.rawValue)] = true }
+        return nodes.filter { index in
+            var cursor = treeStore.parentIndex(of: index)
+            while let ancestor = cursor {
+                if hidesDescendants[Int(ancestor.rawValue)] { return false }
+                cursor = treeStore.parentIndex(of: ancestor)
             }
+            return true
         }
-        for relativePath in boundaryPaths {
-            if let node = nodes[relativePath],
-               let nodeIndex = treeStore.nodeIndex(id: node.id) {
-                ancestorIndices.insert(nodeIndex)
-            }
-        }
-
-        return Set(paths.filter { relativePath in
-            guard let node = nodes[relativePath],
-                  let nodeIndex = treeStore.nodeIndex(id: node.id) else {
-                return false
-            }
-            return !treeStore.hasAncestor(in: ancestorIndices, of: nodeIndex)
-        })
     }
 
     private struct MovedPathPair: Sendable {
@@ -795,23 +717,21 @@ nonisolated struct ScanComparisonService: Sendable {
     private static func movedPathPairs(
         beforeNodes: [String: FileNodeRecord],
         afterNodes: [String: FileNodeRecord],
-        removedPaths: Set<String>,
-        addedPaths: Set<String>,
+        removedPaths: [String],
+        addedPaths: [String],
+        ancestorPaths: Set<String>,
         beforeRootIdentity: FileIdentity?,
         afterRootIdentity: FileIdentity?
     ) throws -> [MovedPathPair] {
         guard !removedPaths.isEmpty, !addedPaths.isEmpty else { return [] }
         // Device numbers are local to a scan. Inspect the same candidate paths and
         // ancestors in both comparison strategies, without traversing unrelated nodes.
-        let identityPaths = removedPaths.union(addedPaths).union(changedPathAncestors(
-            addedPaths: addedPaths, removedPaths: removedPaths, sharedPaths: []
-        ))
         let beforeContext = try moveIdentityContext(
-            in: beforeNodes, paths: identityPaths, candidatePaths: removedPaths,
+            in: beforeNodes, candidatePaths: removedPaths, otherPaths: [ancestorPaths, Set(addedPaths)].joined(),
             rootIdentity: beforeRootIdentity
         )
         let afterContext = try moveIdentityContext(
-            in: afterNodes, paths: identityPaths, candidatePaths: addedPaths,
+            in: afterNodes, candidatePaths: addedPaths, otherPaths: [ancestorPaths, Set(removedPaths)].joined(),
             rootIdentity: afterRootIdentity
         )
         let removedCandidates = try moveCandidateOccurrences(
@@ -843,17 +763,21 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private static func moveIdentityContext(
         in nodes: [String: FileNodeRecord],
-        paths: Set<String>,
-        candidatePaths: Set<String>,
+        candidatePaths: [String],
+        otherPaths: some Sequence<String>,
         rootIdentity: FileIdentity?
     ) throws -> MoveIdentityContext {
         var context = MoveIdentityContext()
         context.includeVolumeIdentity(rootIdentity)
-        for path in paths {
+        for path in otherPaths {
+            try Task.checkCancellation()
+            context.includeVolumeIdentity(nodes[path]?.fileIdentity)
+        }
+        for path in candidatePaths {
             try Task.checkCancellation()
             guard let node = nodes[path], let identity = node.fileIdentity else { continue }
             context.includeVolumeIdentity(identity)
-            if candidatePaths.contains(path), identity.isFileSystemIdentity,
+            if identity.isFileSystemIdentity,
                movableFileIdentity(for: node) != nil {
                 context.nativeIdentities.insert(identity)
             }
@@ -863,7 +787,7 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private static func moveCandidateOccurrences(
         in nodes: [String: FileNodeRecord],
-        paths: Set<String>,
+        paths: [String],
         context: MoveIdentityContext,
         otherContext: MoveIdentityContext
     ) throws -> [ComparableMoveIdentity: MoveCandidateOccurrence] {
@@ -927,7 +851,6 @@ nonisolated struct ScanComparisonService: Sendable {
     }
 
     private struct AggregateAccumulator {
-        let parentPath: String?
         var directChangeKind: ScanComparisonChangeKind?
         var increasedAllocatedSize: Int64 = 0
         var reclaimedAllocatedSize: Int64 = 0
@@ -939,10 +862,25 @@ nonisolated struct ScanComparisonService: Sendable {
         var increasedAllocatedSizeByKind: [ScanComparisonChangeKind: Int64] = [:]
         var reclaimedAllocatedSizeByKind: [ScanComparisonChangeKind: Int64] = [:]
 
-        mutating func include(_ row: ScanComparisonRow, isDirect: Bool) {
-            if isDirect {
-                directChangeKind = row.kind
-            }
+        var grossAllocatedSize: Int64 {
+            ScanIntegerMath.saturatingAdd(increasedAllocatedSize, reclaimedAllocatedSize)
+        }
+
+        /// Adds the totals of a path inside this one.
+        mutating func include(_ child: Self) {
+            increasedAllocatedSize = ScanIntegerMath.saturatingAdd(increasedAllocatedSize, child.increasedAllocatedSize)
+            reclaimedAllocatedSize = ScanIntegerMath.saturatingAdd(reclaimedAllocatedSize, child.reclaimedAllocatedSize)
+            increasedAllocatedSizeByKind.merge(child.increasedAllocatedSizeByKind, uniquingKeysWith: ScanIntegerMath.saturatingAdd)
+            reclaimedAllocatedSizeByKind.merge(child.reclaimedAllocatedSizeByKind, uniquingKeysWith: ScanIntegerMath.saturatingAdd)
+            addedCount += child.addedCount
+            removedCount += child.removedCount
+            grewCount += child.grewCount
+            shrankCount += child.shrankCount
+            movedCount += child.movedCount
+        }
+
+        mutating func include(_ row: ScanComparisonRow) {
+            directChangeKind = row.kind
             if row.allocatedDelta > 0 {
                 increasedAllocatedSize = ScanIntegerMath.saturatingAdd(
                     increasedAllocatedSize,
@@ -984,42 +922,32 @@ nonisolated struct ScanComparisonService: Sendable {
         let rowAggregate: AggregateAccumulator
     }
 
-    private struct RelativePathInterner {
-        private struct Node {
-            let path: String
-            var children: [Substring: Int] = [:]
+    /// Numbers paths and all paths that contain them, parents first.
+    private struct RelativePathTree {
+        private(set) var paths = [""]
+        private(set) var parents = [0]
+        private(set) var children: [[Int]] = [[]]
+        private var indices: [String: Int] = [:]
+
+        mutating func reserveCapacity(_ count: Int) {
+            paths.reserveCapacity(count)
+            parents.reserveCapacity(count)
+            children.reserveCapacity(count)
+            indices.reserveCapacity(count)
         }
 
-        private var nodes = [Node(path: "")]
-
-        var rootChildIndices: Dictionary<Substring, Int>.Values {
-            nodes[0].children.values
-        }
-
-        var nodeIndices: Range<Int> {
-            1..<nodes.count
-        }
-
-        func path(at index: Int) -> String {
-            nodes[index].path
-        }
-
-        func childIndices(of index: Int) -> Dictionary<Substring, Int>.Values {
-            nodes[index].children.values
-        }
-
-        mutating func intern(_ component: Substring, under parentIndex: Int) -> Int {
-            if let index = nodes[parentIndex].children[component] {
-                return index
-            }
-
-            let parentPath = nodes[parentIndex].path
-            let path = parentPath.isEmpty
-                ? String(component)
-                : parentPath + "/" + component
-            let index = nodes.count
-            nodes.append(Node(path: path))
-            nodes[parentIndex].children[component] = index
+        /// The path must have neither empty components nor a "/" at an end.
+        mutating func index(of path: String) -> Int {
+            if let index = indices[path] { return index }
+            let slash = path.utf8.lastIndex(of: UInt8(ascii: "/"))
+            let parent = slash.map { index(of: String(path[..<$0])) } ?? 0
+            let index = paths.count
+            let path = if let slash { paths[parent] + path[slash...] } else { path }
+            paths.append(path)
+            parents.append(parent)
+            children.append([])
+            children[parent].append(index)
+            indices[path] = index
             return index
         }
     }
@@ -1035,72 +963,55 @@ nonisolated struct ScanComparisonService: Sendable {
         guard !rows.isEmpty else {
             return ChangeTreeBuildOutput(
                 tree: .empty,
-                rowAggregate: AggregateAccumulator(parentPath: nil)
+                rowAggregate: AggregateAccumulator()
             )
         }
-        var pathInterner = RelativePathInterner()
-        var accumulators = [AggregateAccumulator(parentPath: nil)]
-        accumulators.reserveCapacity(rows.count + 1)
+        var tree = RelativePathTree()
+        tree.reserveCapacity(rows.count * 2)
+        var accumulators: [AggregateAccumulator] = [AggregateAccumulator()]
+        accumulators.reserveCapacity(rows.count * 2)
 
         for row in rows {
             try Task.checkCancellation()
-            accumulators[0].include(row, isDirect: false)
-            let components = row.relativePath.pathComponents
-            var parentIndex = 0
-            var parentPath: String?
-            for (index, component) in components.enumerated() {
-                let pathIndex = pathInterner.intern(component, under: parentIndex)
-                let path = pathInterner.path(at: pathIndex)
-                if pathIndex == accumulators.count {
-                    accumulators.append(AggregateAccumulator(parentPath: parentPath))
-                }
-                accumulators[pathIndex].include(row, isDirect: index == components.count - 1)
-
-                parentPath = path
-                parentIndex = pathIndex
-            }
+            let index = tree.index(of: row.relativePath.withoutEmptyPathComponents)
+            while accumulators.count < tree.paths.count { accumulators.append(AggregateAccumulator()) }
+            accumulators[index].include(row)
         }
+        // Each parent comes before its children, so all of them are complete when added to it.
+        for index in accumulators.indices.dropFirst().reversed() {
+            accumulators[tree.parents[index]].include(accumulators[index])
+        }
+        let textOrder = ApproximateTextOrder.current(forComparing: tree.paths.count)
 
         func nodeSort(_ lhsIndex: Int, _ rhsIndex: Int) -> Bool {
-            let lhs = accumulators[lhsIndex]
-            let rhs = accumulators[rhsIndex]
-            let lhsGross = ScanIntegerMath.saturatingAdd(
-                lhs.increasedAllocatedSize,
-                lhs.reclaimedAllocatedSize
-            )
-            let rhsGross = ScanIntegerMath.saturatingAdd(
-                rhs.increasedAllocatedSize,
-                rhs.reclaimedAllocatedSize
-            )
+            let lhsGross = accumulators[lhsIndex].grossAllocatedSize
+            let rhsGross = accumulators[rhsIndex].grossAllocatedSize
             if lhsGross != rhsGross { return lhsGross > rhsGross }
-            return pathInterner.path(at: lhsIndex)
-                .localizedStandardCompare(pathInterner.path(at: rhsIndex)) == .orderedAscending
+            return textOrder.localizedStandardCompare(tree.paths[lhsIndex], tree.paths[rhsIndex]) == .orderedAscending
+        }
+        func sortedChildPaths(of index: Int) throws -> [String] {
+            var children = tree.children[index]
+            return try CancellableSort.sorted(
+                &children, cancellationCheck: { try Task.checkCancellation() }, by: nodeSort
+            ).map { tree.paths[$0] }
         }
 
         var nodesByPath: [String: ScanComparisonAggregateChange] = [:]
         nodesByPath.reserveCapacity(accumulators.count - 1)
-        for nodeIndex in pathInterner.nodeIndices {
+        for index in accumulators.indices.dropFirst() {
             try Task.checkCancellation()
-            let path = pathInterner.path(at: nodeIndex)
-            let accumulator = accumulators[nodeIndex]
-            let displayNode = afterNodes[path] ?? beforeNodes[path]
-            var childIndices = Array(pathInterner.childIndices(of: nodeIndex))
-            let sortedChildren = try CancellableSort.sorted(
-                &childIndices, cancellationCheck: { try Task.checkCancellation() }, by: nodeSort
-            )
-            let childPaths = try sortedChildren.map { index in
-                try Task.checkCancellation()
-                return pathInterner.path(at: index)
-            }
+            let path = tree.paths[index]
+            let accumulator = accumulators[index]
+            let (beforeNode, afterNode) = (beforeNodes[path], afterNodes[path])
             nodesByPath[path] = ScanComparisonAggregateChange(
                 id: path,
                 relativePath: path,
-                name: displayNode?.name ?? URL(filePath: path).lastPathComponent,
-                parentPath: accumulator.parentPath,
-                childPaths: childPaths,
+                name: (afterNode ?? beforeNode)?.name ?? URL(filePath: path).lastPathComponent,
+                parentPath: tree.parents[index] == 0 ? nil : tree.paths[tree.parents[index]],
+                childPaths: try sortedChildPaths(of: index),
                 directChangeKind: accumulator.directChangeKind,
-                beforeNode: beforeNodes[path],
-                afterNode: afterNodes[path],
+                beforeNode: beforeNode,
+                afterNode: afterNode,
                 increasedAllocatedSize: accumulator.increasedAllocatedSize,
                 reclaimedAllocatedSize: accumulator.reclaimedAllocatedSize,
                 addedCount: accumulator.addedCount,
@@ -1113,16 +1024,8 @@ nonisolated struct ScanComparisonService: Sendable {
             )
         }
 
-        var unsortedRoots = Array(pathInterner.rootChildIndices)
-        let rootIndices = try CancellableSort.sorted(
-            &unsortedRoots, cancellationCheck: { try Task.checkCancellation() }, by: nodeSort
-        )
-        let rootPaths = try rootIndices.map { index in
-            try Task.checkCancellation()
-            return pathInterner.path(at: index)
-        }
         return ChangeTreeBuildOutput(
-            tree: ScanComparisonChangeTree(rootPaths: rootPaths, nodesByPath: nodesByPath),
+            tree: ScanComparisonChangeTree(rootPaths: try sortedChildPaths(of: 0), nodesByPath: nodesByPath),
             rowAggregate: accumulators[0]
         )
     }
@@ -1200,69 +1103,58 @@ nonisolated struct ScanComparisonService: Sendable {
         }
     }
 
-    private static func materializationBoundaryPaths(
-        addedPaths: Set<String>,
-        removedPaths: Set<String>,
-        beforeNodes: [String: FileNodeRecord],
-        afterNodes: [String: FileNodeRecord],
-        beforeStore: FileTreeStore,
-        afterStore: FileTreeStore
-    ) -> Set<String> {
-        let candidatePaths = changedPathAncestors(
-            addedPaths: addedPaths,
-            removedPaths: removedPaths,
-            sharedPaths: []
-        )
+    /// Whether only one snapshot can list what the node contains.
+    private static func isMaterializationBoundary(
+        _ pair: (before: FileTreeNodeIndex, after: FileTreeNodeIndex),
+        before: FileTreeStore,
+        after: FileTreeStore
+    ) -> Bool {
+        guard let beforeNode = before.node(at: pair.before), let afterNode = after.node(at: pair.after) else { return false }
+        // A file/directory replacement is represented by the shared path's delta.
+        // Its indexed descendants must not also contribute additions or removals.
+        if beforeNode.isDirectory != afterNode.isDirectory { return true }
+        guard beforeNode.isDirectory else { return false }
 
-        return Set(candidatePaths.filter { relativePath in
-            guard let beforeNode = beforeNodes[relativePath],
-                  let afterNode = afterNodes[relativePath] else {
-                return false
-            }
-            // A file/directory replacement is represented by the shared path's delta.
-            // Its indexed descendants must not also contribute additions or removals.
-            if beforeNode.isDirectory != afterNode.isDirectory {
-                return true
-            }
-            guard beforeNode.isDirectory else { return false }
-
-            let beforeHasChildren = beforeStore.containsChildren(id: beforeNode.id)
-            let afterHasChildren = afterStore.containsChildren(id: afterNode.id)
-            guard beforeHasChildren != afterHasChildren else { return false }
-
-            return Self.isOpaqueDirectory(beforeNode, hasIndexedChildren: beforeHasChildren)
-                || Self.isOpaqueDirectory(afterNode, hasIndexedChildren: afterHasChildren)
-        })
+        let beforeHasChildren = !before.childIndices(of: pair.before).isEmpty
+        let afterHasChildren = !after.childIndices(of: pair.after).isEmpty
+        guard beforeHasChildren != afterHasChildren else { return false }
+        return isOpaqueDirectory(beforeNode, hasIndexedChildren: beforeHasChildren)
+            || isOpaqueDirectory(afterNode, hasIndexedChildren: afterHasChildren)
     }
 
-    private static func changedPathAncestors(
-        addedPaths: Set<String>,
-        removedPaths: Set<String>,
-        sharedPaths: [String]
-    ) -> Set<String> {
-        var candidatePaths = Set<String>()
+    /// A normal materialized directory's aggregate is already represented by descendant
+    /// additions, removals, and size changes. This includes a directory that was empty
+    /// in one snapshot and gained or lost indexed children in the other; emitting its
+    /// aggregate too would double-count those child rows. Opaque leaf directories remain
+    /// direct evidence because their descendants were not indexed.
+    private static func isRedundantDirectory(
+        _ pair: (before: FileTreeNodeIndex, after: FileTreeNodeIndex),
+        before: FileTreeStore,
+        after: FileTreeStore
+    ) -> Bool {
+        let beforeHasChildren = !before.childIndices(of: pair.before).isEmpty
+        let afterHasChildren = !after.childIndices(of: pair.after).isEmpty
+        guard beforeHasChildren || afterHasChildren,
+              let beforeNode = before.node(at: pair.before), let afterNode = after.node(at: pair.after) else { return false }
+        return beforeNode.isDirectory && afterNode.isDirectory
+            && !isOpaqueDirectory(beforeNode, hasIndexedChildren: beforeHasChildren)
+            && !isOpaqueDirectory(afterNode, hasIndexedChildren: afterHasChildren)
+    }
 
-        func includeAncestors(of relativePath: String) {
-            var searchStart = relativePath.startIndex
-            while let slashIndex = relativePath.utf8[searchStart...].firstIndex(of: UInt8(ascii: "/")) {
-                let ancestorPath = String(relativePath[..<slashIndex])
-                if !ancestorPath.isEmpty {
-                    candidatePaths.insert(ancestorPath)
-                }
-                searchStart = relativePath.utf8.index(after: slashIndex)
+    private static func ancestorPaths(
+        of relativePaths: some Sequence<String>,
+        addingTo knownAncestors: Set<String> = []
+    ) -> Set<String> {
+        var ancestors = knownAncestors
+        for relativePath in relativePaths {
+            var path = relativePath[...]
+            while let slash = path.utf8.lastIndex(of: UInt8(ascii: "/")), slash > path.startIndex {
+                path = path[..<slash]
+                // The ancestors of a known one are known too.
+                guard ancestors.insert(String(path)).inserted else { break }
             }
         }
-
-        for relativePath in addedPaths {
-            includeAncestors(of: relativePath)
-        }
-        for relativePath in removedPaths {
-            includeAncestors(of: relativePath)
-        }
-        for relativePath in sharedPaths {
-            includeAncestors(of: relativePath)
-        }
-        return candidatePaths
+        return ancestors
     }
 
     private static func isOpaqueDirectory(
@@ -1277,6 +1169,15 @@ nonisolated struct ScanComparisonService: Sendable {
 nonisolated extension String {
     /// The parts between slashes. A slash followed by a combining mark forms one
     /// `Character`, so splitting by character would join such a name to its parent.
+    var withoutEmptyPathComponents: String {
+        var path = self
+        let hasEmptyComponent = path.withUTF8 { path in
+            path.first == 0x2F || path.last == 0x2F
+                || zip(path, path.dropFirst()).contains { $0 == 0x2F && $1 == 0x2F }
+        }
+        return hasEmptyComponent ? pathComponents.joined(separator: "/") : self
+    }
+
     var pathComponents: [Substring] {
         utf8.split(separator: UInt8(ascii: "/")).map { Substring($0) }
     }

@@ -1,5 +1,12 @@
 import SwiftUI
 
+struct InspectorMultiSelectionActions {
+    let revealInFinder: () -> Void
+    let copyPaths: () -> Void
+    let addToDiscardPile: () -> Void
+    let moveToTrash: () -> Void
+}
+
 struct InspectorMultiSelectionView: View {
     let summary: InspectorSelectionSummary
     let percentOfScan: String
@@ -9,7 +16,8 @@ struct InspectorMultiSelectionView: View {
     let availabilityNotice: InspectorAvailabilityNoticeKind?
     let warnings: [ScanWarning]
     let fullDiskAccessAdvice: FullDiskAccessAdvice
-    let actions: BulkFileActions
+    let selectedNodeIDs: Set<FileNodeRecord.ID>
+    let actions: InspectorMultiSelectionActions
     let openFullDiskAccessSettings: () -> Void
 
     var body: some View {
@@ -45,21 +53,21 @@ struct InspectorMultiSelectionView: View {
                     InspectorAvailabilityNotice(kind: availabilityNotice)
                 }
 
-                InspectorSelectedItemsSection(summary: summary, selectionTitle: selectionTitle)
+                InspectorSelectedItemsSection(
+                    summary: summary,
+                    selectedNodeIDs: selectedNodeIDs,
+                    selectionTitle: selectionTitle
+                )
             }
             .formStyle(.grouped)
             .contentMargins(.horizontal, 0, for: .scrollContent)
 
             if availability.canRevealInFinder || canAddSelectionToDiscardPile {
                 InspectorActionBar(
-                    revealAction: availability.canRevealInFinder
-                        ? { actions.revealInFinder(summary.selectedNodes) }
-                        : nil,
-                    discardPileAction: canAddSelectionToDiscardPile
-                        ? { actions.addToDiscardPile(summary.topLevelSelectedNodes) }
-                        : nil,
-                    discardPileTitle: String(localized: "Add to Discard Pile"),
-                    discardPileSystemImageName: "checklist"
+                    canRevealInFinder: availability.canRevealInFinder,
+                    discardPileAction: canAddSelectionToDiscardPile ? .add : nil,
+                    revealInFinder: actions.revealInFinder,
+                    performDiscardPileAction: { _ in actions.addToDiscardPile() }
                 )
             }
         }
@@ -88,7 +96,7 @@ struct InspectorMultiSelectionView: View {
                 Menu {
                     if availability.canCopyPath {
                         Button("Copy Paths") {
-                            actions.copyPaths(summary.selectedNodes)
+                            actions.copyPaths()
                         }
                     }
 
@@ -100,7 +108,7 @@ struct InspectorMultiSelectionView: View {
                             systemImage: FileNodeAction.moveToTrash.systemImageName,
                             role: .destructive
                         ) {
-                            actions.moveToTrash(summary.topLevelSelectedNodes)
+                            actions.moveToTrash()
                         }
                     }
                 } label: {
@@ -173,6 +181,7 @@ struct InspectorMultiSelectionView: View {
 
 private struct InspectorSelectedItemsSection: View {
     let summary: InspectorSelectionSummary
+    let selectedNodeIDs: Set<FileNodeRecord.ID>
     let selectionTitle: String
 
     @State private var showsAllItems = false
@@ -183,8 +192,10 @@ private struct InspectorSelectedItemsSection: View {
 
     var body: some View {
         Section("Selected Items") {
-            ForEach(visibleNodes) { node in
-                InspectorSelectedItemRow(node: node)
+            let visibleNodes = visibleNodes
+            // Showing another node in an existing row costs far less than making a new row.
+            ForEach(visibleNodes.indices, id: \.self) { index in
+                InspectorSelectedItemRow(node: visibleNodes[index])
             }
 
             if summary.selectedCount > defaultVisibleCount {
@@ -215,7 +226,7 @@ private struct InspectorSelectedItemsSection: View {
                 }
             }
         }
-        .onChange(of: summary.selectedNodes.map(\.id)) { _, _ in
+        .onChange(of: selectedNodeIDs) { _, _ in
             showsAllItems = false
             isPresentingAllItems = false
         }

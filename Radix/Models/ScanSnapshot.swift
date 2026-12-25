@@ -27,14 +27,47 @@ nonisolated struct ScanAggregateStats: Sendable {
         private var accessibleItemCount = 0
         private var inaccessibleItemCount = 0
 
+        init() {}
+
+        /// Continues from the counts of a tree.
+        init(_ stats: ScanAggregateStats) {
+            fileCount = stats.fileCount
+            directoryCount = stats.directoryCount
+            accessibleItemCount = stats.accessibleItemCount
+            inaccessibleItemCount = stats.inaccessibleItemCount
+        }
+
+        /// Takes back what `include` added for the node.
+        mutating func exclude(_ node: UnsafePointer<FileNodeRecord>, hasMaterializedChildren: Bool) {
+            if node.isDirectory {
+                directoryCount -= 1
+                if !hasMaterializedChildren && (node.pointee.isPackage || node.pointee.isAutoSummarized) {
+                    fileCount -= node.pointee.descendantFileCount
+                }
+            } else if !node.pointee.isSymbolicLink && !node.pointee.isSynthetic {
+                fileCount -= 1
+            }
+            if node.pointee.isAccessible {
+                accessibleItemCount -= 1
+            } else {
+                inaccessibleItemCount -= 1
+            }
+        }
+
         @inline(__always)
         mutating func include(_ node: FileNodeRecord, hasMaterializedChildren: Bool) {
+            withUnsafePointer(to: node) { include($0, hasMaterializedChildren: hasMaterializedChildren) }
+        }
+
+        @inline(__always)
+        mutating func include(_ node: UnsafePointer<FileNodeRecord>, hasMaterializedChildren: Bool) {
             include(
-                isDirectory: node.isDirectory,
-                isOpaqueDirectory: !hasMaterializedChildren && (node.isPackage || node.isAutoSummarized),
-                isRegularFile: !node.isSymbolicLink && !node.isSynthetic,
-                descendantFileCount: node.descendantFileCount,
-                isAccessible: node.isAccessible
+                isDirectory: node.pointee.isDirectory,
+                isOpaqueDirectory: !hasMaterializedChildren
+                    && (node.pointee.isPackage || node.pointee.isAutoSummarized),
+                isRegularFile: !node.pointee.isSymbolicLink && !node.pointee.isSynthetic,
+                descendantFileCount: node.pointee.descendantFileCount,
+                isAccessible: node.pointee.isAccessible
             )
         }
 
@@ -220,6 +253,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
     let treeReadStartedAt: Date
     let finishedAt: Date?
     let scanWarnings: [ScanWarning]
+    private let warningIndex: ScanWarningIndex
     let isComplete: Bool
     let scanOptions: ScanOptions?
     let volumeCapacity: VolumeCapacitySnapshot?
@@ -249,6 +283,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
         self.treeReadStartedAt = treeReadStartedAt ?? startedAt
         self.finishedAt = finishedAt
         self.scanWarnings = scanWarnings
+        warningIndex = ScanWarningIndex(scanWarnings)
         self.isComplete = isComplete
         self.scanOptions = scanOptions
         self.volumeCapacity = volumeCapacity
@@ -310,6 +345,11 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
 
     nonisolated var browserSource: ScanBrowserSource {
         ScanBrowserSource(snapshot: self)
+    }
+
+    /// The warnings about the nodes and about anything below them.
+    nonisolated func warnings(inside nodes: [FileNodeRecord]) -> [ScanWarning] {
+        warningIndex.warnings(inside: nodes)
     }
 
     nonisolated var aggregateStats: ScanAggregateStats {

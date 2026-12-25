@@ -45,7 +45,13 @@ nonisolated private struct ScanArchiveTreeBuilder {
         if topology.childSpans[ordinal].count > 0, !node.isDirectory {
             throw ScanArchiveError.topology(localized: "non-directory node ordinal \(ordinal) has children")
         }
-        nodes.append(node)
+        // A folder with children keeps its own path, for them to share.
+        let parent = Int(topology.parentRawIndices[ordinal])
+        nodes.append(
+            topology.childSpans[ordinal].count == 0 && nodes.indices.contains(parent)
+                ? node.sharingPath(ofParent: nodes[parent].id)
+                : node
+        )
     }
 
     mutating func append(
@@ -80,7 +86,7 @@ nonisolated private struct ScanArchiveTreeBuilder {
         return FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: UInt32(topology.rootOrdinal)),
             nodes: &nodes,
-            nodeIDIndex: .table(table),
+            nodeIDIndex: table,
             parentRawIndices: topology.parentRawIndices,
             childSpans: topology.childSpans,
             childIndices: topology.childIndices,

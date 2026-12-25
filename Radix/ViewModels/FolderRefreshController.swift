@@ -25,14 +25,30 @@ final class FolderRefreshController {
         let options: ScanOptions?
     }
 
-    private enum ChangeScope {
+    private nonisolated enum ChangeScope {
         case contents
         case subtree
+    }
+
+    /// The folders one batch of events changed.
+    private nonisolated struct FolderChanges: Sendable {
+        private(set) var scopes: [String: ChangeScope] = [:]
+        private(set) var inArrivalOrder: [(path: String, scope: ChangeScope)] = []
+
+        mutating func record(at path: String, scope: ChangeScope) {
+            inArrivalOrder.append((path, scope))
+            if scopes[path] != .subtree { scopes[path] = scope }
+        }
     }
 
     private struct Change {
         let scope: ChangeScope
         let version: UInt64
+        let receivedAt: ContinuousClock.Instant
+        let firstReceivedAt: ContinuousClock.Instant
+    }
+
+    private struct LatestChange {
         let receivedAt: ContinuousClock.Instant
         let firstReceivedAt: ContinuousClock.Instant
     }
@@ -69,6 +85,9 @@ final class FolderRefreshController {
     // dirty for other folders after one subtree has been refreshed.
     private var acknowledgedScopes: [String: UInt64] = [:]
     private var blockedScopes: [String: UInt64] = [:]
+    /// The last answer of `latestChange(in:)`. Thousands of folders can be
+    /// pending while batches, hover, and progress updates keep asking.
+    private var knownLatestChange: (folder: String, change: LatestChange?)?
     private var inFlight: Refresh?
     private var nextRefreshNotBefore: ContinuousClock.Instant?
 
@@ -137,6 +156,7 @@ final class FolderRefreshController {
     func refreshFinished(nodeID: String, result: FolderRescanResult) {
         guard let refresh = inFlight, refresh.nodeID == nodeID else { return }
         inFlight = nil
+        knownLatestChange = nil
         switch result {
         case .updated:
             pendingChanges = pendingChanges.filter { path, change in
@@ -164,6 +184,7 @@ final class FolderRefreshController {
         guard let refresh = inFlight else { return }
         blockedScopes[refresh.path] = version
         boundScopeRecords(&blockedScopes)
+        knownLatestChange = nil
         inFlight = nil
         applyCooldown(after: refresh)
         cancelScheduledRefresh()
@@ -176,37 +197,63 @@ final class FolderRefreshController {
         pendingChanges.removeAll(keepingCapacity: true)
         acknowledgedScopes.removeAll(keepingCapacity: true)
         blockedScopes.removeAll(keepingCapacity: true)
+        knownLatestChange = nil
         inFlight = nil
         nextRefreshNotBefore = nil
         version = 0
     }
 
     private func startWatching(snapshot: ScanSnapshot, identity: WatchIdentity) {
-        let watcher = watcher
-        let targetURL = snapshot.target.url
+        // Captured one by one: the task must not keep the scan's tree alive.
+        let target = snapshot.target.url
         let checkpoint = snapshot.incrementalCheckpoint
         let options = snapshot.scanOptions ?? ScanOptions()
-        let makeExclusionMatcher = makeExclusionMatcher
-        watchTask = Task { [weak self] in
-            guard !Task.isCancelled else { return }
-            let (changes, matcher) = await Self.prepareWatch(
-                watcher: watcher,
-                targetURL: targetURL,
-                checkpoint: checkpoint,
-                patterns: options.exclusionPatterns,
-                rootPath: options.exclusionRootPath ?? identity.targetPath,
-                makeExclusionMatcher: makeExclusionMatcher
+        watchTask = Task { [weak self, watcher, makeExclusionMatcher] in
+            await Self.watch(
+                with: watcher,
+                target: target,
+                since: checkpoint,
+                options: options,
+                makeExclusionMatcher: makeExclusionMatcher,
+                receive: { self?.receive($0, identity: identity) }
             )
-            guard !Task.isCancelled else { return }
-            do {
-                for try await events in changes {
-                    guard !Task.isCancelled else { return }
-                    self?.receive(events, identity: identity, options: options, matcher: matcher)
+        }
+    }
+
+    /// Builds and package installs cause thousands of events a second, so only
+    /// the folders they changed reach the main actor.
+    @concurrent
+    private nonisolated static func watch(
+        with watcher: any FileSystemChangeWatching,
+        target: URL,
+        since checkpoint: ScanIncrementalCheckpoint?,
+        options: ScanOptions,
+        makeExclusionMatcher: @escaping @Sendable ([String], String) -> ScanExclusionMatcher,
+        receive: @MainActor (FolderChanges) -> Void
+    ) async {
+        guard !Task.isCancelled else { return }
+        let targetPath = target.path
+        let (events, matcher) = await prepareWatch(
+            watcher: watcher,
+            targetURL: target,
+            checkpoint: checkpoint,
+            patterns: options.exclusionPatterns,
+            rootPath: options.exclusionRootPath ?? targetPath,
+            makeExclusionMatcher: makeExclusionMatcher
+        )
+        guard !Task.isCancelled else { return }
+        do {
+            for try await batch in events {
+                let changes = folderChanges(in: batch, targetPath: targetPath, options: options, matcher: matcher)
+                guard !changes.scopes.isEmpty else { continue }
+                await MainActor.run {
+                    // The scan can end or be replaced while a batch is on its way.
+                    if !Task.isCancelled { receive(changes) }
                 }
-            } catch {
-                // Unsupported/non-local locations and startup failures retain
-                // manual refresh. A failed watcher is not a filesystem change.
             }
+        } catch {
+            // Unsupported/non-local locations and startup failures retain
+            // manual refresh. A failed watcher is not a filesystem change.
         }
     }
 
@@ -227,13 +274,12 @@ final class FolderRefreshController {
         }
     }
 
-    private func receive(
-        _ events: [FileSystemEventRecord],
-        identity: WatchIdentity,
+    private nonisolated static func folderChanges(
+        in events: [FileSystemEventRecord],
+        targetPath: String,
         options: ScanOptions,
         matcher: ScanExclusionMatcher
-    ) {
-        guard watchIdentity == identity, snapshot != nil else { return }
+    ) -> FolderChanges {
         let uncertainFlags: FileSystemEventFlags = [
             .userDropped, .kernelDropped, .eventIDsWrapped, .rootChanged,
             .volumeMounted, .volumeUnmounted
@@ -243,60 +289,65 @@ final class FolderRefreshController {
             .itemMetadataModified, .itemCloned, .itemIsHardLink,
             .itemIsLastHardLink, .mustScanSubdirectories
         ]
-        var recordedChange = false
+        var changes = FolderChanges()
         for event in events {
             if !event.flags.intersection(uncertainFlags).isEmpty {
-                recordChange(at: identity.targetPath, scope: .subtree)
-                recordedChange = true
+                changes.record(at: targetPath, scope: .subtree)
                 continue
             }
             let isFile = event.flags.contains(.itemIsFile) || event.flags.contains(.itemIsSymbolicLink)
             guard !event.flags.intersection(mutationFlags).isEmpty,
-                  Self.contains(event.path, in: identity.targetPath),
+                  contains(event.path, in: targetPath),
                   !matcher.excludesKnownNormalizedPathOrAncestor(
                       event.path,
-                      below: identity.targetPath,
+                      below: targetPath,
                       isDirectory: !isFile,
                       includeHiddenFiles: options.includeHiddenFiles
                   )
             else { continue }
-            let path = isFile
-                ? URL(filePath: event.path).deletingLastPathComponent().path
-                : event.path
+            let path = isFile ? parentPath(of: event.path) ?? "/" : event.path
             let changesMembership = !isFile
                 && !event.flags.intersection([.itemCreated, .itemRemoved, .itemRenamed]).isEmpty
             let scope: ChangeScope = changesMembership || event.flags.contains(.mustScanSubdirectories)
                 ? .subtree : .contents
-            recordChange(at: path, scope: scope)
-            if changesMembership, path != identity.targetPath {
-                recordChange(at: URL(filePath: path).deletingLastPathComponent().path, scope: .contents)
+            changes.record(at: path, scope: scope)
+            if changesMembership, path != targetPath {
+                changes.record(at: parentPath(of: path) ?? "/", scope: .contents)
             }
-            recordedChange = true
         }
-        if recordedChange {
-            scheduleRefresh()
-        }
+        return changes
     }
 
-    private func recordChange(at path: String, scope: ChangeScope) {
+    private func receive(_ changes: FolderChanges, identity: WatchIdentity) {
+        guard watchIdentity == identity, snapshot != nil else { return }
         version += 1
         let receivedAt = now()
-        let previous = pendingChanges[path]
-        var blockedVersion: UInt64 = 0
-        var ancestor = path
-        while true {
-            blockedVersion = max(blockedVersion, blockedScopes[ancestor] ?? 0)
-            guard ancestor != "/" else { break }
-            ancestor = URL(filePath: ancestor).deletingLastPathComponent().path
+        if pendingChanges.count + changes.scopes.count <= maximumPendingPaths {
+            for (path, scope) in changes.scopes {
+                recordChange(at: path, scope: scope, receivedAt: receivedAt)
+            }
+        } else {
+            // Only what arrives after the pending changes collapse is kept
+            // apart from the root marker.
+            for (path, scope) in changes.inArrivalOrder {
+                recordChange(at: path, scope: scope, receivedAt: receivedAt)
+            }
         }
-        let firstReceivedAt = previous.flatMap { $0.version > blockedVersion ? $0.firstReceivedAt : nil }
+        scheduleRefresh()
+    }
+
+    private func recordChange(at path: String, scope: ChangeScope, receivedAt: ContinuousClock.Instant) {
+        let previous = pendingChanges[path]
+        let firstReceivedAt = previous.flatMap {
+            $0.version > Self.latestVersion(in: blockedScopes, covering: path) ? $0.firstReceivedAt : nil
+        }
         let change = Change(
             scope: previous?.scope == .subtree ? .subtree : scope,
             version: version,
             receivedAt: receivedAt,
             firstReceivedAt: firstReceivedAt ?? receivedAt
         )
-        if pendingChanges[path] == nil, pendingChanges.count >= maximumPendingPaths,
+        if previous == nil, pendingChanges.count >= maximumPendingPaths,
            let rootPath = watchIdentity?.targetPath {
             // Never discard unseen changes: collapse to a conservative root
             // marker. Each visited folder can acknowledge it independently.
@@ -305,9 +356,23 @@ final class FolderRefreshController {
                 scope: .subtree, version: version, receivedAt: receivedAt, firstReceivedAt: firstReceivedAt
             )]
             acknowledgedScopes.removeAll(keepingCapacity: true)
-        } else {
-            pendingChanges[path] = change
+            knownLatestChange = nil
+            return
         }
+        pendingChanges[path] = change
+        if previous != nil, firstReceivedAt == nil {
+            knownLatestChange = nil
+        } else if let (folder, latest) = knownLatestChange, Self.isChange(change.scope, at: path, relevantTo: folder) {
+            // Nothing blocks or acknowledges a change that has only just arrived.
+            knownLatestChange = (folder, LatestChange(
+                receivedAt: receivedAt,
+                firstReceivedAt: min(latest?.firstReceivedAt ?? receivedAt, change.firstReceivedAt)
+            ))
+        }
+    }
+
+    private static func isChange(_ scope: ChangeScope, at path: String, relevantTo folder: String) -> Bool {
+        contains(path, in: folder) || (scope == .subtree && contains(folder, in: path))
     }
 
     private func focusedDirectory() -> FileNodeRecord? {
@@ -320,30 +385,25 @@ final class FolderRefreshController {
         return node
     }
 
-    private func latestChange(
-        in scope: String
-    ) -> (receivedAt: ContinuousClock.Instant, firstReceivedAt: ContinuousClock.Instant)? {
-        var blockedVersion: UInt64 = 0
-        var acknowledgedVersion: UInt64 = 0
-        var ancestor = scope
-        while true {
-            blockedVersion = max(blockedVersion, blockedScopes[ancestor] ?? 0)
-            acknowledgedVersion = max(acknowledgedVersion, acknowledgedScopes[ancestor] ?? 0)
-            guard ancestor != "/" else { break }
-            ancestor = URL(filePath: ancestor).deletingLastPathComponent().path
-        }
+    private func latestChange(in folder: String) -> LatestChange? {
+        if let knownLatestChange, knownLatestChange.folder == folder { return knownLatestChange.change }
+        let blockedVersion = Self.latestVersion(in: blockedScopes, covering: folder)
+        let acknowledgedVersion = Self.latestVersion(in: acknowledgedScopes, covering: folder)
         var latest: Change?
         var firstReceivedAt: ContinuousClock.Instant?
         for (path, change) in pendingChanges where change.version > blockedVersion {
-            let intersects = Self.contains(path, in: scope)
-                || (change.scope == .subtree && Self.contains(scope, in: path) && change.version > acknowledgedVersion)
+            let intersects = Self.contains(path, in: folder)
+                || (change.scope == .subtree && change.version > acknowledgedVersion && Self.contains(folder, in: path))
             if intersects {
                 firstReceivedAt = min(firstReceivedAt ?? change.firstReceivedAt, change.firstReceivedAt)
                 if change.version > (latest?.version ?? 0) { latest = change }
             }
         }
-        guard let latest, let firstReceivedAt else { return nil }
-        return (latest.receivedAt, firstReceivedAt)
+        let change = latest.flatMap { latest in
+            firstReceivedAt.map { LatestChange(receivedAt: latest.receivedAt, firstReceivedAt: $0) }
+        }
+        knownLatestChange = (folder, change)
+        return change
     }
 
     private func scheduleRefresh() {
@@ -434,7 +494,25 @@ final class FolderRefreshController {
         scopes.removeValue(forKey: oldest)
     }
 
-    private static func contains(_ path: String, in root: String) -> Bool {
-        path == root || path.hasPrefix(root == "/" ? root : root + "/")
+    /// The version recorded for a path or the latest of its ancestors.
+    private static func latestVersion(in scopes: [String: UInt64], covering path: String) -> UInt64 {
+        guard !scopes.isEmpty else { return 0 }
+        return sequence(first: path, next: parentPath).reduce(0) { max($0, scopes[$1] ?? 0) }
+    }
+
+    /// `URL.deletingLastPathComponent()` for an absolute path, about 100 times faster.
+    private nonisolated static func parentPath(of path: String) -> String? {
+        guard path != "/" else { return nil }
+        let slash = UInt8(ascii: "/")
+        var end = path.utf8[...]
+        while end.last == slash { end.removeLast() }
+        guard let separator = end.lastIndex(of: slash) else { return "/" }
+        end = end[..<separator]
+        while end.last == slash { end.removeLast() }
+        return end.isEmpty ? "/" : String(Substring(end))
+    }
+
+    private nonisolated static func contains(_ path: String, in root: String) -> Bool {
+        FilePathContainment.remainder(of: path, below: root) != nil || path == root
     }
 }

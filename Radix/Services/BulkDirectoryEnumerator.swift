@@ -41,15 +41,16 @@ nonisolated enum BulkDirectoryEnumerator {
         fileprivate static func validatedDecodedName<Bytes: Collection>(
             fileSystemBytes bytes: Bytes
         ) -> String? where Bytes.Element == UInt8 {
-            guard !bytes.isEmpty,
-                  !bytes.contains(0),
-                  !bytes.contains(UInt8(ascii: "/")),
-                  !bytes.elementsEqual([UInt8(ascii: ".")]),
-                  !bytes.elementsEqual([UInt8(ascii: "."), UInt8(ascii: ".")]),
-                  let decodedName = String(bytes: bytes, encoding: .utf8),
-                  decodedName.utf8.elementsEqual(bytes) else {
-                return nil
+            let dot = UInt8(ascii: ".")
+            guard !bytes.isEmpty, bytes.count > 2 || !bytes.allSatisfy({ $0 == dot }) else { return nil }
+            var isASCII = true
+            for byte in bytes {
+                if byte == 0 || byte == UInt8(ascii: "/") { return nil }
+                if byte >= 0x80 { isASCII = false }
             }
+            if isASCII { return String(decoding: bytes, as: UTF8.self) }
+            guard let decodedName = String(bytes: bytes, encoding: .utf8),
+                  decodedName.utf8.elementsEqual(bytes) else { return nil }
             return decodedName
         }
 
@@ -140,6 +141,8 @@ nonisolated enum BulkDirectoryEnumerator {
     /// threshold probes stop without reading or retaining the rest of a wide directory.
     final class Cursor: @unchecked Sendable {
         private let directoryURL: URL
+        /// The directory's path, if entries can tell their URL from it.
+        private let ordinaryPath: String?
         private let includeHiddenFiles: Bool
         private let loadsPackageMetadata: Bool
         private let metadataLoader: ScanMetadataLoader
@@ -167,6 +170,8 @@ nonisolated enum BulkDirectoryEnumerator {
             forcedFailure: ForcedFailure?
         ) {
             self.directoryURL = directoryURL
+            var path = directoryURL.path
+            ordinaryPath = directoryURL.baseURL == nil && path.withUTF8(FileNodeRecord.isOrdinaryPath) ? path : nil
             self.includeHiddenFiles = includeHiddenFiles
             self.loadsPackageMetadata = loadsPackageMetadata
             self.metadataLoader = metadataLoader
@@ -251,6 +256,7 @@ nonisolated enum BulkDirectoryEnumerator {
                     bufferByteCount: buffer.count,
                     entryCount: Int(count),
                     directoryURL: directoryURL,
+                    ordinaryDirectoryPath: ordinaryPath,
                     includeHiddenFiles: includeHiddenFiles,
                     loadsPackageMetadata: loadsPackageMetadata,
                     metadataLoader: metadataLoader,
@@ -506,6 +512,7 @@ nonisolated enum BulkDirectoryEnumerator {
         bufferByteCount: Int,
         entryCount: Int,
         directoryURL: URL,
+        ordinaryDirectoryPath: String?,
         includeHiddenFiles: Bool,
         loadsPackageMetadata: Bool,
         metadataLoader: ScanMetadataLoader,
@@ -580,6 +587,7 @@ nonisolated enum BulkDirectoryEnumerator {
                 parsed,
                 nativeName: nativeName,
                 under: directoryURL,
+                ordinaryDirectoryPath: ordinaryDirectoryPath,
                 loadsPackageMetadata: loadsPackageMetadata,
                 metadataLoader: metadataLoader
             ))
@@ -752,12 +760,17 @@ nonisolated enum BulkDirectoryEnumerator {
         _ parsed: ParsedEntry,
         nativeName: NativeName?,
         under directoryURL: URL,
+        ordinaryDirectoryPath: String?,
         loadsPackageMetadata: Bool,
         metadataLoader: ScanMetadataLoader
     ) -> DirectoryEntry {
-        let directoryHint: URL.DirectoryHint = parsed.isDirectory ? .isDirectory : .notDirectory
-        let url = directoryURL.appending(path: parsed.decodedName, directoryHint: directoryHint)
+        var url: URL {
+            directoryURL.appending(
+                path: parsed.decodedName, directoryHint: parsed.isDirectory ? .isDirectory : .notDirectory
+            )
+        }
         if let entryError = parsed.entryError {
+            let url = url
             return DirectoryEntry(
                 url: url,
                 metadata: nil,
@@ -772,6 +785,7 @@ nonisolated enum BulkDirectoryEnumerator {
         }
         let isPackage = parsed.isDirectory && loadsPackageMetadata && metadataLoader.isPackageDirectory(
             at: url,
+            named: parsed.decodedName,
             hasFinderPackageFlag: parsed.hasFinderPackageFlag
         )
         let lastModified = Date(
@@ -803,11 +817,16 @@ nonisolated enum BulkDirectoryEnumerator {
             cloneIdentity: metadata.cloneIdentity,
             mayShareDataBlocks: metadata.mayShareDataBlocks
         )
-        return DirectoryEntry(
-            url: url,
-            metadata: classifiedMetadata,
-            nativeName: nativeName
-        )
+        if let ordinaryDirectoryPath, FileNodeRecord.isOrdinaryName(parsed.nativeNameBytes) {
+            return DirectoryEntry(
+                ordinaryParentPath: ordinaryDirectoryPath,
+                name: parsed.decodedName,
+                isDirectory: parsed.isDirectory,
+                metadata: classifiedMetadata,
+                nativeName: nativeName
+            )
+        }
+        return DirectoryEntry(url: url, metadata: classifiedMetadata, nativeName: nativeName)
     }
 
     private static func parsedName(

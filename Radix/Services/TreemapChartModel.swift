@@ -35,13 +35,28 @@ final class TreemapChartModel: ObservableObject {
     @Published private var renderState = TreemapChartRenderState()
     @Published private(set) var layoutReadiness = ChartLayoutReadiness()
 
+    /// How long a new size has to hold before the tiles are laid out again.
+    private static let resizeSettleDelay: Duration = .milliseconds(120)
+    /// How long the tiles stretch at most while the size keeps changing.
+    private static let resizeRefreshInterval: Duration = .milliseconds(250)
+
     private let layoutService: any TreemapLayouting
+    private let sleep: (Duration) async throws -> Void
+    private let now: () -> ContinuousClock.Instant
+    /// When the tiles have to follow a resize that is still in progress.
+    private var resizeRefreshDeadline: ContinuousClock.Instant?
     private let layoutRequests = ChartLayoutRequestCoordinator<TreemapChartLayout>()
     private var spatialSelectionCache = TreemapSpatialSelectionCache()
     private var discardPileOverlayCache = DiscardPileVisualizationOverlayCache()
 
-    init(layoutService: any TreemapLayouting = TreemapLayoutService()) {
+    init(
+        layoutService: any TreemapLayouting = TreemapLayoutService(),
+        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: @escaping () -> ContinuousClock.Instant = { .now }
+    ) {
         self.layoutService = layoutService
+        self.sleep = sleep
+        self.now = now
     }
 
     var renderedLayout: TreemapChartLayout { renderState.layout }
@@ -124,6 +139,22 @@ final class TreemapChartModel: ObservableObject {
         size: CGSize,
         layoutID: String
     ) async -> Bool {
+        var finishesWhenCancelled = false
+        // Only the size changed. The current tiles stretch to fit meanwhile, so
+        // a resize in progress doesn't pay for a layout and a second redraw each time.
+        if layoutReadiness.renderedLayoutID == layoutID {
+            let start = now()
+            let deadline = resizeRefreshDeadline ?? start + Self.resizeRefreshInterval
+            resizeRefreshDeadline = deadline
+            let timeLeft = max(.zero, deadline - start)
+            try? await sleep(min(Self.resizeSettleDelay, timeLeft))
+            guard !Task.isCancelled else { return false }
+            // The next size cancels this call, probably before a large layout is done.
+            // Without an end, the tiles would never follow a fast resize.
+            finishesWhenCancelled = timeLeft < Self.resizeSettleDelay
+        }
+        resizeRefreshDeadline = nil
+
         let request = layoutRequests.start { [layoutService] in
             try await layoutService.layout(
                 in: treeStore,
@@ -135,6 +166,13 @@ final class TreemapChartModel: ObservableObject {
         setHoveredSegmentID(nil)
         layoutReadiness.start()
 
+        if finishesWhenCancelled {
+            return await Task { await finish(request, layoutID: layoutID) }.value
+        }
+        return await finish(request, layoutID: layoutID)
+    }
+
+    private func finish(_ request: ChartLayoutRequest<TreemapChartLayout>, layoutID: String) async -> Bool {
         guard let outcome = await layoutRequests.outcome(for: request),
               let layout = layoutReadiness.finish(outcome, layoutID: layoutID) else {
             return false

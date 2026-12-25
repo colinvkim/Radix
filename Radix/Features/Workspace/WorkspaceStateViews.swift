@@ -60,16 +60,7 @@ struct ScanningWorkspaceState: View {
                     ProgressView(value: progress.metrics.progressFraction, total: 1)
                         .frame(width: 260)
 
-                    Text(progressPercentageText)
-                        .contentTransition(
-                            .numericText(value: Double(progress.metrics.progressPercentage))
-                        )
-                        .animation(
-                            .easeOut(duration: 0.2),
-                            value: progress.metrics.progressPercentage
-                        )
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    RollingDigitsText(text: progressPercentageText, weight: .semibold)
                 }
             }
 
@@ -108,11 +99,7 @@ struct ScanningWorkspaceState: View {
                     isFinalizing: progress.metrics.isFinalizing
                 )
 
-                Text(itemCountText)
-                    .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.2), value: itemCounts)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                RollingDigitsText(text: itemCountText)
             }
 
             Button("Stop Scan") {

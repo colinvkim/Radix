@@ -299,27 +299,11 @@ nonisolated struct DiscardPileVisualizationOverlay: Equatable, Sendable {
         renderedAggregateContainerNodeIDs: Set<FileNodeRecord.ID>,
         treeStore: any DiskMapTreeReading
     ) -> Set<FileNodeRecord.ID> {
-        var containingNodeIDs = Set<FileNodeRecord.ID>()
-        containingNodeIDs.reserveCapacity(sourceRootNodeIDs.count)
-        for sourceRootNodeID in sourceRootNodeIDs {
-            guard treeStore.node(id: sourceRootNodeID) != nil,
-                  !renderedNodeIDs.contains(sourceRootNodeID) else {
-                continue
-            }
-
-            var candidateID = treeStore.parentID(of: sourceRootNodeID)
-            while let currentID = candidateID {
-                if renderedNodeIDs.contains(currentID)
-                    || renderedAggregateContainerNodeIDs.contains(currentID) {
-                    if !renderedMemberNodeIDs.contains(currentID) {
-                        containingNodeIDs.insert(currentID)
-                    }
-                    break
-                }
-                candidateID = treeStore.parentID(of: currentID)
-            }
-        }
-        return containingNodeIDs
+        treeStore.nearestContainerIDs(
+            of: sourceRootNodeIDs,
+            excluding: renderedNodeIDs,
+            in: renderedNodeIDs.union(renderedAggregateContainerNodeIDs)
+        ).subtracting(renderedMemberNodeIDs)
     }
 }
 

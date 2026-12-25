@@ -203,9 +203,9 @@ final class FileBrowserModel: ObservableObject {
               previousSnapshotID != nextSnapshotID else { return }
 
         searchIndexPruneTask?.cancel()
-        searchIndexPruneTask = Task { [searchService] in
+        searchIndexPruneTask = Task { [searchService, fileTreeStore] in
             guard !Task.isCancelled else { return }
-            await searchService.pruneIndexes(keeping: nextSnapshotID)
+            await searchService.pruneIndexes(keeping: fileTreeStore)
         }
     }
 
