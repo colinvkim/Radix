@@ -13,11 +13,11 @@ nonisolated struct ScanComparisonMatch: Sendable {
     /// Pairs whose allocated size differs once shared blocks have the same owner.
     let resized: [(before: FileTreeNodeIndex, after: FileTreeNodeIndex)]
 
-    private let beforeSizes: [Int64]
-    private let afterSizes: [Int64]
+    private let before: Side
+    private let after: Side
 
-    func beforeAllocatedSize(at index: FileTreeNodeIndex) -> Int64 { beforeSizes[Int(index.rawValue)] }
-    func afterAllocatedSize(at index: FileTreeNodeIndex) -> Int64 { afterSizes[Int(index.rawValue)] }
+    func beforeAllocatedSize(at index: FileTreeNodeIndex) -> Int64 { before.size(of: index) }
+    func afterAllocatedSize(at index: FileTreeNodeIndex) -> Int64 { after.size(of: index) }
 
     init(before: FileTreeStore, after: FileTreeStore) async throws {
         let cancellation = ParallelCancellation()
@@ -31,19 +31,30 @@ nonisolated struct ScanComparisonMatch: Sendable {
     private init(before: FileTreeStore, after: FileTreeStore, cancellation: ParallelCancellation) throws {
         var (beforeSide, afterSide) = try Side.matched(before, after, cancellation: cancellation)
         try Self.settleSharedAllocations(&beforeSide, &afterSide, cancellation: cancellation)
+        (self.before, self.after) = (beforeSide, afterSide)
 
-        var resized: [(before: FileTreeNodeIndex, after: FileTreeNodeIndex)] = []
-        for (position, index) in beforeSide.order.enumerated() {
-            if position.isMultiple(of: 65_536) { try cancellation.check() }
-            guard let counterpart = beforeSide.counterpart(of: index),
-                  beforeSide.size(of: index) != afterSide.size(of: counterpart) else { continue }
-            resized.append((index, counterpart))
+        removed = try beforeSide.unmatched(cancellation: cancellation)
+        added = try afterSide.unmatched(cancellation: cancellation)
+        resized = try Side.mapChunks(of: beforeSide.order, cancellation: cancellation) { [beforeSide, afterSide] indices in
+            indices.compactMap { index -> (before: FileTreeNodeIndex, after: FileTreeNodeIndex)? in
+                guard let counterpart = beforeSide.counterpart(of: index),
+                      beforeSide.size(of: index) != afterSide.size(of: counterpart) else { return nil }
+                return (index, counterpart)
+            }
+        }.flatMap { $0 }
+    }
+
+    /// Every node of both snapshots whose path contains that of an added or removed
+    /// node, except the root of the scan.
+    func parentsOfAddedAndRemoved() -> [(before: FileTreeNodeIndex, after: FileTreeNodeIndex)] {
+        var pairs = before.pathAncestors(of: removed).compactMap { index in
+            before.counterpart(of: index).map { (before: index, after: $0) }
         }
-        self.removed = beforeSide.unmatched
-        self.added = afterSide.unmatched
-        self.resized = resized
-        self.beforeSizes = beforeSide.sizes
-        self.afterSizes = afterSide.sizes
+        let known = Set(pairs.map(\.after))
+        for index in after.pathAncestors(of: added) where !known.contains(index) {
+            if let counterpart = after.counterpart(of: index) { pairs.append((counterpart, index)) }
+        }
+        return pairs
     }
 }
 
@@ -54,24 +65,35 @@ private nonisolated struct CloneMember: Sendable {
     let identity: CloneIdentity
 }
 
-private nonisolated struct Side {
+private nonisolated struct Side: Sendable {
+    private enum Location: UInt8 {
+        /// The root, a node outside of it, or a synthetic one, which has no path.
+        case notComparable
+        /// The path is that of the parent in the tree, a "/", and one more component.
+        case belowParent
+        case elsewhere
+    }
+
     private static let noNode = UInt32.max
-    private static let unresolved = UInt32.max - 1
     private static let nodeCountPerChunk = 16_384
 
     let store: FileTreeStore
+    /// Parents before children, and each node followed by everything below it.
     let order: [FileTreeNodeIndex]
-    /// Offsets in the other tree, by node offset in this one.
-    private(set) var counterparts: [UInt32]
-    private(set) var sizes: [Int64]
-    /// Comparable nodes the other tree lacks, in traversal order.
-    private(set) var unmatched: [FileTreeNodeIndex] = []
+    /// By position in `order`, the position after everything below the node.
+    private let ends: [UInt32]
+    /// By node offset, like the following ones: the position in `order`.
+    private let positions: [UInt32]
+    private var locations: [Location]
+    /// Offsets in the other tree.
+    private var counterparts: [UInt32]
+    private var sizes: [Int64]
+    private(set) var hasNodesElsewhere = false
     private(set) var hardLinkIdentities = Set<FileIdentity>()
-    private(set) var cloneMembers: [CloneMember] = []
-    private var pathParents: [UInt32] = []
+    fileprivate var cloneMembers: [CloneMember] = []
 
     private struct Chunk: Sendable {
-        var unmatched: [FileTreeNodeIndex] = []
+        var hasNodesElsewhere = false
         var hardLinkIdentities = Set<FileIdentity>()
         var cloneMembers: [CloneMember] = []
 
@@ -86,11 +108,74 @@ private nonisolated struct Side {
         }
     }
 
-    private init(store: FileTreeStore) {
+    private init(store: FileTreeStore, cancellation: ParallelCancellation) throws {
+        let order = store.indexedNodeIndices()
+        let (positions, ends) = Self.preorder(order, in: store)
+        var locations = Array(repeating: Location.notComparable, count: store.nodeIndexUpperBound)
+        var sizes = Array(repeating: Int64(0), count: store.nodeIndexUpperBound)
+
+        let chunks = try locations.withUnsafeMutableBufferPointer { locations in
+            try sizes.withUnsafeMutableBufferPointer { sizes in
+                nonisolated(unsafe) let (locations, sizes) = (locations, sizes)
+                return try Self.mapRecords(of: store, order, cancellation: cancellation) { positions, records in
+                    var chunk = Chunk()
+                    // Every node but the root is the child of one folder.
+                    for folder in positions where ends[folder] > folder + 1 {
+                        let parentID = records[folder].id
+                        let isInScan = !records[folder].pointee.isSynthetic
+                            && (parentID == store.rootID
+                                || ScanComparisonService.isBelowRoot(parentID, rootID: store.rootID))
+                        var child = folder + 1
+                        while child < ends[folder] {
+                            let (node, index) = (records[child], order[child])
+                            child = Int(ends[child])
+                            sizes[Int(index.rawValue)] = node.pointee.allocatedSize
+                            let location: Location = if node.pointee.isSynthetic {
+                                .notComparable
+                            } else if isInScan, node.isRightBelow(parentID) {
+                                .belowParent
+                            } else if ScanComparisonService.isBelowRoot(node.id, rootID: store.rootID) {
+                                .elsewhere
+                            } else {
+                                .notComparable
+                            }
+                            guard location != .notComparable else { continue }
+                            locations[Int(index.rawValue)] = location
+                            if location == .elsewhere { chunk.hasNodesElsewhere = true }
+                            chunk.include(node, at: index)
+                        }
+                    }
+                    return chunk
+                }
+            }
+        }
         self.store = store
-        self.order = store.indexedNodeIndices()
-        self.counterparts = Array(repeating: Self.noNode, count: store.nodeIndexUpperBound)
-        self.sizes = Array(repeating: 0, count: store.nodeIndexUpperBound)
+        self.order = order
+        self.positions = positions
+        self.ends = ends
+        self.locations = locations
+        self.sizes = sizes
+        counterparts = Array(repeating: Self.noNode, count: store.nodeIndexUpperBound)
+        cloneMembers = chunks.flatMap(\.cloneMembers)
+        for chunk in chunks {
+            hasNodesElsewhere = hasNodesElsewhere || chunk.hasNodesElsewhere
+            hardLinkIdentities.formUnion(chunk.hardLinkIdentities)
+        }
+    }
+
+    private static func preorder(
+        _ order: [FileTreeNodeIndex],
+        in store: FileTreeStore
+    ) -> (positions: [UInt32], ends: [UInt32]) {
+        var positions = Array(repeating: UInt32(0), count: store.nodeIndexUpperBound)
+        for (position, index) in order.enumerated() { positions[Int(index.rawValue)] = UInt32(position) }
+        var ends = Array(1..<UInt32(order.count + 1))
+        for (position, index) in order.enumerated().reversed() {
+            guard let parent = store.parentIndex(of: index) else { continue }
+            let parentPosition = Int(positions[Int(parent.rawValue)])
+            ends[parentPosition] = max(ends[parentPosition], ends[position])
+        }
+        return (positions, ends)
     }
 
     static func matched(
@@ -98,122 +183,139 @@ private nonisolated struct Side {
         _ after: FileTreeStore,
         cancellation: ParallelCancellation
     ) throws -> (before: Side, after: Side) {
-        var beforeSide = Side(store: before)
-        var afterSide = Side(store: after)
-        let sharesRoot = before.rootID == after.rootID
-
-        // An ID occurs once per tree, so no two iterations write the same slot.
-        try beforeSide.scan(counterpartsOfOther: &afterSide.counterparts, cancellation: cancellation) {
-            node, expected in
-            // Unchanged stretches of two trees usually sit in the same order, and
-            // comparing one ID is much cheaper than hashing it.
-            var movedID: String?
-            if !sharesRoot {
-                guard let path = ScanComparisonService.relativePath(for: node.id, rootID: before.rootID) else {
-                    return nil
+        var beforeSide = try Side(store: before, cancellation: cancellation)
+        var afterSide = try Side(store: after, cancellation: cancellation)
+        let matching = Matching(before: beforeSide, after: afterSide)
+        try beforeSide.counterparts.withUnsafeMutableBufferPointer { beforeCounterparts in
+            try afterSide.counterparts.withUnsafeMutableBufferPointer { afterCounterparts in
+                // An ID occurs once per tree, so no two threads write the same slot.
+                nonisolated(unsafe) let counterparts = (before: beforeCounterparts, after: afterCounterparts)
+                try matching.run(cancellation: cancellation) { before, after in
+                    counterparts.before[Int(before.rawValue)] = after.rawValue
+                    counterparts.after[Int(after.rawValue)] = before.rawValue
                 }
-                movedID = ScanComparisonService.nodeID(for: path, rootID: after.rootID)
+                guard matching.before.hasNodesElsewhere || matching.after.hasNodesElsewhere else { return }
+                // Some paths do not follow the tree, so a node can be missing from the
+                // folder with the same path and still exist.
+                _ = try mapChunks(of: matching.before.order, cancellation: cancellation) { indices in
+                    for index in indices where counterparts.before[Int(index.rawValue)] == noNode
+                        && matching.before.isComparable(index) {
+                        guard let match = matching.before.node(index, matching.lookUp) else { continue }
+                        counterparts.before[Int(index.rawValue)] = match.rawValue
+                        counterparts.after[Int(match.rawValue)] = index.rawValue
+                    }
+                }
             }
-            let match: FileTreeNodeIndex
-            if let expected, after.withNode(at: expected, { other in
-                movedID.map(other.hasID) ?? other.hasSameID(as: node)
-            }) == true {
-                match = expected
-            } else if let found = after.nodeIndex(id: movedID ?? node.id) {
-                match = found
-            } else {
-                return nil
-            }
-            return after.withNode(at: match, \.pointee.isSynthetic) == false ? match : nil
         }
-        try afterSide.scan(cancellation: cancellation)
         return (beforeSide, afterSide)
     }
 
-    /// Finds each comparable node's counterpart and gathers what later steps need.
-    private mutating func scan(
-        counterpartsOfOther: inout [UInt32],
+    /// Follows both trees from folder to folder, so that only names need comparing.
+    private struct Matching: Sendable {
+        /// Positions of folders that match.
+        private typealias Folders = (before: Int, after: Int)
+        /// How many names to try before looking for a node by its ID.
+        private static let maximumSkipCount = 4
+
+        let before: Side
+        let after: Side
+
+        func run(
+            cancellation: ParallelCancellation,
+            _ didMatch: @Sendable (_ before: FileTreeNodeIndex, _ after: FileTreeNodeIndex) -> Void
+        ) throws {
+            guard !before.order.isEmpty, !after.order.isEmpty else { return }
+            try before.store.withRecords(at: before.order) { beforeRecords in
+                try after.store.withRecords(at: after.order) { afterRecords in
+                    let records = (before: beforeRecords, after: afterRecords)
+                    var folders: [Folders] = [(0, 0)]
+                    while !folders.isEmpty {
+                        folders = try ParallelWork.mapRanges(
+                            of: folders.count, size: 512, cancellation: cancellation
+                        ) { [folders] range in
+                            var next: [Folders] = []
+                            for folder in folders[range] { matchChildren(of: folder, in: records, next: &next, didMatch) }
+                            return next
+                        }.flatMap { $0 }
+                    }
+                }
+            }
+        }
+
+        private func matchChildren(
+            of folders: Folders,
+            in records: (before: FileNodeRecords, after: FileNodeRecords),
+            next: inout [Folders],
+            _ didMatch: (FileTreeNodeIndex, FileTreeNodeIndex) -> Void
+        ) {
+            let nameStarts = (
+                before: records.before[folders.before].childNameStart,
+                after: records.after[folders.after].childNameStart
+            )
+            // Unchanged stretches of both lists are in the same order.
+            var expected = folders.after + 1
+            let candidatesEnd = Int(after.ends[folders.after])
+            var position = folders.before + 1
+            while position < before.ends[folders.before] {
+                let (child, index) = (position, before.order[position])
+                position = Int(before.ends[child])
+                guard before.locations[Int(index.rawValue)] == .belowParent else { continue }
+                let node = records.before[child]
+
+                var match: Int?
+                node.withLastPathComponent(from: nameStarts.before) { name in
+                    var candidate = expected
+                    for _ in 0..<Self.maximumSkipCount where candidate < candidatesEnd {
+                        let next = Int(after.ends[candidate])
+                        if after.locations[Int(after.order[candidate].rawValue)] == .belowParent,
+                           records.after[candidate].withLastPathComponent(from: nameStarts.after, { other in
+                               other.count == name.count
+                                   && memcmp(other.baseAddress!, name.baseAddress!, name.count) == 0
+                           }) {
+                            match = candidate
+                            expected = next
+                            return
+                        }
+                        candidate = next
+                    }
+                }
+                guard let match = match ?? lookUp(node).map({ Int(after.positions[Int($0.rawValue)]) }) else { continue }
+                didMatch(index, after.order[match])
+                if before.ends[child] > child + 1, after.ends[match] > match + 1 { next.append((child, match)) }
+            }
+        }
+
+        /// The comparable node with the same path below the root.
+        func lookUp(_ node: UnsafePointer<FileNodeRecord>) -> FileTreeNodeIndex? {
+            var id = node.id
+            if before.store.rootID != after.store.rootID {
+                guard let path = ScanComparisonService.relativePath(for: id, rootID: before.store.rootID) else { return nil }
+                id = ScanComparisonService.nodeID(for: path, rootID: after.store.rootID)
+            }
+            return after.store.nodeIndex(id: id).flatMap { after.isComparable($0) ? $0 : nil }
+        }
+    }
+
+    private static func mapRecords<Value: Sendable>(
+        of store: FileTreeStore,
+        _ order: [FileTreeNodeIndex],
         cancellation: ParallelCancellation,
-        match: @Sendable (_ node: UnsafePointer<FileNodeRecord>, _ expected: FileTreeNodeIndex?) -> FileTreeNodeIndex?
-    ) throws {
-        let (store, order, rootID) = (store, order, store.rootID)
-        let chunks = try counterparts.withUnsafeMutableBufferPointer { counterparts in
-            try counterpartsOfOther.withUnsafeMutableBufferPointer { others in
-                try sizes.withUnsafeMutableBufferPointer { sizes in
-                    nonisolated(unsafe) let (counterparts, others, sizes) = (counterparts, others, sizes)
-                    return try Self.mapChunks(of: order, cancellation: cancellation) { indices in
-                        var chunk = Chunk()
-                        var expected: FileTreeNodeIndex?
-                        for index in indices {
-                            store.withNode(at: index) { node in
-                                sizes[Int(index.rawValue)] = node.pointee.allocatedSize
-                                guard Self.isComparable(node, rootID: rootID) else { return }
-                                chunk.include(node, at: index)
-                                guard let counterpart = match(node, expected) else {
-                                    chunk.unmatched.append(index)
-                                    return
-                                }
-                                counterparts[Int(index.rawValue)] = counterpart.rawValue
-                                others[Int(counterpart.rawValue)] = index.rawValue
-                                expected = FileTreeNodeIndex(rawValue: counterpart.rawValue + 1)
-                            }
-                        }
-                        return chunk
-                    }
-                }
+        _ body: @Sendable (_ positions: Range<Int>, FileNodeRecords) throws -> Value
+    ) throws -> [Value] {
+        try store.withRecords(at: order) { records in
+            try ParallelWork.mapRanges(of: order.count, size: nodeCountPerChunk, cancellation: cancellation) {
+                try body($0, records)
             }
         }
-        merge(chunks)
     }
 
-    /// Scans the tree whose counterparts the other tree's scan already filled in.
-    private mutating func scan(cancellation: ParallelCancellation) throws {
-        let (store, order, counterparts, rootID) = (store, order, counterparts, store.rootID)
-        let chunks = try sizes.withUnsafeMutableBufferPointer { sizes in
-            nonisolated(unsafe) let sizes = sizes
-            return try Self.mapChunks(of: order, cancellation: cancellation) { indices in
-                var chunk = Chunk()
-                for index in indices {
-                    store.withNode(at: index) { node in
-                        sizes[Int(index.rawValue)] = node.pointee.allocatedSize
-                        guard Self.isComparable(node, rootID: rootID) else { return }
-                        chunk.include(node, at: index)
-                        if counterparts[Int(index.rawValue)] == Self.noNode {
-                            chunk.unmatched.append(index)
-                        }
-                    }
-                }
-                return chunk
-            }
-        }
-        merge(chunks)
-    }
-
-    private mutating func merge(_ chunks: [Chunk]) {
-        unmatched = chunks.flatMap(\.unmatched)
-        cloneMembers = chunks.flatMap(\.cloneMembers)
-        for chunk in chunks { hardLinkIdentities.formUnion(chunk.hardLinkIdentities) }
-    }
-
-    private static func isComparable(_ node: UnsafePointer<FileNodeRecord>, rootID: String) -> Bool {
-        guard !node.pointee.isSynthetic else { return false }
-        if let parentID = node.sharedParentID,
-           parentID == rootID || ScanComparisonService.isBelowRoot(parentID, rootID: rootID) {
-            return true
-        }
-        return ScanComparisonService.isBelowRoot(node.id, rootID: rootID)
-    }
-
-    private static func mapChunks<Value: Sendable>(
+    static func mapChunks<Value: Sendable>(
         of indices: [FileTreeNodeIndex],
         cancellation: ParallelCancellation,
         _ body: @Sendable (ArraySlice<FileTreeNodeIndex>) throws -> Value
     ) throws -> [Value] {
-        try ParallelWork.map(
-            count: (indices.count + nodeCountPerChunk - 1) / nodeCountPerChunk, cancellation: cancellation
-        ) { chunk in
-            let start = chunk * nodeCountPerChunk
-            return try body(indices[start..<min(start + nodeCountPerChunk, indices.count)])
+        try ParallelWork.mapRanges(of: indices.count, size: nodeCountPerChunk, cancellation: cancellation) {
+            try body(indices[$0])
         }
     }
 
@@ -234,9 +336,21 @@ private nonisolated struct Side {
         sizes[Int(index.rawValue)]
     }
 
+    func isComparable(_ index: FileTreeNodeIndex) -> Bool {
+        locations[Int(index.rawValue)] != .notComparable
+    }
+
+    /// Comparable nodes the other tree lacks, in traversal order.
+    func unmatched(cancellation: ParallelCancellation) throws -> [FileTreeNodeIndex] {
+        try Self.mapChunks(of: order, cancellation: cancellation) { indices in
+            indices.filter { counterparts[Int($0.rawValue)] == Self.noNode && isComparable($0) }
+        }.flatMap { $0 }
+    }
+
     /// The first path in sort order. Every candidate shares the root prefix, so
     /// comparing IDs orders relative paths.
-    func firstByPath(_ indices: some Sequence<FileTreeNodeIndex>) -> FileTreeNodeIndex? {
+    func firstByPath(_ indices: some Collection<FileTreeNodeIndex>) -> FileTreeNodeIndex? {
+        guard indices.count > 1 else { return indices.first }
         var first: (index: FileTreeNodeIndex, id: String)?
         for index in indices {
             let id = node(index, \.id)
@@ -251,15 +365,13 @@ private nonisolated struct Side {
         cancellation: ParallelCancellation
     ) throws -> [FileIdentity: [FileTreeNodeIndex]] {
         guard !identities.isEmpty else { return [:] }
-        let (store, rootID, filter) = (store, store.rootID, FileIdentityFilter(identities))
-        let chunks = try Self.mapChunks(of: order, cancellation: cancellation) { indices in
-            indices.compactMap { index -> (FileIdentity, FileTreeNodeIndex)? in
-                store.withNode(at: index) { node in
-                    guard node.isRealFile, filter.mayContainIdentity(of: node),
-                          let identity = node.fileIdentity, identities.contains(identity),
-                          Self.isComparable(node, rootID: rootID) else { return nil }
-                    return (identity, index)
-                } ?? nil
+        let filter = FileIdentityFilter(identities)
+        let chunks = try Self.mapRecords(of: store, order, cancellation: cancellation) { positions, records in
+            positions.compactMap { position -> (FileIdentity, FileTreeNodeIndex)? in
+                let (node, index) = (records[position], order[position])
+                guard node.isRealFile, filter.mayContainIdentity(of: node), isComparable(index),
+                      let identity = node.fileIdentity, identities.contains(identity) else { return nil }
+                return (identity, index)
             }
         }
         var files: [FileIdentity: [FileTreeNodeIndex]] = [:]
@@ -270,6 +382,12 @@ private nonisolated struct Side {
     }
 
     // MARK: Moving shared blocks
+
+    /// Groups are settled in the order of the tree, which matters if the links of one
+    /// file claim to belong to different groups.
+    mutating func sortCloneMembers() {
+        cloneMembers.sort { [positions] in positions[Int($0.index.rawValue)] < positions[Int($1.index.rawValue)] }
+    }
 
     /// Replaces the sizes of one ownership group, unless that would change its
     /// total. Then an opaque or out-of-scope owner holds the difference, and
@@ -298,31 +416,34 @@ private nonisolated struct Side {
 
     /// The nearest comparable node whose path contains `index`, excluding the
     /// root. This is the tree parent except around explicitly located nodes.
-    private mutating func pathParent(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
-        if pathParents.isEmpty {
-            pathParents = Array(repeating: Self.unresolved, count: sizes.count)
+    private func pathParent(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
+        switch locations[Int(index.rawValue)] {
+        case .belowParent:
+            return store.parentIndex(of: index).flatMap { isComparable($0) ? $0 : nil }
+        case .notComparable, .elsewhere:
+            var path = Substring(node(index, \.id))
+            while let slash = path.utf8.lastIndex(of: UInt8(ascii: "/")) {
+                path = path[..<slash]
+                guard ScanComparisonService.isBelowRoot(path, rootID: store.rootID) else { return nil }
+                if let found = store.nodeIndex(id: String(path)), isComparable(found) { return found }
+            }
+            return nil
         }
-        let offset = Int(index.rawValue)
-        if pathParents[offset] == Self.unresolved {
-            pathParents[offset] = resolvePathParent(of: index)?.rawValue ?? Self.noNode
-        }
-        return pathParents[offset] == Self.noNode ? nil : FileTreeNodeIndex(rawValue: pathParents[offset])
     }
 
-    private func resolvePathParent(of index: FileTreeNodeIndex) -> FileTreeNodeIndex? {
-        var path = Substring(node(index, \.id))
-        while let slash = path.utf8.lastIndex(of: UInt8(ascii: "/")) {
-            path = path[..<slash]
-            guard ScanComparisonService.isBelowRoot(path, rootID: store.rootID) else { return nil }
-            if let treeParent = store.parentIndex(of: index),
-               node(treeParent, { !$0.pointee.isSynthetic && $0.id == path }) {
-                return treeParent
-            }
-            if let found = store.nodeIndex(id: String(path)), !node(found, \.pointee.isSynthetic) {
-                return found
+    /// All comparable nodes whose path contains one of `indices`, each once.
+    func pathAncestors(of indices: [FileTreeNodeIndex]) -> [FileTreeNodeIndex] {
+        var ancestors: [FileTreeNodeIndex] = []
+        var isKnown = Array(repeating: false, count: locations.count)
+        for index in indices {
+            var cursor = pathParent(of: index)
+            while let ancestor = cursor, !isKnown[Int(ancestor.rawValue)] {
+                isKnown[Int(ancestor.rawValue)] = true
+                ancestors.append(ancestor)
+                cursor = pathParent(of: ancestor)
             }
         }
-        return nil
+        return ancestors
     }
 }
 
@@ -383,7 +504,10 @@ private nonisolated extension ScanComparisonMatch {
         owners: (before: HardLinkOwners, after: HardLinkOwners),
         cancellation: ParallelCancellation
     ) throws {
+        try removeUnchangedCloneGroups(&before, &after, owners: owners, cancellation: cancellation)
         guard !before.cloneMembers.isEmpty || !after.cloneMembers.isEmpty else { return }
+        before.sortCloneMembers()
+        after.sortCloneMembers()
         let groups = CloneGroups(before: before, after: after, owners: owners)
 
         // Clone metadata disappears when only one full-clone member remains, so a
@@ -425,6 +549,53 @@ private nonisolated extension ScanComparisonMatch {
                 settleCloneGroup(afterPaths, owner: afterOwner, in: &after)
             }
         }
+    }
+
+    /// A group with the same members and sizes in both snapshots would get the same
+    /// owner in both, which makes no difference. That is true for nearly all of them.
+    static func removeUnchangedCloneGroups(
+        _ before: inout Side,
+        _ after: inout Side,
+        owners: (before: HardLinkOwners, after: HardLinkOwners),
+        cancellation: ParallelCancellation
+    ) throws {
+        guard !before.hasNodesElsewhere, !after.hasNodesElsewhere else { return }
+        let hardLinks = owners.before.isEmpty && owners.after.isEmpty
+            ? nil
+            : FileIdentityFilter([owners.before.keys, owners.after.keys].joined())
+
+        func changedGroups(in side: Side, comparedWith other: Side) throws -> Set<CloneIdentity> {
+            let members = side.cloneMembers
+            return try ParallelWork.mapRanges(of: members.count, size: 8_192, cancellation: cancellation) { range in
+                var changed = Set<CloneIdentity>()
+                for member in members[range] {
+                    let isUnchanged = side.counterpart(of: member.index).map { counterpart in
+                        side.size(of: member.index) == other.size(of: counterpart)
+                            && side.node(member.index) { node in
+                                other.node(counterpart) { otherNode in
+                                    otherNode.isRealFile
+                                        && otherNode.cloneIdentity == member.identity
+                                        && otherNode.pointee.unduplicatedAllocatedSize == node.pointee.unduplicatedAllocatedSize
+                                        && otherNode.pointee.dataAllocatedSize == node.pointee.dataAllocatedSize
+                                        && hardLinks?.mayContainIdentity(of: node) != true
+                                        && hardLinks?.mayContainIdentity(of: otherNode) != true
+                                }
+                            }
+                    } ?? false
+                    if !isUnchanged { changed.insert(member.identity) }
+                }
+                return changed
+            }.reduce(into: []) { $0.formUnion($1) }
+        }
+
+        let changed = try changedGroups(in: before, comparedWith: after)
+            .union(changedGroups(in: after, comparedWith: before))
+        func removeUnchanged(from members: inout [CloneMember]) {
+            guard !changed.isEmpty else { return members = [] }
+            members.removeAll { !changed.contains($0.identity) }
+        }
+        removeUnchanged(from: &before.cloneMembers)
+        removeUnchanged(from: &after.cloneMembers)
     }
 
     static func withoutRepeats(_ group: ArraySlice<FileTreeNodeIndex>) -> ArraySlice<FileTreeNodeIndex> {
@@ -539,7 +710,7 @@ private nonisolated struct CloneGroups {
 
         let beforeGroups = before.cloneMembers.map { group(of: $0.identity) }
         // Most members stay in their group, which is quicker to confirm than to hash.
-        var positions = Array(repeating: Int32(-1), count: before.sizes.count)
+        var positions = Array(repeating: Int32(-1), count: before.store.nodeIndexUpperBound)
         for (position, member) in before.cloneMembers.enumerated() {
             positions[Int(member.index.rawValue)] = Int32(position)
         }
