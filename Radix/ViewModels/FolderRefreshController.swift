@@ -513,6 +513,6 @@ final class FolderRefreshController {
     }
 
     private nonisolated static func contains(_ path: String, in root: String) -> Bool {
-        path == root || path.hasPrefix(root == "/" ? root : root + "/")
+        FilePathContainment.remainder(of: path, below: root) != nil || path == root
     }
 }

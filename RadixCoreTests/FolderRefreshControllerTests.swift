@@ -684,6 +684,17 @@ struct FolderRefreshControllerTests {
         try await waitUntil { harness.requests == [downloads] }
     }
 
+    @Test
+    func noticesNamesThatStartWithACombiningMark() async throws {
+        let harness = FolderRefreshHarness()
+        harness.controller.update(snapshot: makeFolderRefreshSnapshot(), focusedNodeID: home, canRefresh: true)
+        try await waitUntil { harness.watcher.requests.count == 1 }
+        try await harness.watcher.emitAndWaitUntilProcessed([changedFile(home + "/\u{301}mark")])
+        try await waitUntil { harness.clock.pendingSleeps == 1 }
+        harness.clock.advance(by: .seconds(1))
+        try await waitUntil { harness.requests == [home] }
+    }
+
     /// A batch is sorted off the main actor, so its scan can end or be replaced meanwhile.
     @Test(arguments: [false, true])
     func batchInFlightNeverReachesTheNextSession(sameIdentity: Bool) async throws {
