@@ -24,7 +24,7 @@ Switch between **sunburst** and **treemap** views to understand how space is dis
 
 ### Browse and Search
 
-Use the sortable file browser to inspect items, search the current focus or the entire scan, and filter by item kind or allocated size. Preview files with Quick Look and navigate scans with breadcrumbs and back/forward navigation.
+Use the sortable file browser to inspect items, search the current focus or the entire scan, and filter by item kind or allocated size. Preview files with Quick Look and navigate scans from the window title, the map and back/forward navigation.
 
 ### Compare Scans Over Time
 

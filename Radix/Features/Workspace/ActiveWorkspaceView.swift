@@ -12,34 +12,25 @@ struct ActiveWorkspaceView: View {
     let showFreeSpaceInDiskMaps: Bool
     let discardPileRootNodeIDs: Set<FileNodeRecord.ID>
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
-    let fullDiskAccessStatus: FullDiskAccessStatus
+    @Binding var showsContents: Bool
     let actions: WorkspaceActions
 
+    @StateObject private var link = DiskMapLink()
+
     var body: some View {
-        VStack(spacing: 0) {
-            WorkspaceHeaderView(
-                navigation: navigation,
-                snapshot: snapshot,
-                focusNode: focusNode,
-                fullDiskAccessStatus: fullDiskAccessStatus,
-                actions: actions
-            )
-
-            Divider()
-
-            resizableWorkspacePanes
-        }
-        .onExitCommand {
-            actions.selectNodeImmediately(nil)
-        }
-    }
-
-    private var resizableWorkspacePanes: some View {
-        WorkspaceSplitView(topMinHeight: 260, bottomMinHeight: 200) {
+        WorkspaceSplitView(
+            topMinHeight: 260,
+            bottomMinHeight: 200,
+            collapsedBottomHeight: FileBrowserSearchFilterBar.height,
+            isBottomExpanded: $showsContents
+        ) {
             visualizationPane
         } bottom: {
             contentsPane
                 .focusSection()
+        }
+        .onExitCommand {
+            actions.selectNodeImmediately(nil)
         }
     }
 
@@ -68,10 +59,11 @@ struct ActiveWorkspaceView: View {
                     rootNode: visualizationInput.rootNode,
                     parentNode: visualizationParentNode(for: visualizationInput),
                     treeStore: visualizationInput.treeStore,
-                    activeTarget: scanState.selectedTarget,
                     focusedWorkspaceTarget: $focusedWorkspaceTarget,
+                    selectedNodeIDs: navigation.selectedNodeIDs,
                     selectedNodeID: navigation.selectedNodeID,
                     selectedAncestorIDs: navigation.selectedAncestorIDs,
+                    link: link,
                     depthLimit: maxRenderedDepth,
                     layoutID: visualizationPresentation.layoutID,
                     discardPileRootNodeIDs: visualizationPresentation.discardPileRootNodeIDs,
@@ -85,22 +77,32 @@ struct ActiveWorkspaceView: View {
                     onDiscardPileDragActiveChange: actions.setDiscardPileDragActive
                 )
             case .treemap:
-                TreemapChartView(
-                    rootNode: visualizationInput.rootNode,
-                    treeStore: visualizationInput.treeStore,
-                    activeTarget: scanState.selectedTarget,
-                    focusedWorkspaceTarget: $focusedWorkspaceTarget,
-                    selectedNodeID: navigation.selectedNodeID,
-                    depthLimit: maxRenderedDepth,
-                    layoutID: visualizationPresentation.layoutID,
-                    discardPileRootNodeIDs: visualizationPresentation.discardPileRootNodeIDs,
-                    movingToTrashRootNodeIDs: visualizationPresentation.movingToTrashRootNodeIDs,
-                    onSelect: actions.selectNode,
-                    onQuickLook: actions.quickLook,
-                    onZoom: actions.selectAndFocusNode,
-                    fileDragController: actions.fileDragController,
-                    onDiscardPileDragActiveChange: actions.setDiscardPileDragActive
-                )
+                VStack(spacing: 0) {
+                    TreemapReadoutBar(readout: .folder(
+                        visualizationInput.rootNode,
+                        in: visualizationInput.treeStore
+                    ))
+                    .padding(.horizontal, 20)
+                    .padding(.top, 4)
+
+                    TreemapChartView(
+                        rootNode: visualizationInput.rootNode,
+                        treeStore: visualizationInput.treeStore,
+                        activeTarget: scanState.selectedTarget,
+                        focusedWorkspaceTarget: $focusedWorkspaceTarget,
+                        selectedNodeID: navigation.selectedNodeID,
+                        link: link,
+                        depthLimit: maxRenderedDepth,
+                        layoutID: visualizationPresentation.layoutID,
+                        discardPileRootNodeIDs: visualizationPresentation.discardPileRootNodeIDs,
+                        movingToTrashRootNodeIDs: visualizationPresentation.movingToTrashRootNodeIDs,
+                        onSelect: actions.selectNode,
+                        onQuickLook: actions.quickLook,
+                        onZoom: actions.selectAndFocusNode,
+                        fileDragController: actions.fileDragController,
+                        onDiscardPileDragActiveChange: actions.setDiscardPileDragActive
+                    )
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,6 +113,8 @@ struct ActiveWorkspaceView: View {
             scanState: scanState,
             navigation: navigation,
             focusedWorkspaceTarget: $focusedWorkspaceTarget,
+            showsTable: $showsContents,
+            link: link,
             hiddenNodeIDs: movingToTrashRootNodeIDs,
             discardPileRootNodeIDs: discardPileRootNodeIDs,
             fileDragController: actions.fileDragController,

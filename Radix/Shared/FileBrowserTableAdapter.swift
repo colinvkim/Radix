@@ -1,10 +1,15 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
 struct FileBrowserTableAdapter: NSViewRepresentable {
     let presentation: BrowserPresentation
     let controller: FileDragController
+    let link: DiskMapLink
+    let treeStore: FileTreeStore?
+    /// A selection made in the map. The table scrolls to its row.
+    let mapSelectionID: FileNodeRecord.ID?
     let onDragActiveChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(adapter: self) }
@@ -19,8 +24,13 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
     }
 
     func updateNSView(_ view: AttachmentView, context: Context) {
+        let previousSelectionID = context.coordinator.adapter.mapSelectionID
         context.coordinator.adapter = self
-        DispatchQueue.main.async { view.attach?() }
+        let revealsSelection = mapSelectionID != nil && mapSelectionID != previousSelectionID
+        DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+            view.attach?()
+            coordinator?.updateLinkedRow(revealing: revealsSelection)
+        }
     }
 
     static func dismantleNSView(_ view: AttachmentView, coordinator: Coordinator) {
@@ -49,6 +59,9 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
         }()
         private var press: (event: NSEvent, row: Int, context: FileBrowserDisplayContext)?
         private var session: FileDragSession?
+        private let linkedRowHighlight = LinkedRowHighlightView()
+        private var trackingArea: NSTrackingArea?
+        private var observations: Set<AnyCancellable> = []
 
         init(adapter: FileBrowserTableAdapter) {
             self.adapter = adapter
@@ -67,6 +80,7 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
                         detach()
                         table = candidate
                         candidate.addGestureRecognizer(pan)
+                        connect(to: candidate)
                     }
                     refreshRowHeights(in: candidate)
                     return
@@ -103,9 +117,87 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
 
         func detach() {
             table?.removeGestureRecognizer(pan)
+            disconnect()
             table = nil
             press = nil
             laidOutContentContext = nil
+        }
+
+        // MARK: Link with the disk map
+
+        private func connect(to table: NSTableView) {
+            let trackingArea = NSTrackingArea(
+                rect: .zero,
+                options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited, .mouseMoved],
+                owner: self
+            )
+            table.addTrackingArea(trackingArea)
+            self.trackingArea = trackingArea
+
+            adapter.link.mapHover
+                .dropFirst()
+                .sink { [weak self] _ in self?.updateLinkedRow() }
+                .store(in: &observations)
+            if let clipView = table.enclosingScrollView?.contentView {
+                NotificationCenter.default
+                    .publisher(for: NSView.boundsDidChangeNotification, object: clipView)
+                    .sink { [weak self] _ in self?.updateListHoverAfterScrolling() }
+                    .store(in: &observations)
+            }
+            updateLinkedRow()
+        }
+
+        private func disconnect() {
+            observations.removeAll()
+            if let trackingArea { table?.removeTrackingArea(trackingArea) }
+            trackingArea = nil
+            linkedRowHighlight.removeFromSuperview()
+            adapter.link.setListHover(nil)
+        }
+
+        /// Marks the row that holds what the map points at. This moves one view behind the
+        /// rows, so pointing around the map never updates the table itself.
+        func updateLinkedRow(revealing: Bool = false) {
+            guard let table else { return }
+            if revealing, let id = adapter.mapSelectionID, let row = adapter.presentation.row(for: id) {
+                table.scrollRowToVisible(row)
+            }
+
+            guard let row = row(holding: adapter.link.mapHover.value), row < table.numberOfRows else {
+                linkedRowHighlight.removeFromSuperview()
+                return
+            }
+            if linkedRowHighlight.superview !== table {
+                table.addSubview(linkedRowHighlight, positioned: .below, relativeTo: nil)
+            }
+            linkedRowHighlight.frame = table.rect(ofRow: row).insetBy(dx: 10, dy: 0)
+        }
+
+        /// The row of an item, or of the closest folder in the table that contains it.
+        private func row(holding nodeID: FileNodeRecord.ID?) -> Int? {
+            var candidateID = nodeID
+            while let id = candidateID {
+                if let row = adapter.presentation.row(for: id) { return row }
+                candidateID = adapter.treeStore?.parentID(of: id)
+            }
+            return nil
+        }
+
+        @objc(mouseEntered:) func mouseEntered(with event: NSEvent) { updateListHover(at: event.locationInWindow) }
+        @objc(mouseMoved:) func mouseMoved(with event: NSEvent) { updateListHover(at: event.locationInWindow) }
+        @objc(mouseExited:) func mouseExited(with event: NSEvent) { adapter.link.setListHover(nil) }
+
+        private func updateListHoverAfterScrolling() {
+            guard adapter.link.listHover.value != nil, let window = table?.window else { return }
+            updateListHover(at: window.mouseLocationOutsideOfEventStream)
+        }
+
+        private func updateListHover(at locationInWindow: NSPoint) {
+            guard let table else { return }
+            let point = table.convert(locationInWindow, from: nil)
+            let row = table.visibleRect.contains(point) ? table.row(at: point) : -1
+            let nodes = adapter.presentation.nodes
+            adapter.link.setListHover(nodes.indices.contains(row) ? nodes[row].id : nil)
         }
 
         func gestureRecognizer(
@@ -207,4 +299,25 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
             completed?.end(at: screenPoint, operation: operation)
         }
     }
+}
+
+private final class LinkedRowHighlightView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerCurve = .continuous
+        autoresizingMask = [.width]
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        layer?.cornerRadius = min(bounds.height / 2, 8)
+        layer?.backgroundColor = NSColor.quaternaryLabelColor.cgColor
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

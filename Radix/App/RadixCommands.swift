@@ -10,6 +10,7 @@ struct RadixCommands: Commands {
     @FocusedValue(\.fileListFilterAction) private var fileListFilterAction
     @FocusedValue(\.isFileListSearchFieldFocused) private var isFileListSearchFieldFocused
     @FocusedValue(\.chartViewportAction) private var chartViewportAction
+    @FocusedValue(\.showsContents) private var showsContents
 
     var body: some Commands {
         let selectionIsInDiscardPile = appModel.selectionIsInDiscardPile
@@ -61,6 +62,16 @@ struct RadixCommands: Commands {
                 workspaceTour.stop()
             }
             .disabled(isWorkspaceWindowFocused != true || !workspaceTour.isActive)
+        }
+
+        CommandGroup(after: .sidebar) {
+            Button {
+                showsContents?.wrappedValue.toggle()
+            } label: {
+                Text(verbatim: WorkspaceContentsVisibility.title(isShown: showsContents?.wrappedValue == true))
+            }
+            .keyboardShortcut("l", modifiers: [.command, .control])
+            .disabled(!canUseWorkspaceCommands || scanState.snapshot == nil)
         }
 
         CommandGroup(after: .toolbar) {

@@ -49,6 +49,11 @@ final class SunburstChartModel: ObservableObject {
         renderState.segments
     }
 
+    /// Radius of the empty middle, as a fraction of the chart's radius.
+    var renderedCenterRadius: CGFloat {
+        renderState.centerRadius
+    }
+
     var hoveredSegmentID: SunburstSegment.ID? {
         renderState.hoveredSegmentID
     }
@@ -62,10 +67,30 @@ final class SunburstChartModel: ObservableObject {
     }
 
     func setHoveredSegmentID(_ segmentID: SunburstSegment.ID?) {
-        guard hoveredSegmentID != segmentID else { return }
+        guard hoveredSegmentID != segmentID || isHoveringListItem else { return }
         var nextState = renderState
         nextState.hoveredSegmentID = segmentID
+        nextState.isHoveringListItem = false
         renderState = nextState
+    }
+
+    /// Whether the pointer that hovers a segment is over the list, not over the map.
+    var isHoveringListItem: Bool { renderState.isHoveringListItem }
+
+    /// Highlights what stands for an item of the list: its own segment, or the one that
+    /// groups the items too small to draw.
+    func setHoveredListItem(_ nodeID: String?, in treeStore: DiskMapTreeStore) {
+        guard nodeID != nil || isHoveringListItem else { return }
+        let segmentID = nodeID.flatMap { renderState.segment(forListItem: $0, in: treeStore)?.id }
+        guard hoveredSegmentID != segmentID || isHoveringListItem != (segmentID != nil) else { return }
+        var nextState = renderState
+        nextState.hoveredSegmentID = segmentID
+        nextState.isHoveringListItem = segmentID != nil
+        renderState = nextState
+    }
+
+    func segment(nodeID: String?) -> SunburstSegment? {
+        nodeID.flatMap(renderState.segment(nodeID:))
     }
 
     func segment(at point: CGPoint, in size: CGSize) -> SunburstSegment? {
@@ -114,9 +139,12 @@ final class SunburstChartModel: ObservableObject {
 
     func selectionOverlaySegments(
         selectedNodeID: String?,
-        selectedAncestorIDs: Set<String>
+        selectedAncestorIDs: Set<String>,
+        selectedNodeIDs: Set<String> = [],
+        treeStore: DiskMapTreeStore? = nil
     ) -> [SunburstSelectionOverlaySegment] {
         let key = SunburstSelectionOverlayCacheKey(
+            selectedNodeIDs: selectedNodeIDs,
             selectedNodeID: selectedNodeID,
             selectedAncestorIDs: selectedAncestorIDs
         )
@@ -125,10 +153,17 @@ final class SunburstChartModel: ObservableObject {
             return selectionOverlayCache.segments
         }
 
-        let segments = selectionIndex.selectionOverlaySegments(
+        var segments = selectionIndex.selectionOverlaySegments(
             selectedNodeID: selectedNodeID,
             selectedAncestorIDs: selectedAncestorIDs
         )
+        var includedIDs = Set(segments.map(\.id))
+        for nodeID in selectedNodeIDs {
+            guard let treeStore,
+                  let segment = renderState.segment(forListItem: nodeID, in: treeStore),
+                  includedIDs.insert(segment.id).inserted else { continue }
+            segments.append(SunburstSelectionOverlaySegment(segment: segment, role: .selected))
+        }
         selectionOverlayCache = SunburstSelectionOverlayCacheEntry(
             key: key,
             segments: segments
@@ -178,6 +213,7 @@ final class SunburstChartModel: ObservableObject {
 }
 
 private struct SunburstSelectionOverlayCacheKey: Equatable {
+    let selectedNodeIDs: Set<String>
     let selectedNodeID: String?
     let selectedAncestorIDs: Set<String>
 }
@@ -204,8 +240,11 @@ struct SunburstSelectionOverlaySegment: Identifiable, Equatable, Sendable {
 private struct SunburstChartRenderState {
     let segments: [SunburstSegment]
     let colors: [Color]
+    let centerRadius: CGFloat
     var hoveredSegmentID: SunburstSegment.ID?
+    var isHoveringListItem = false
     let version: Int
+    private let groupedSegment: SunburstSegment?
 
     private let segmentIndex: SunburstSegmentIndex
     private let hitTestIndex: SunburstHitTestIndex
@@ -218,11 +257,24 @@ private struct SunburstChartRenderState {
     ) {
         self.segments = segments
         colors = segments.map { SunburstColorResolver.color(for: $0.colorToken) }
+        centerRadius = segments.first?.innerRadius ?? SunburstRings(levelCount: 1).centerRadius
         self.hoveredSegmentID = hoveredSegmentID
         self.version = version
         let segmentIndex = segmentIndex ?? SunburstSegmentIndex(segments: segments)
         self.segmentIndex = segmentIndex
         hitTestIndex = SunburstHitTestIndex(segmentIndex: segmentIndex)
+        groupedSegment = segmentIndex.segments(atDepth: 0).first(where: \.isAggregate)
+    }
+
+    func segment(nodeID: String) -> SunburstSegment? {
+        segmentIndex.segment(nodeID: nodeID)
+    }
+
+    func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> SunburstSegment? {
+        if let segment = segmentIndex.segment(nodeID: nodeID) { return segment }
+        guard let groupedSegment,
+              treeStore.isChild(nodeID, of: groupedSegment.containerNodeID) else { return nil }
+        return groupedSegment
     }
 
     var hoveredSegment: SunburstSegment? {

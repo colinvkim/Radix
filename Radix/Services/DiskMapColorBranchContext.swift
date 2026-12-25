@@ -5,72 +5,87 @@ nonisolated struct DiskMapColorBranch {
     let index: Int
 }
 
-/// Keeps global color positions while retaining lookup entries only for branches
-/// used by this layout. Focused layouts need just their containing root branch.
+/// Gives each item of the folder on screen its own color, so the list of its contents
+/// can serve as the map's legend.
+///
+/// An item asks for the color its ID hashes to and moves on to the next free one if
+/// another item has it. The largest items choose in the order of their IDs, not of their
+/// sizes, so they keep their colors when a rescan ranks them differently.
 nonisolated struct DiskMapColorBranchContext {
     private let indexByID: [String: Int]
-    private let focusedBranchID: String?
 
+    /// - Parameter visibleNodeIDs: The items drawn on their own, largest first.
     init(
-        in treeStore: some DiskMapTreeReading,
-        layoutRootID: String,
-        layoutRootChildren: [FileNodeRecord],
         visibleNodeIDs: some Sequence<String>,
         cancellationCheck: () throws -> Void
-    ) throws {
-        var retainedBranchIDs = Set<String>()
-        var focusedBranchID: String?
-        if layoutRootID == treeStore.rootID {
-            for id in visibleNodeIDs {
-                try cancellationCheck()
-                retainedBranchIDs.insert(id)
-            }
-        } else if visibleNodeIDs.contains(where: { _ in true }) {
-            let branchID = try Self.topLevelBranchID(
-                for: layoutRootID, in: treeStore, cancellationCheck: cancellationCheck
-            )
-            focusedBranchID = branchID
-            retainedBranchIDs.insert(branchID)
+    ) rethrows {
+        let colorCount = DiskMapPalette.hues.count
+        var indexByID: [String: Int] = [:]
+        var uses = [Int](repeating: 0, count: colorCount)
+
+        func assignColor(to id: String, besides neighbor: Int?) {
+            let preferred = DiskMapPalette.preferredIndex(for: id)
+            let candidates = (0..<colorCount)
+                .map { (preferred + $0) % colorCount }
+                .filter { $0 != neighbor }
+            let fewestUses = candidates.map { uses[$0] }.min()
+            let index = candidates.first { uses[$0] == fewestUses } ?? preferred
+            indexByID[id] = index
+            uses[index] += 1
         }
 
-        var indexByID: [String: Int] = [:]
-        var branchCount = 0
-        if !retainedBranchIDs.isEmpty {
-            let rootChildren = layoutRootID == treeStore.rootID
-                ? layoutRootChildren
-                : try treeStore.children(of: treeStore.rootID, cancellationCheck: cancellationCheck)
-            indexByID.reserveCapacity(retainedBranchIDs.count)
-            for child in rootChildren {
-                try cancellationCheck()
-                guard !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(child.id) else { continue }
-                if retainedBranchIDs.contains(child.id) {
-                    indexByID[child.id] = branchCount
-                }
-                branchCount += 1
-            }
+        var ids: [String] = []
+        for id in visibleNodeIDs {
+            try cancellationCheck()
+            if !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(id) { ids.append(id) }
+        }
+        for id in ids.prefix(colorCount).sorted() {
+            assignColor(to: id, besides: nil)
+        }
+        // From here on the colors repeat, but never side by side.
+        for (previousID, id) in zip(ids.dropFirst(colorCount - 1), ids.dropFirst(colorCount)) {
+            try cancellationCheck()
+            assignColor(to: id, besides: indexByID[previousID])
         }
         self.indexByID = indexByID
-        self.focusedBranchID = focusedBranchID
     }
 
     func branch(forNodeID nodeID: String?) -> DiskMapColorBranch? {
-        guard let nodeID else { return nil }
-        let branchID = focusedBranchID ?? nodeID
-        guard let index = indexByID[branchID] else { return nil }
-        return DiskMapColorBranch(id: branchID, index: index)
+        guard let nodeID, let index = indexByID[nodeID] else { return nil }
+        return DiskMapColorBranch(id: nodeID, index: index)
+    }
+}
+
+/// The hues both disk maps share.
+nonisolated enum DiskMapPalette {
+    static let hues: [Double] = [
+        0.58, // blue
+        0.08, // orange
+        0.38, // green
+        0.76, // purple
+        0.49, // teal
+        0.94, // pink
+        0.14, // yellow
+        0.66  // indigo
+    ]
+
+    /// Indigo is dark at full strength. Softening it keeps its small segments, and its
+    /// mark in the list, visible on a dark window.
+    static func saturationScale(at index: Int) -> Double {
+        index % hues.count == hues.count - 1 ? 0.76 : 1
     }
 
-    private static func topLevelBranchID(
-        for nodeID: String,
-        in treeStore: some DiskMapTreeReading,
-        cancellationCheck: () throws -> Void
-    ) throws -> String {
-        var currentID = nodeID
-        while true {
-            try cancellationCheck()
-            guard let parentID = treeStore.parentID(of: currentID) else { return nodeID }
-            if parentID == treeStore.rootID { return currentID }
-            currentID = parentID
-        }
+    static func hue(at index: Int) -> Double {
+        hues[index % hues.count]
+    }
+
+    static func preferredIndex(for key: String) -> Int {
+        // Paths that differ only in their last letters also differ only in the hash's
+        // low bits. Mix them so that siblings spread over the palette.
+        var hash = DiskMapColorMath.stableHash(for: key)
+        hash ^= hash >> 33
+        hash &*= 0xff51_afd7_ed55_8ccd
+        hash ^= hash >> 33
+        return Int(hash % UInt64(hues.count))
     }
 }

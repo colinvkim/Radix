@@ -3,15 +3,22 @@ import SwiftUI
 struct SunburstSegmentDrawingStyle {
     let fillBaseColor: Color
     let fillOpacity: Double
-    let strokeColor: Color
-    let strokeWidth: CGFloat
 
     var fillColor: Color {
         fillBaseColor.opacity(fillOpacity)
     }
 }
 
+struct SunburstOutlineStyle {
+    var fillColor = Color.clear
+    let strokeColor: Color
+    let strokeWidth: CGFloat
+}
+
 enum SunburstChartStyler {
+    /// Width of the gap between neighboring segments and rings.
+    static let gapWidth: CGFloat = 1.5
+
     static func baseStyle(
         for segment: SunburstSegment,
         cachedColor: Color? = nil
@@ -19,60 +26,31 @@ enum SunburstChartStyler {
         if segment.isAggregate {
             return SunburstSegmentDrawingStyle(
                 fillBaseColor: Color(nsColor: .tertiaryLabelColor),
-                fillOpacity: 0.22,
-                strokeColor: Color(nsColor: .separatorColor).opacity(0.55),
-                strokeWidth: 1
+                fillOpacity: 0.22
             )
         }
-
-        let baseOpacity = standardOpacity(for: segment)
-
         return SunburstSegmentDrawingStyle(
             fillBaseColor: segment.colorToken.role == .normal
                 ? (cachedColor ?? baseColor(for: segment))
                 : baseColor(for: segment),
-            fillOpacity: baseOpacity,
-            strokeColor: Color(nsColor: .separatorColor).opacity(0.4),
-            strokeWidth: 1
+            fillOpacity: standardOpacity(for: segment.colorToken)
         )
     }
 
-    static func selectionOverlayStyle(
-        for segment: SunburstSegment,
-        role: SunburstSelectionRole
-    ) -> SunburstSegmentDrawingStyle {
-        let base = baseStyle(for: segment)
-        let targetFillOpacity: Double
-        let strokeColor: Color
-        let strokeWidth: CGFloat
-
+    static func selectionStyle(for role: SunburstSelectionRole) -> SunburstOutlineStyle {
         switch role {
         case .ancestor:
-            targetFillOpacity = min(base.fillOpacity + 0.04, 0.84)
-            strokeColor = Color.white.opacity(0.22)
-            strokeWidth = 1.5
+            SunburstOutlineStyle(strokeColor: .primary.opacity(0.35), strokeWidth: 1.5)
         case .selected:
-            targetFillOpacity = min(base.fillOpacity + 0.1, 0.9)
-            strokeColor = Color.white.opacity(0.5)
-            strokeWidth = 2.5
+            SunburstOutlineStyle(strokeColor: .primary, strokeWidth: 3)
         }
-
-        return SunburstSegmentDrawingStyle(
-            fillBaseColor: base.fillBaseColor,
-            fillOpacity: overlayOpacity(from: base.fillOpacity, to: targetFillOpacity),
-            strokeColor: strokeColor,
-            strokeWidth: strokeWidth
-        )
     }
 
-    static func hoverOverlayStyle(for segment: SunburstSegment) -> SunburstSegmentDrawingStyle {
-        let base = baseStyle(for: segment)
-        let targetFillOpacity = hoverFillOpacity(for: segment)
-        return SunburstSegmentDrawingStyle(
-            fillBaseColor: base.fillBaseColor,
-            fillOpacity: overlayOpacity(from: base.fillOpacity, to: targetFillOpacity),
-            strokeColor: .primary.opacity(0.85),
-            strokeWidth: 2.5
+    static func hoverStyle(colorScheme: ColorScheme) -> SunburstOutlineStyle {
+        SunburstOutlineStyle(
+            fillColor: colorScheme == .dark ? .white.opacity(0.16) : .black.opacity(0.09),
+            strokeColor: .primary.opacity(0.8),
+            strokeWidth: 1.5
         )
     }
 
@@ -83,27 +61,23 @@ enum SunburstChartStyler {
         return SunburstColorResolver.color(for: segment.colorToken)
     }
 
-    private static func standardOpacity(for segment: SunburstSegment) -> Double {
-        if segment.colorToken.role == .freeSpace {
-            return 0.34
+    /// The color of an item's icon in the list, exactly as its segment shows it.
+    /// Items the map doesn't draw on their own are gray, like the group they are in.
+    static func legendColor(for token: SunburstColorToken?) -> Color {
+        guard let token, token.role != .aggregate else {
+            return Color(nsColor: .tertiaryLabelColor)
         }
-        return max(0.24, 0.78 - (Double(segment.depth) * 0.09))
+        let base = token.role == .freeSpace
+            ? Color(nsColor: .systemGray)
+            : SunburstColorResolver.color(for: token)
+        return base.opacity(standardOpacity(for: token))
     }
 
-    private static func hoverFillOpacity(for segment: SunburstSegment) -> Double {
-        if segment.colorToken.role == .freeSpace {
-            return 0.5
+    /// The inner ring is what the list names, so it is solid. What lies deeper recedes.
+    private static func standardOpacity(for token: SunburstColorToken) -> Double {
+        if token.role == .freeSpace {
+            return 0.3
         }
-        if segment.isAggregate {
-            return 0.4
-        }
-
-        return min(standardOpacity(for: segment) + 0.18, 0.95)
-    }
-
-    private static func overlayOpacity(from baseOpacity: Double, to targetOpacity: Double) -> Double {
-        guard targetOpacity > baseOpacity else { return 0 }
-        let remainingOpacity = max(1 - baseOpacity, .leastNonzeroMagnitude)
-        return min(max((targetOpacity - baseOpacity) / remainingOpacity, 0), 1)
+        return token.depth == 0 ? 0.95 : max(0.3, 0.74 - (Double(token.depth - 1) * 0.1))
     }
 }

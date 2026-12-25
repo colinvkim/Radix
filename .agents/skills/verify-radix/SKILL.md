@@ -104,7 +104,7 @@ A query is `key=value` terms that must all hold: `role=`, `subrole=`, `name=` (e
 Background routes for common actions:
 
 - Open a folder in the table: `select` its row, `focus "desc=Contents table"`, `key return`.
-- Go up: press the breadcrumb button `desc="Show <folder>"`, or toolbar `desc=Back`.
+- Go up: toolbar `desc=Back`, or the title menu (foreground).
 - Scan a sidebar location or recent scan: `select` its row.
 - Move through the chart: `focus "desc=Disk usage chart"`, then `key right` / `left` / `up` / `down`.
 

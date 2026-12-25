@@ -53,12 +53,21 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
         )
     }
 
+    /// The free space this map shows beside the volume's contents, if any.
+    var freeSpaceNode: FileNodeRecord? { volumeCapacityOverlay?.freeSpaceNode }
+
     func freeSpaceDetail(for nodeID: String) -> String? {
         guard let overlay = volumeCapacityOverlay, nodeID == overlay.freeSpaceNode.id else { return nil }
         let detail = String(localized: "Free space at scan time", comment: "Disk map detail for free space recorded in a volume scan.")
         guard let bytes = overlay.estimatedReclaimableCapacity else { return detail }
         let estimate = String(localized: "About \(RadixFormatters.size(bytes)) reclaimable", comment: "Estimated additional disk space macOS could reclaim at scan time.")
         return detail + "\n" + estimate
+    }
+
+    /// Free space drawn next to the volume's contents, if `nodeID` is the root that holds both.
+    func freeSpace(inVisualRoot nodeID: String) -> Int64? {
+        guard let overlay = volumeCapacityOverlay, nodeID == overlay.visualRootID else { return nil }
+        return overlay.freeSpaceNode.allocatedSize
     }
 
     var contentID: UUID { base.contentID }
@@ -98,6 +107,13 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
         return base.parentID(of: id)
     }
 
+    /// Whether `children(of:)` lists the item under this parent.
+    func isChild(_ id: String, of parentID: String) -> Bool {
+        guard let actualParentID = base.parentID(of: id) else { return false }
+        return actualParentID == parentID
+            || (parentID == volumeCapacityOverlay?.visualRootID && actualParentID == base.rootID)
+    }
+
     func parent(of id: String?) -> FileNodeRecord? {
         node(id: parentID(of: id))
     }
@@ -115,8 +131,10 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
               resolvedID == volumeCapacityOverlay.visualRootID else {
             return try base.children(of: resolvedID, cancellationCheck: cancellationCheck)
         }
-        try cancellationCheck()
-        return FileTreeStore.sortedChildren([base.root, volumeCapacityOverlay.freeSpaceNode])
+        // The volume's contents and its free space share one ring. A ring holding only
+        // the volume would repeat what the workspace already says.
+        return try base.children(of: base.rootID, cancellationCheck: cancellationCheck)
+            + [volumeCapacityOverlay.freeSpaceNode]
     }
 
     func path(to id: String?) -> [FileNodeRecord] {
@@ -208,6 +226,10 @@ enum DiskMapFreeSpaceVisualization {
 
     nonisolated static func isFreeSpaceNodeID(_ nodeID: String?) -> Bool {
         nodeID?.hasSuffix(freeSpaceSuffix) == true
+    }
+
+    nonisolated static func isFreeSpace(_ node: FileNodeRecord) -> Bool {
+        node.isSynthetic && isFreeSpaceNodeID(node.id)
     }
 
     private nonisolated static func visualRootID(for rootID: String) -> String {

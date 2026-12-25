@@ -8,21 +8,31 @@ struct ChartLoadingOverlay<RequestID: Hashable>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .bottom) {
             if !presentation.canUseRenderedLayout {
                 Color(nsColor: .windowBackgroundColor)
                     .opacity(0.28)
 
                 if presentation.isAwaitingLayout, progressRequestID == requestID {
-                    ProgressView("Loading Disk Map…")
-                        .controlSize(.small)
-                        .transition(.opacity)
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Loading Disk Map…")
+                            .font(.callout)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .floatingSurface(in: Capsule())
+                    .padding(.bottom, 14)
+                    .transition(.opacity)
                 }
             } else if showsEmptyProgress {
                 ProgressView()
                     .controlSize(.small)
+                    .padding(.bottom, 22)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         .allowsHitTesting(false)
         .animation(
             reduceMotion ? .linear(duration: 0.01) : .easeOut(duration: 0.12),

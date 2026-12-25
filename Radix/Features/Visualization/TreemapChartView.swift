@@ -3,13 +3,14 @@ import SwiftUI
 
 struct TreemapChartView: View {
     private static let chartPadding: CGFloat = 18
-    private static let viewportControlsAvoidanceSize = CGSize(width: 160, height: 56)
+    private static let viewportControlsAvoidanceSize = CGSize(width: 150, height: 58)
 
     let rootNode: FileNodeRecord
     let treeStore: DiskMapTreeStore
     let activeTarget: ScanTarget?
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
     let selectedNodeID: String?
+    let link: DiskMapLink
     let depthLimit: Int
     let layoutID: String
     let discardPileRootNodeIDs: Set<FileNodeRecord.ID>
@@ -32,6 +33,7 @@ struct TreemapChartView: View {
         activeTarget: ScanTarget?,
         focusedWorkspaceTarget: FocusState<WorkspaceFocusTarget?>.Binding,
         selectedNodeID: String?,
+        link: DiskMapLink,
         depthLimit: Int,
         layoutID: String,
         discardPileRootNodeIDs: Set<FileNodeRecord.ID>,
@@ -48,6 +50,7 @@ struct TreemapChartView: View {
         self.activeTarget = activeTarget
         self._focusedWorkspaceTarget = focusedWorkspaceTarget
         self.selectedNodeID = selectedNodeID
+        self.link = link
         self.depthLimit = depthLimit
         self.layoutID = layoutID
         self.discardPileRootNodeIDs = discardPileRootNodeIDs
@@ -202,7 +205,7 @@ struct TreemapChartView: View {
             .chartViewportChrome(
                 accessibilityLabel: Text("Treemap disk usage chart"),
                 accessibilityValue: accessibilityValue(tooltipContent: tooltipContent),
-                accessibilityHint: Text("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Use the breadcrumb or press Command-Up Arrow to go up."),
+                accessibilityHint: Text("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Press Command-Up Arrow to go up."),
                 transform: viewport.transform,
                 canAdjustViewport: canAdjustViewport,
                 layoutFailure: layoutPresentation.showsFailure ? chartModel.layoutReadiness.failure : nil,
@@ -214,12 +217,25 @@ struct TreemapChartView: View {
                         content: tooltipContent,
                         anchor: tooltipAnchor,
                         bounds: CGRect(origin: .zero, size: geometry.size),
-                        controlsFrame: canAdjustViewport ? viewportControlsFrame(in: geometry.size) : nil
+                        controlsFrame: canAdjustViewport && viewport.transform.isZoomed ? viewportControlsFrame(in: geometry.size) : nil
                     )
                 }
             }
             .animation(chartTransitionAnimation, value: chartModel.layoutReadiness.renderedLayoutID)
-            .onDisappear { viewport.stopAnimation() }
+            .onDisappear {
+                viewport.stopAnimation()
+                link.setMapHover(nil)
+            }
+            .onReceive(link.listHover) { nodeID in
+                chartModel.setHoveredSegmentID(chartModel.selectedSegment(nodeID: nodeID)?.id)
+            }
+            .onChange(of: chartModel.renderedLayoutVersion, initial: true) { _, _ in
+                guard !chartModel.renderedSegments.isEmpty else { return }
+                link.updateLegend(.treemap(
+                    chartModel.renderedSegments,
+                    layoutID: chartModel.layoutReadiness.renderedLayoutID
+                ))
+            }
             .onChange(of: baseChartFrame) { _, nextFrame in
                 viewport.setTransform(
                     viewport.transform.constrained(
@@ -368,12 +384,13 @@ struct TreemapChartView: View {
 
         tooltipAnchor.location = location
         chartModel.setHoveredSegmentID(segment.id)
+        link.setMapHover(segment.nodeID ?? segment.containerNodeID)
     }
 
     private func viewportControlsFrame(in size: CGSize) -> CGRect {
         CGRect(
             x: max(size.width - Self.viewportControlsAvoidanceSize.width, 0),
-            y: 0,
+            y: max(size.height - Self.viewportControlsAvoidanceSize.height, 0),
             width: min(Self.viewportControlsAvoidanceSize.width, size.width),
             height: min(Self.viewportControlsAvoidanceSize.height, size.height)
         )
@@ -504,6 +521,7 @@ struct TreemapChartView: View {
     private func clearHover() {
         tooltipAnchor.location = nil
         chartModel.setHoveredSegmentID(nil)
+        link.setMapHover(nil)
     }
 }
 

@@ -7,17 +7,59 @@ nonisolated struct SunburstSegment: Identifiable, Hashable, Sendable {
     let label: String
     let startAngle: Angle
     let endAngle: Angle
-    let innerRadius: CGFloat
-    let outerRadius: CGFloat
+    var innerRadius: CGFloat
+    var outerRadius: CGFloat
     let depth: Int
     let colorToken: SunburstColorToken
     let totalSize: Int64
     let isAggregate: Bool
 }
 
-nonisolated enum SunburstLayout {
-    nonisolated static let centerRadius: CGFloat = 0.22
+/// Splits the disc between the readout in the middle and the rings around it.
+///
+/// The outer edge never moves, so opening a shallow folder doesn't shrink the
+/// map. Fewer levels leave a larger middle instead of a few very thick rings.
+/// Inner rings are thicker because they hold the largest items.
+nonisolated struct SunburstRings: Equatable, Sendable {
+    nonisolated static let outerRadius: CGFloat = 0.99
+    private nonisolated static let innermostRingEmphasis: CGFloat = 0.36
 
+    let centerRadius: CGFloat
+    private let edges: [CGFloat]
+
+    nonisolated init(levelCount: Int) {
+        let levelCount = max(levelCount, 1)
+        centerRadius = switch levelCount {
+        case 1: 0.52
+        case 2: 0.42
+        case 3: 0.38
+        default: 0.35
+        }
+
+        let available = Self.outerRadius - centerRadius
+        let lastIndex = CGFloat(max(levelCount - 1, 1))
+        let weights = (0..<levelCount).map { index in
+            1 + (Self.innermostRingEmphasis * (1 - (2 * CGFloat(index) / lastIndex)))
+        }
+        let totalWeight = weights.reduce(0, +)
+        var edges = [centerRadius]
+        edges.reserveCapacity(levelCount + 1)
+        for weight in weights {
+            edges.append(edges[edges.count - 1] + (available * weight / totalWeight))
+        }
+        self.edges = edges
+    }
+
+    nonisolated func innerRadius(ofLevel level: Int) -> CGFloat {
+        edges[min(level, edges.count - 2)]
+    }
+
+    nonisolated func outerRadius(ofLevel level: Int) -> CGFloat {
+        edges[min(level + 1, edges.count - 1)]
+    }
+}
+
+nonisolated enum SunburstLayout {
     typealias CancellationCheck = () throws -> Void
 
     nonisolated static func segments(
@@ -48,8 +90,6 @@ nonisolated enum SunburstLayout {
 
         let rootChildren = try treeStore.children(of: root.id, cancellationCheck: cancellationCheck)
         let visibleChildren = rootChildren.isEmpty ? [root] : rootChildren
-        let ringStart = centerRadius
-        let ringWidth = (0.98 - ringStart) / CGFloat(max(depthLimit, 1))
         let denominator = max(Double(root.allocatedSize), Double(visibleChildren.count))
 
         var result: [SunburstSegment] = []
@@ -62,14 +102,20 @@ nonisolated enum SunburstLayout {
             endAngle: .pi * 2,
             depth: 0,
             depthLimit: depthLimit,
-            ringStart: ringStart,
-            ringWidth: ringWidth,
             branchContext: nil,
             colorBranchContext: nil,
             minimumAngle: minimumAngle,
             cancellationCheck: cancellationCheck,
             into: &result
         )
+
+        // Ring sizes depend on how many levels were actually found.
+        let rings = SunburstRings(levelCount: (result.lazy.map(\.depth).max() ?? 0) + 1)
+        for index in result.indices {
+            let level = result[index].depth
+            result[index].innerRadius = rings.innerRadius(ofLevel: level)
+            result[index].outerRadius = rings.outerRadius(ofLevel: level)
+        }
         return result
     }
 
@@ -82,8 +128,6 @@ nonisolated enum SunburstLayout {
         endAngle: Double,
         depth: Int,
         depthLimit: Int,
-        ringStart: CGFloat,
-        ringWidth: CGFloat,
         branchContext: DiskMapColorBranch?,
         colorBranchContext: DiskMapColorBranchContext?,
         minimumAngle: Double,
@@ -112,9 +156,6 @@ nonisolated enum SunburstLayout {
         )
 
         let colorBranchContext = try colorBranchContext ?? DiskMapColorBranchContext(
-            in: treeStore,
-            layoutRootID: parentID,
-            layoutRootChildren: children,
             visibleNodeIDs: grouped.lazy.compactMap(\.nodeID),
             cancellationCheck: cancellationCheck
         )
@@ -141,8 +182,8 @@ nonisolated enum SunburstLayout {
                 label: entry.label,
                 startAngle: .radians(cursor),
                 endAngle: .radians(segmentEnd),
-                innerRadius: ringStart + CGFloat(depth) * ringWidth,
-                outerRadius: ringStart + CGFloat(depth + 1) * ringWidth - 0.015,
+                innerRadius: 0,
+                outerRadius: 0,
                 depth: depth,
                 colorToken: colorToken,
                 totalSize: entry.totalSize,
@@ -169,8 +210,6 @@ nonisolated enum SunburstLayout {
                     endAngle: segmentEnd,
                     depth: depth + 1,
                     depthLimit: depthLimit,
-                    ringStart: ringStart,
-                    ringWidth: ringWidth,
                     branchContext: branch,
                     colorBranchContext: colorBranchContext,
                     minimumAngle: minimumAngle,
@@ -195,6 +234,7 @@ nonisolated enum SunburstLayout {
             cancellationCheck: cancellationCheck
         ) { child in
             totalAngle * (Double(max(child.allocatedSize, 1)) / max(denominator, 1)) < minimumAngle
+                && !DiskMapFreeSpaceVisualization.isFreeSpace(child)
         }
         var entries = visible.map(entry(for:))
         if let grouped {
@@ -209,6 +249,11 @@ nonisolated enum SunburstLayout {
                 colorID: aggregateID,
                 node: nil
             ))
+        }
+        // Free space closes the circle, so the items run clockwise from the top in the
+        // same order as the list.
+        if let index = entries.firstIndex(where: { $0.node.map(DiskMapFreeSpaceVisualization.isFreeSpace) == true }) {
+            entries.append(entries.remove(at: index))
         }
         return entries
     }
@@ -240,10 +285,30 @@ nonisolated enum SunburstLayout {
 
 enum SunburstRenderer {
     nonisolated static func path(for segment: SunburstSegment, in size: CGSize) -> Path {
+        path(for: segment, outerRadius: segment.outerRadius, in: size)
+    }
+
+    /// A segment together with everything it contains.
+    nonisolated static func branchPath(for segment: SunburstSegment, in size: CGSize) -> Path {
+        path(for: segment, outerRadius: 1, in: size)
+    }
+
+    nonisolated static func discPath(in size: CGSize) -> Path {
+        let side = min(size.width, size.height)
+        return Path(ellipseIn: CGRect(
+            x: (size.width - side) / 2, y: (size.height - side) / 2, width: side, height: side
+        ))
+    }
+
+    private nonisolated static func path(
+        for segment: SunburstSegment,
+        outerRadius: CGFloat,
+        in size: CGSize
+    ) -> Path {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let maxRadius = min(size.width, size.height) / 2
         let innerRadius = maxRadius * segment.innerRadius
-        let outerRadius = maxRadius * segment.outerRadius
+        let outerRadius = maxRadius * outerRadius
 
         let start = segment.startAngle.radians - (.pi / 2)
         let end = segment.endAngle.radians - (.pi / 2)
@@ -272,7 +337,7 @@ nonisolated enum SunburstCenterHitTester {
     nonisolated static func contains(
         point: CGPoint,
         in size: CGSize,
-        radius: CGFloat = SunburstLayout.centerRadius
+        radius: CGFloat
     ) -> Bool {
         let center = CGPoint(x: size.width / 2, y: size.height / 2)
         let maxRadius = min(size.width, size.height) / 2

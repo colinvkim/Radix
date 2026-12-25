@@ -31,22 +31,26 @@ struct DiskMapFreeSpaceVisualizationTests {
         )
         let segments = SunburstLayout.segments(in: input.treeStore, rootID: input.rootNode.id, depthLimit: 1)
         let freeSegment = try #require(segments.first { DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0.nodeID) })
-        let usedSegment = try #require(segments.first { $0.nodeID == root.id })
+        let usedSegment = try #require(segments.first { $0.nodeID == used.id })
         let largerFreeSpaceUsedSegment = try #require(
             SunburstLayout.segments(
                 in: largerFreeSpaceInput.treeStore,
                 rootID: largerFreeSpaceInput.rootNode.id,
                 depthLimit: 1
             )
-            .first { $0.nodeID == root.id })
+            .first { $0.nodeID == used.id })
 
         #expect(input.rootNode.allocatedSize == 100)
         #expect(usedSegment.totalSize == 60)
         #expect(usedSegment.colorToken.role == .normal)
-        #expect(usedSegment.colorToken.branchIndex == 0)
         #expect(
             SunburstColorResolver.components(for: usedSegment.colorToken)
                 == SunburstColorResolver.components(for: largerFreeSpaceUsedSegment.colorToken))
+        // The volume's own items sit on the inner ring, and free space closes the circle.
+        #expect(usedSegment.depth == 0)
+        #expect(segments.last { $0.depth == 0 }?.id == freeSegment.id)
+        #expect(input.treeStore.freeSpaceNode?.id == freeSegment.nodeID)
+        #expect(input.treeStore.isChild(used.id, of: input.rootNode.id))
         #expect(freeSegment.label == "Free Space")
         let freeNodeID = try #require(freeSegment.nodeID)
         #expect(input.treeStore.freeSpaceDetail(for: freeNodeID) == "Free space at scan time\nAbout 30 bytes reclaimable")

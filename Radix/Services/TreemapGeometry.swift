@@ -64,9 +64,6 @@ nonisolated enum TreemapLayout {
             cancellationCheck: cancellationCheck
         )
         let colorBranchContext = try DiskMapColorBranchContext(
-            in: treeStore,
-            layoutRootID: root.id,
-            layoutRootChildren: rootChildren,
             visibleNodeIDs: rootEntries.lazy.compactMap(\.nodeID),
             cancellationCheck: cancellationCheck
         )
@@ -205,6 +202,7 @@ nonisolated enum TreemapLayout {
             cancellationCheck: cancellationCheck
         ) { child in
             availableArea * CGFloat(Double(max(child.allocatedSize, 1)) / max(totalWeight, 1)) < minimumTileArea
+                && !DiskMapFreeSpaceVisualization.isFreeSpace(child)
         }
         var entries = visible.map(Entry.init(node:))
         if let grouped {

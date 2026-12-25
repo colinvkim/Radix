@@ -1,10 +1,15 @@
 import SwiftUI
 
 struct FileBrowserSearchFilterBar: View {
+    /// Also the height of the closed file list, which leaves only this bar.
+    static let height: CGFloat = 40
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var scope: FileBrowserFindTarget
     @Binding var query: FileBrowserQuery
     let isLoading: Bool
     @FocusState.Binding var isFocused: Bool
+    @Binding var showsTable: Bool
 
     @State private var showsFilterEditor = false
 
@@ -44,12 +49,34 @@ struct FileBrowserSearchFilterBar: View {
                 clearTextButton
             }
 
-            filterEditorButton
+            if showsTable || query != FileBrowserQuery() {
+                filterEditorButton
+            }
+
+            tableToggle
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .frame(height: Self.height)
         .controlSize(.small)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    private var tableToggle: some View {
+        Button {
+            withAnimation(WorkspaceContentsVisibility.animation(reduceMotion: reduceMotion)) {
+                showsTable.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(WorkspaceContentsVisibility.title(isShown: showsTable))
+                Image(systemName: "chevron.up")
+                    .imageScale(.small)
+                    .rotationEffect(.degrees(showsTable ? 180 : 0))
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .foregroundStyle(.secondary)
     }
 
     private var scopeMenu: some View {

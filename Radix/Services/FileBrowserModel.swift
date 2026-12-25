@@ -9,10 +9,16 @@ enum FileBrowserFindTarget: Equatable, Sendable {
 struct BrowserPresentation {
     let nodes: FileNodeList
     let context: FileBrowserDisplayContext
+    private let rowsByNodeID: FileNodeList.RowLookup
 
     fileprivate init(state: FileBrowserDisplayState) {
         nodes = state.nodes
         context = state.context
+        rowsByNodeID = state.rowsByNodeID
+    }
+
+    func row(for nodeID: FileNodeRecord.ID) -> Int? {
+        rowsByNodeID[nodeID]
     }
 }
 

@@ -2,15 +2,18 @@ import AppKit
 import SwiftUI
 
 struct SunburstChartView: View {
-    private static let chartPadding: CGFloat = 22
+    private static let chartPadding: CGFloat = 18
+    /// Space between the readout and the first ring.
+    private static let centerInset: CGFloat = 12
 
     let rootNode: FileNodeRecord
     let parentNode: FileNodeRecord?
     let treeStore: DiskMapTreeStore
-    let activeTarget: ScanTarget?
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
+    let selectedNodeIDs: Set<String>
     let selectedNodeID: String?
     let selectedAncestorIDs: Set<String>
+    let link: DiskMapLink
     let depthLimit: Int
     let layoutID: String
     let discardPileRootNodeIDs: Set<FileNodeRecord.ID>
@@ -24,19 +27,22 @@ struct SunburstChartView: View {
     let onDiscardPileDragActiveChange: (Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @StateObject private var chartModel: SunburstChartModel
     @State private var isHoveringCenter = false
     private var viewport = ChartViewportState()
     @State private var layoutRetryGeneration = 0
+    @State private var navigationDirection = SunburstNavigationDirection.sideways
 
     init(
         rootNode: FileNodeRecord,
         parentNode: FileNodeRecord?,
         treeStore: DiskMapTreeStore,
-        activeTarget: ScanTarget?,
         focusedWorkspaceTarget: FocusState<WorkspaceFocusTarget?>.Binding,
+        selectedNodeIDs: Set<String>,
         selectedNodeID: String?,
         selectedAncestorIDs: Set<String>,
+        link: DiskMapLink,
         depthLimit: Int,
         layoutID: String,
         discardPileRootNodeIDs: Set<FileNodeRecord.ID>,
@@ -53,10 +59,11 @@ struct SunburstChartView: View {
         self.rootNode = rootNode
         self.parentNode = parentNode
         self.treeStore = treeStore
-        self.activeTarget = activeTarget
         self._focusedWorkspaceTarget = focusedWorkspaceTarget
+        self.selectedNodeIDs = selectedNodeIDs
         self.selectedNodeID = selectedNodeID
         self.selectedAncestorIDs = selectedAncestorIDs
+        self.link = link
         self.depthLimit = depthLimit
         self.layoutID = layoutID
         self.discardPileRootNodeIDs = discardPileRootNodeIDs
@@ -71,44 +78,39 @@ struct SunburstChartView: View {
         _chartModel = StateObject(wrappedValue: chartModel())
     }
 
-    private var displayedNode: FileNodeRecord {
-        if isHoveringCenter, let parentNode {
-            return parentNode
-        }
-        if let hoveredNodeID = chartModel.hoveredSegment?.nodeID,
-           let hoveredNode = treeStore.node(id: hoveredNodeID) {
-            return hoveredNode
-        }
-        if let selectedNodeID,
-           let selectedNode = treeStore.node(id: selectedNodeID) {
-            return selectedNode
-        }
-        return rootNode
+    private var folderReadout: DiskMapReadout {
+        .folder(rootNode, in: treeStore)
     }
 
-    private var hoverSummary: ChartSummary? {
-        guard layoutPresentationState.canUseRenderedLayout else { return nil }
-        guard let hoveredSegment = chartModel.hoveredSegment else { return nil }
-
-        if let hoveredNodeID = hoveredSegment.nodeID,
-           let hoveredNode = treeStore.node(id: hoveredNodeID) {
-            return summary(
-                for: hoveredNode,
-                status: discardPileOverlay.role(for: hoveredNodeID)?.statusText
-            )
+    /// The item under the pointer.
+    private var hoveredItemReadout: DiskMapReadout? {
+        guard layoutPresentationState.canUseRenderedLayout,
+              let segment = chartModel.hoveredSegment else { return nil }
+        if let nodeID = segment.nodeID, let node = treeStore.node(id: nodeID) {
+            return itemReadout(for: node)
         }
+        return .smallerItems(segment, discardPileRole: discardPileOverlay.role(
+            for: nil,
+            aggregateContainerNodeID: segment.containerNodeID
+        ))
+    }
 
-        return ChartSummary(
-            status: discardPileOverlay.role(
-                for: nil,
-                aggregateContainerNodeID: hoveredSegment.containerNodeID
-            )?.statusText ?? String(
-                localized: "Grouped Items",
-                comment: "Chart status for several small items grouped into one segment."
-            ),
-            title: hoveredSegment.label,
-            value: RadixFormatters.size(hoveredSegment.totalSize),
-            detail: String(localized: "Too small to show individually", comment: "Chart detail explaining why grouped items are combined.")
+    /// Only spoken. On screen the list and the inspector already show the selection, and
+    /// the middle keeps the open folder's size.
+    private var selectedItemReadout: DiskMapReadout? {
+        guard let selectedNodeID,
+              selectedNodeID != rootNode.id,
+              rootNode.id == treeStore.rootID || selectedAncestorIDs.contains(rootNode.id),
+              let node = treeStore.node(id: selectedNodeID) else { return nil }
+        return itemReadout(for: node)
+    }
+
+    private func itemReadout(for node: FileNodeRecord) -> DiskMapReadout {
+        .item(
+            node,
+            inFolder: rootNode,
+            treeStore: treeStore,
+            discardPileRole: discardPileOverlay.role(for: node.id)
         )
     }
 
@@ -146,6 +148,10 @@ struct SunburstChartView: View {
             )
             let layoutPresentation = layoutPresentationState
             let canAdjustViewport = self.canAdjustViewport
+            let centerDiameter = chartFrame.width * chartModel.renderedCenterRadius
+            let itemReadout = isHoveringCenter ? nil : hoveredItemReadout
+            let usesCenterForItems = centerDiameter >= SunburstReadoutView.minimumDiameterForItems
+                && centerIsVisible(diameter: centerDiameter, chartFrame: chartFrame, in: geometry.size)
             ZStack {
                 SunburstRenderedChartLayer(
                     segments: chartModel.renderedSegments,
@@ -153,7 +159,9 @@ struct SunburstChartView: View {
                     renderVersion: chartModel.renderedLayoutVersion,
                     selectionSegments: chartModel.selectionOverlaySegments(
                         selectedNodeID: selectedNodeID,
-                        selectedAncestorIDs: selectedAncestorIDs
+                        selectedAncestorIDs: selectedAncestorIDs,
+                        selectedNodeIDs: selectedNodeIDs,
+                        treeStore: treeStore
                     ),
                     discardPileOverlay: discardPileOverlay,
                     chartFrame: chartFrame
@@ -168,27 +176,22 @@ struct SunburstChartView: View {
                             for: chartModel.hoveredSegment?.nodeID
                         )
                         ? chartModel.hoveredSegment
-                        : nil
+                        : nil,
+                    colorScheme: colorScheme
                 )
                 .equatable()
                 .frame(width: chartFrame.width, height: chartFrame.height)
                 .position(x: chartFrame.midX, y: chartFrame.midY)
                 .allowsHitTesting(false)
 
-                if parentNode != nil,
-                   layoutPresentation.canUseRenderedLayout,
-                   !chartModel.renderedSegments.isEmpty {
-                    SunburstCenterAffordance()
-                        .equatable()
-                        .opacity(isHoveringCenter ? 1 : 0)
-                        .animation(centerHoverAnimation, value: isHoveringCenter)
-                        .frame(
-                            width: centerAffordanceSize(in: chartFrame),
-                            height: centerAffordanceSize(in: chartFrame)
-                        )
-                        .position(x: chartFrame.midX, y: chartFrame.midY)
-                        .allowsHitTesting(false)
-                }
+                SunburstReadoutView(
+                    readout: usesCenterForItems ? (itemReadout ?? folderReadout) : folderReadout,
+                    diameter: centerDiameter - Self.centerInset,
+                    showsUpArrow: isHoveringCenter
+                )
+                .equatable()
+                .position(x: chartFrame.midX, y: chartFrame.midY)
+                .allowsHitTesting(false)
 
                 ChartLoadingOverlay(
                     presentation: layoutPresentation,
@@ -285,17 +288,37 @@ struct SunburstChartView: View {
                 retryLayout: { layoutRetryGeneration += 1 },
                 performViewportAction: { handleViewportAction($0, in: baseChartFrame) }
             ) {
-                if let hoverSummary {
-                    FloatingSummaryCard(summary: hoverSummary)
-                        .padding(.top, 16)
-                        .padding(.leading, 18)
+                if !usesCenterForItems, let itemReadout {
+                    MapCornerReadout(readout: itemReadout)
+                        .equatable()
+                        .padding(14)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
-                        .transition(.opacity)
                 }
             }
             .animation(chartTransitionAnimation, value: chartModel.renderedLayoutVersion)
-            .onDisappear { viewport.stopAnimation() }
+            .onChange(of: rootNode.id) { previousID, nextID in
+                navigationDirection = SunburstNavigationDirection(
+                    from: previousID,
+                    to: nextID,
+                    in: treeStore
+                )
+            }
+            .onDisappear {
+                viewport.stopAnimation()
+                link.setMapHover(nil)
+            }
+            .onReceive(link.listHover) { nodeID in
+                chartModel.setHoveredListItem(nodeID, in: treeStore)
+            }
+            .onChange(of: chartModel.renderedLayoutVersion, initial: true) { _, _ in
+                guard !chartModel.renderedSegments.isEmpty else { return }
+                link.updateLegend(.sunburst(
+                    chartModel.renderedSegments,
+                    layoutID: chartModel.layoutReadiness.renderedLayoutID
+                ))
+            }
             .onChange(of: baseChartFrame) { _, nextFrame in
                 viewport.setTransform(viewport.transform.constrained(to: nextFrame))
                 clearHover()
@@ -333,23 +356,21 @@ struct SunburstChartView: View {
             within: baseChartFrame,
             padding: 12
         ))
-        isHoveringCenter = false
-        chartModel.setHoveredSegmentID(nil)
+        clearHover()
         onSelect(nodeID)
         return true
     }
 
     private var chartTransition: AnyTransition {
         guard !reduceMotion else { return .opacity }
-        return .opacity.combined(with: .scale(scale: 0.985, anchor: .center))
+        return .asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: navigationDirection.arrivingScale)),
+            removal: .opacity.combined(with: .scale(scale: navigationDirection.leavingScale))
+        )
     }
 
     private var chartTransitionAnimation: Animation {
-        reduceMotion ? .easeOut(duration: 0.16) : .easeInOut(duration: 0.22)
-    }
-
-    private var centerHoverAnimation: Animation {
-        reduceMotion ? .linear(duration: 0.01) : .easeOut(duration: 0.14)
+        reduceMotion ? .easeOut(duration: 0.16) : .smooth(duration: 0.32)
     }
 
     private func updateHover(
@@ -366,13 +387,17 @@ struct SunburstChartView: View {
         if parentNode != nil,
            isCenterHit(at: location, in: frame, using: transform) {
             isHoveringCenter = true
-            chartModel.setHoveredSegmentID(nil)
+            hover(nil)
             return
         }
 
         isHoveringCenter = false
-        let nextSegment = hitTest(at: location, in: frame, using: transform)
-        chartModel.setHoveredSegmentID(nextSegment?.id)
+        hover(hitTest(at: location, in: frame, using: transform))
+    }
+
+    private func hover(_ segment: SunburstSegment?) {
+        chartModel.setHoveredSegmentID(segment?.id)
+        link.setMapHover(segment.map { $0.nodeID ?? $0.containerNodeID })
     }
 
     private func handleClick(
@@ -408,14 +433,7 @@ struct SunburstChartView: View {
     }
 
     private var accessibilityValue: String {
-        if let hoverSummary {
-            return hoverSummary.accessibilityDescription
-        }
-
-        let node = displayedNode
-        let status = discardPileOverlay.role(for: node.id)?.statusText
-            ?? node.itemKind(activeTarget: activeTarget)
-        return String(localized: "\(node.displayName), \(RadixFormatters.size(node.allocatedSize)), \(status)", comment: "Accessibility value describing the selected sunburst segment.")
+        (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription
     }
 
     private var accessibilityHint: String {
@@ -440,8 +458,15 @@ struct SunburstChartView: View {
         )
     }
 
-    private func centerAffordanceSize(in frame: CGRect) -> CGFloat {
-        min(frame.width, frame.height) * SunburstLayout.centerRadius
+    private func centerIsVisible(diameter: CGFloat, chartFrame: CGRect, in size: CGSize) -> Bool {
+        guard viewport.transform.isZoomed else { return true }
+        let center = CGRect(
+            x: chartFrame.midX - (diameter / 2),
+            y: chartFrame.midY - (diameter / 2),
+            width: diameter,
+            height: diameter
+        )
+        return CGRect(origin: .zero, size: size).contains(center)
     }
 
     private func hitTest(
@@ -494,39 +519,14 @@ struct SunburstChartView: View {
 
         return SunburstCenterHitTester.contains(
             point: chartPoint.point,
-            in: chartPoint.size
+            in: chartPoint.size,
+            radius: chartModel.renderedCenterRadius
         )
     }
 
     private func help(at location: CGPoint, in frame: CGRect) -> String? {
         guard let parentNode, isCenterHit(at: location, in: frame) else { return nil }
         return String(localized: "Go up to \(parentNode.name)", comment: "Tooltip for the sunburst chart center navigation affordance.")
-    }
-
-    private func summary(for node: FileNodeRecord, status: String? = nil) -> ChartSummary {
-        if let detail = treeStore.freeSpaceDetail(for: node.id) {
-            return ChartSummary(
-                status: nil,
-                title: node.displayName,
-                value: RadixFormatters.size(node.allocatedSize),
-                detail: detail
-            )
-        }
-
-        let detail: String
-        if node.id != rootNode.id,
-           let percentText = RadixFormatters.percentage(part: node.allocatedSize, total: rootNode.allocatedSize) {
-            detail = String(localized: "\(percentText) of current focus", comment: "Chart detail showing an item's percentage of the current focus.")
-        } else {
-            detail = node.itemKind(activeTarget: activeTarget)
-        }
-
-        return ChartSummary(
-            status: status ?? node.itemKind(activeTarget: activeTarget),
-            title: node.displayName,
-            value: RadixFormatters.size(node.allocatedSize),
-            detail: detail
-        )
     }
 
     @discardableResult
@@ -573,16 +573,38 @@ struct SunburstChartView: View {
 
     private func clearHover() {
         isHoveringCenter = false
-        chartModel.setHoveredSegmentID(nil)
+        hover(nil)
     }
 }
 
-private struct SunburstCenterAffordance: View, Equatable {
-    var body: some View {
-        Image(systemName: "chevron.up")
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .shadow(color: Color.black.opacity(0.14), radius: 2, y: 1)
+/// Opening a folder grows it out of the map; going up shrinks it back in.
+private enum SunburstNavigationDirection {
+    case inward, outward, sideways
+
+    init(from previousID: String, to nextID: String, in treeStore: DiskMapTreeStore) {
+        if treeStore.path(to: nextID).contains(where: { $0.id == previousID }) {
+            self = .inward
+        } else if treeStore.path(to: previousID).contains(where: { $0.id == nextID }) {
+            self = .outward
+        } else {
+            self = .sideways
+        }
+    }
+
+    var arrivingScale: CGFloat {
+        switch self {
+        case .inward: 0.82
+        case .outward: 1.18
+        case .sideways: 0.985
+        }
+    }
+
+    var leavingScale: CGFloat {
+        switch self {
+        case .inward: 1.18
+        case .outward: 0.82
+        case .sideways: 0.985
+        }
     }
 }
 

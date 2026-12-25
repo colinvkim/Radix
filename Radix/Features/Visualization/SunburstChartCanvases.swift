@@ -11,12 +11,15 @@ struct SunburstBaseCanvas: View, Equatable {
 
     var body: some View {
         Canvas { context, size in
+            var gaps = Path()
             for (index, segment) in segments.enumerated() {
                 let path = SunburstRenderer.path(for: segment, in: size)
                 let style = SunburstChartStyler.baseStyle(for: segment, cachedColor: colors[index])
                 context.fill(path, with: .color(style.fillColor))
-                context.stroke(path, with: .color(style.strokeColor), lineWidth: style.strokeWidth)
+                gaps.addPath(path)
             }
+            context.blendMode = .destinationOut
+            context.stroke(gaps, with: .color(.black), lineWidth: SunburstChartStyler.gapWidth)
         }
     }
 }
@@ -27,16 +30,13 @@ struct SunburstSelectionOverlay: View, Equatable {
     var body: some View {
         Canvas { context, size in
             for overlaySegment in segments {
-                let segment = overlaySegment.segment
-                let path = SunburstRenderer.path(for: segment, in: size)
-                let style = SunburstChartStyler.selectionOverlayStyle(
-                    for: segment,
-                    role: overlaySegment.role
+                let path = SunburstRenderer.path(for: overlaySegment.segment, in: size)
+                let style = SunburstChartStyler.selectionStyle(for: overlaySegment.role)
+                context.stroke(
+                    path,
+                    with: .color(style.strokeColor),
+                    style: StrokeStyle(lineWidth: style.strokeWidth, lineJoin: .round)
                 )
-                if style.fillOpacity > 0 {
-                    context.fill(path, with: .color(style.fillColor))
-                }
-                context.stroke(path, with: .color(style.strokeColor), lineWidth: style.strokeWidth)
             }
         }
     }
@@ -76,16 +76,15 @@ struct SunburstDiscardPileOverlay: View, Equatable {
 
 struct SunburstHoverOverlay: View, Equatable {
     let segment: SunburstSegment?
+    let colorScheme: ColorScheme
 
     var body: some View {
         Canvas { context, size in
             guard let segment else { return }
 
             let path = SunburstRenderer.path(for: segment, in: size)
-            let style = SunburstChartStyler.hoverOverlayStyle(for: segment)
-            if style.fillOpacity > 0 {
-                context.fill(path, with: .color(style.fillColor))
-            }
+            let style = SunburstChartStyler.hoverStyle(colorScheme: colorScheme)
+            context.fill(path, with: .color(style.fillColor))
             context.stroke(path, with: .color(style.strokeColor), lineWidth: style.strokeWidth)
         }
     }

@@ -218,7 +218,6 @@ struct ScanCompletionNoticeBanner: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: dismiss) {
                 Label("Dismiss", systemImage: "xmark.circle.fill")
@@ -284,7 +283,6 @@ struct BackgroundRefreshPausedBanner: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             Button("Rescan Folder", action: rescan)
                 .buttonStyle(.borderless)
         }
@@ -312,9 +310,10 @@ struct FolderRescanProgressBanner: View {
                 Text(progressDetail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .lineLimit(1)
+            // The current item changes constantly; the banner shouldn't.
+            .frame(width: 280, alignment: .leading)
 
             Button(action: cancel) {
                 Label("Cancel", systemImage: "xmark.circle.fill")

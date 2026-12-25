@@ -14,6 +14,12 @@ struct WorkspaceActions {
     let canRescanCurrentFolder: () -> Bool
     let compareScans: () -> Void
     let canCompareScans: () -> Bool
+    let rescanEntireScan: () -> Void
+    let canRescanEntireScan: () -> Bool
+    let exportSnapshot: () -> Void
+    let canExportSnapshot: () -> Bool
+    let goToPath: () -> Void
+    let canGoToPath: () -> Bool
     let handleDroppedURLs: @MainActor ([URL]) -> Bool
     let selectNodeImmediately: (String?) -> Void
     let selectNode: (String?) -> Void
@@ -73,6 +79,7 @@ struct WorkspaceView: View {
     @ObservedObject var scanState: ScanCoordinator
     @ObservedObject var navigation: WorkspaceNavigationModel
     @Binding var isInspectorPresented: Bool
+    @Binding var showsContents: Bool
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
     @Binding var visualizationMode: ScanVisualizationMode
 
@@ -82,7 +89,10 @@ struct WorkspaceView: View {
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
+    let windowWidth: CGFloat
     let actions: WorkspaceActions
+
+    @State private var contentFrame = CGRect.zero
 
     var body: some View {
         Group {
@@ -99,9 +109,18 @@ struct WorkspaceView: View {
                     showFreeSpaceInDiskMaps: showFreeSpaceInDiskMaps,
                     discardPileRootNodeIDs: discardPileRootNodeIDs,
                     movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
-                    fullDiskAccessStatus: fullDiskAccessStatus,
+                    showsContents: $showsContents,
                     actions: actions
                 )
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    // The system draws the title here, and it can't be replaced.
+                    if #unavailable(macOS 15.0) {
+                        titleView(snapshot: snapshot, focusNode: focusNode)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             } else if scanState.isScanning {
                 ScanningWorkspaceState(
                     progress: scanState.progress,
@@ -117,6 +136,7 @@ struct WorkspaceView: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { contentFrame = $0 }
         .overlay(alignment: .top) {
             if let folderRescanState = scanState.folderRescanState, !folderRescanState.isBackground {
                 FolderRescanProgressBanner(
@@ -152,17 +172,55 @@ struct WorkspaceView: View {
             TopBannerPresentation.animation(reduceMotion: reduceMotion),
             value: scanState.scanCompletionNotice
         )
+        .navigationTitle(windowTitle)
         .hidingWindowToolbarBackgroundWhenAvailable()
+        .replacingWindowTitleWhenAvailable(isReplaced: navigation.currentFocusNode != nil)
         .toolbar {
-            ToolbarItem(placement: .automatic) { Spacer() }
-            ToolbarItemGroup(placement: .automatic) {
+            ToolbarItemGroup(placement: .navigation) {
                 Button {
-                    actions.chooseFolder()
+                    actions.navigateBack()
                 } label: {
-                    Label("Choose Folder", systemImage: "folder.badge.plus")
+                    Label("Back", systemImage: "chevron.backward")
                 }
-                .disabled(scanState.isForegroundScanOperationInProgress)
-                .help("Choose Folder")
+                .disabled(!navigation.canNavigateBack)
+                .help("Back")
+
+                Button {
+                    actions.navigateForward()
+                } label: {
+                    Label("Forward", systemImage: "chevron.forward")
+                }
+                .disabled(!navigation.canNavigateForward)
+                .help("Forward")
+            }
+
+            if let snapshot = scanState.snapshot, let focusNode = navigation.currentFocusNode {
+                if #available(macOS 26.0, *) {
+                    ToolbarItem(placement: .navigation) {
+                        titleView(snapshot: snapshot, focusNode: focusNode)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else if #available(macOS 15.0, *) {
+                    ToolbarItem(placement: .navigation) {
+                        titleView(snapshot: snapshot, focusNode: focusNode)
+                    }
+                }
+            }
+
+            ToolbarItem(placement: .automatic) { Spacer() }
+
+            ToolbarItemGroup(placement: .automatic) {
+                // With a finished scan on screen, starting another one is
+                // File > Scan Folder, a drop or the sidebar.
+                if scanState.snapshot == nil {
+                    Button {
+                        actions.chooseFolder()
+                    } label: {
+                        Label("Choose Folder", systemImage: "folder.badge.plus")
+                    }
+                    .disabled(scanState.isForegroundScanOperationInProgress)
+                    .help("Choose Folder")
+                }
 
                 if scanState.canStopScan {
                     Button {
@@ -171,26 +229,18 @@ struct WorkspaceView: View {
                         Label("Stop", systemImage: "stop.fill")
                     }
                     .help("Stop Scan")
-                } else {
+                } else if let snapshot = scanState.snapshot, !snapshot.source.isImported {
                     Button {
                         actions.rescan()
                     } label: {
                         Label(rescanButtonTitle, systemImage: "arrow.clockwise")
                     }
                     .disabled(!actions.canRescanCurrentFolder())
-                    .help(rescanButtonTitle)
+                    .help(rescanButtonHelp)
                     .workspaceTourAnchor(.rescan)
-
-                    Button {
-                        actions.compareScans()
-                    } label: {
-                        Label("Compare Scans", systemImage: "rectangle.split.2x1")
-                    }
-                    .disabled(!actions.canCompareScans())
-                    .help("Compare Scans")
                 }
             }
-            ToolbarItem(placement: .automatic) { Spacer() }
+
             if scanState.snapshot != nil {
                 ToolbarItem(placement: .automatic) {
                     visualizationModePicker
@@ -246,6 +296,41 @@ private extension WorkspaceView {
         )
     }
 
+    var rescanButtonHelp: String {
+        guard let finishedAt = scanState.snapshot?.finishedAt else { return rescanButtonTitle }
+        return rescanButtonTitle + "\n" + String(localized: "Scanned \(RadixFormatters.date(finishedAt))")
+    }
+
+    var windowTitle: String {
+        guard scanState.snapshot != nil, let focusNode = navigation.currentFocusNode else {
+            return "Radix"
+        }
+        return focusNode.name
+    }
+
+    func titleView(snapshot: ScanSnapshot, focusNode: FileNodeRecord) -> some View {
+        WorkspaceTitleView(
+            navigation: navigation,
+            snapshot: snapshot,
+            focusNode: focusNode,
+            fullDiskAccessStatus: fullDiskAccessStatus,
+            maxWidth: titleMaxWidth,
+            actions: actions
+        )
+    }
+
+    /// The toolbar gives its items as much room as they ask for, so the title has to know
+    /// where the map ends.
+    var titleMaxWidth: CGFloat {
+        let windowButtonsWidth: CGFloat = 130
+        let historyButtonsWidth: CGFloat = 96
+        // They sit above the inspector once it is open, but it takes up no room yet when it starts to.
+        let trailingButtonsWidth: CGFloat = 200
+        let start = max(contentFrame.minX, windowButtonsWidth) + historyButtonsWidth
+        let end = min(contentFrame.maxX - 12, windowWidth - trailingButtonsWidth)
+        return max(end - start, 160)
+    }
+
     var visualizationModePicker: some View {
         Picker("Disk Map Style", selection: $visualizationMode) {
             Label("Sunburst", systemImage: "chart.pie")
@@ -274,6 +359,17 @@ private extension View {
     func hidingWindowToolbarBackgroundWhenAvailable() -> some View {
         if #available(macOS 15.0, *) {
             toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+        } else {
+            self
+        }
+    }
+
+    /// The path stands in for the title, which still names the window
+    /// in the Window menu and Mission Control.
+    @ViewBuilder
+    func replacingWindowTitleWhenAvailable(isReplaced: Bool) -> some View {
+        if #available(macOS 15.0, *) {
+            toolbar(removing: isReplaced ? .title : nil)
         } else {
             self
         }

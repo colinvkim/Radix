@@ -116,14 +116,12 @@ nonisolated enum SunburstColorResolver {
             break
         }
 
-        let branchHue = DiskMapColorMath.stableUnitInterval(for: token.branchID)
         let localUnit = DiskMapColorMath.stableUnitInterval(for: token.localID)
         let localVariant = DiskMapColorMath.centered(localUnit)
         let depthTone = min(Double(token.depth), 6)
         let hue = DiskMapColorMath.normalizedHue(
-            branchHue
-                + (localVariant * 0.11)
-                + (Double(token.depth % 2) * 0.015)
+            DiskMapPalette.hue(at: token.branchIndex)
+                + (token.branchID == token.localID ? 0 : localVariant * 0.1)
         )
         let saturation = DiskMapColorMath.clamped(
             0.74
@@ -131,7 +129,7 @@ nonisolated enum SunburstColorResolver {
                 + (localVariant * 0.08),
             lower: 0.48,
             upper: 0.86
-        )
+        ) * DiskMapPalette.saturationScale(at: token.branchIndex)
         let brightness = DiskMapColorMath.clamped(
             0.84
                 - (depthTone * 0.055)
