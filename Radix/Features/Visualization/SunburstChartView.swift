@@ -89,10 +89,11 @@ struct SunburstChartView: View {
         if let nodeID = segment.nodeID, let node = treeStore.node(id: nodeID) {
             return itemReadout(for: node)
         }
-        return .smallerItems(segment, discardPileRole: discardPileOverlay.role(
-            for: nil,
-            aggregateContainerNodeID: segment.containerNodeID
-        ))
+        return .smallerItems(
+            label: segment.label,
+            size: segment.totalSize,
+            discardPileRole: discardPileOverlay.role(for: nil, aggregateContainerNodeID: segment.containerNodeID)
+        )
     }
 
     /// Only spoken. On screen the list and the inspector already show the selection, and

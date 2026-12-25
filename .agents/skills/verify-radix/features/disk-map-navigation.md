@@ -7,10 +7,10 @@ After a scan, the user explores space with a sunburst or treemap disk map and th
 - `map-style` toggles Sunburst / Treemap in the toolbar.
 - `map-select-table` selects a row and shows it in the inspector.
 - `map-select-chart` selects a segment with arrow keys (or a click).
-- `map-drill` opens a folder (Return or double-click on a row, ⌘↓ on the chart) and goes back up (path in the title, middle of the sunburst, ⌘↑, Go to Parent).
+- `map-drill` opens a folder (Return or double-click on a row, ⌘↓ on the chart) and goes back up (path in the title, middle of the sunburst, header of the treemap, ⌘↑, Go to Parent).
 - `map-history` Back / Forward (toolbar, ⌘[ / ⌘]).
 - `map-goto` Navigate > Go to Path… (⌘⇧G) jumps to a path inside the scan.
-- `map-hover` hovering a segment shows its name, size and share of the folder in the middle of the sunburst; a treemap tile shows a tooltip.
+- `map-hover` hovering a segment shows its name, size and share of the folder in the middle of the sunburst, or at the right end of the treemap's header. Hovering the middle or the header shows an up arrow instead of the words, unless the open folder is the scanned one.
 - `map-contents` the file list below the map opens and closes.
 
 ## How to get to it (user POV)
@@ -47,6 +47,6 @@ Preconditions:
 - The chart is one AX element (`AXUnknown`) with no children; in background mode, segments are reachable only with `focus` + arrow keys.
 - `key return` opens the selected row only while the table has focus; `focus "desc=Contents table"` first.
 - Go to Parent is not a history step, so Forward stays disabled after it. Use Back to test history.
-- Treemap tooltips and the Quick Look panel look alike in AX (`id=QLAXImageAndText_Text`). If `$V ax window-ids` lists an extra window, Quick Look may be open; `key escape` closes it.
+- If `$V ax window-ids` lists an extra window, Quick Look may be open; `key escape` closes it.
 - The Go to Path sheet's field handle is not yet recorded here. `snap` it the first time and add the handle to this file.
 - Wait ~1 s for chart animation before screenshots; a mid-animation sunburst looks broken.

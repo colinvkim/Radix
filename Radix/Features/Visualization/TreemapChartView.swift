@@ -2,12 +2,9 @@ import Combine
 import SwiftUI
 
 struct TreemapChartView: View {
-    private static let chartPadding: CGFloat = 18
-    private static let viewportControlsAvoidanceSize = CGSize(width: 150, height: 58)
-
     let rootNode: FileNodeRecord
+    let parentNode: FileNodeRecord?
     let treeStore: DiskMapTreeStore
-    let activeTarget: ScanTarget?
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
     let selectedNodeID: String?
     let link: DiskMapLink
@@ -18,19 +15,20 @@ struct TreemapChartView: View {
     let onSelect: (String?) -> Void
     let onQuickLook: () -> Bool
     let onZoom: (String) -> Void
+    let onNavigateToParent: () -> Void
     let fileDragController: FileDragController
     let onDiscardPileDragActiveChange: (Bool) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var chartModel: TreemapChartModel
-    @State private var tooltipAnchor = TreemapTooltipAnchor()
+    @State private var isHoveringHeader = false
     private var viewport = ChartViewportState()
     @State private var layoutRetryGeneration = 0
 
     init(
         rootNode: FileNodeRecord,
+        parentNode: FileNodeRecord?,
         treeStore: DiskMapTreeStore,
-        activeTarget: ScanTarget?,
         focusedWorkspaceTarget: FocusState<WorkspaceFocusTarget?>.Binding,
         selectedNodeID: String?,
         link: DiskMapLink,
@@ -41,13 +39,14 @@ struct TreemapChartView: View {
         onSelect: @escaping (String?) -> Void,
         onQuickLook: @escaping () -> Bool,
         onZoom: @escaping (String) -> Void,
+        onNavigateToParent: @escaping () -> Void,
         fileDragController: FileDragController,
         onDiscardPileDragActiveChange: @escaping (Bool) -> Void,
         chartModel: @autoclosure @escaping () -> TreemapChartModel = TreemapChartModel()
     ) {
         self.rootNode = rootNode
+        self.parentNode = parentNode
         self.treeStore = treeStore
-        self.activeTarget = activeTarget
         self._focusedWorkspaceTarget = focusedWorkspaceTarget
         self.selectedNodeID = selectedNodeID
         self.link = link
@@ -58,35 +57,43 @@ struct TreemapChartView: View {
         self.onSelect = onSelect
         self.onQuickLook = onQuickLook
         self.onZoom = onZoom
+        self.onNavigateToParent = onNavigateToParent
         self.fileDragController = fileDragController
         self.onDiscardPileDragActiveChange = onDiscardPileDragActiveChange
         _chartModel = StateObject(wrappedValue: chartModel())
     }
 
-    private var displayedNode: FileNodeRecord {
-        if let hoveredNodeID = chartModel.hoveredSegment?.nodeID,
-           let hoveredNode = treeStore.node(id: hoveredNodeID) {
-            return hoveredNode
-        }
-        if let selectedNodeID,
-           let selectedNode = treeStore.node(id: selectedNodeID) {
-            return selectedNode
-        }
-        return rootNode
+    private var folderReadout: DiskMapReadout {
+        .folder(rootNode, in: treeStore)
     }
 
-    private var tooltipContent: TreemapTooltipContent? {
-        guard let hoveredSegment = chartModel.hoveredSegment else { return nil }
-        return TreemapTooltipContent.content(
-            for: hoveredSegment,
-            rootNode: rootNode,
+    /// The item under the pointer.
+    private var hoveredItemReadout: DiskMapReadout? {
+        guard layoutPresentationState.canUseRenderedLayout,
+              let segment = chartModel.hoveredSegment else { return nil }
+        if let nodeID = segment.nodeID, let node = treeStore.node(id: nodeID) {
+            return itemReadout(for: node)
+        }
+        return .smallerItems(
+            label: segment.label,
+            size: segment.totalSize,
+            discardPileRole: discardPileOverlay.role(for: nil, aggregateContainerNodeID: segment.containerNodeID)
+        )
+    }
+
+    /// Only spoken. On screen the list and the inspector already show the selection.
+    private var selectedItemReadout: DiskMapReadout? {
+        guard let node = chartModel.selectedSegment(nodeID: selectedNodeID)?.nodeID.flatMap({ treeStore.node(id: $0) })
+        else { return nil }
+        return itemReadout(for: node)
+    }
+
+    private func itemReadout(for node: FileNodeRecord) -> DiskMapReadout {
+        .item(
+            node,
+            inFolder: rootNode,
             treeStore: treeStore,
-            discardPileRole: discardPileOverlay.role(
-                for: hoveredSegment.nodeID,
-                aggregateContainerNodeID: hoveredSegment.isAggregate
-                    ? hoveredSegment.containerNodeID
-                    : nil
-            )
+            discardPileRole: discardPileOverlay.role(for: node.id)
         )
     }
 
@@ -100,7 +107,8 @@ struct TreemapChartView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let baseChartFrame = chartFrame(in: geometry.size)
+            let tileLayout = TreemapFolderTileLayout(size: geometry.size)
+            let baseChartFrame = tileLayout.content
             let viewportContentFrame = viewportContentFrame(in: baseChartFrame)
             let layoutTaskID = TreemapLayoutTaskID(
                 layoutID: layoutID,
@@ -109,8 +117,16 @@ struct TreemapChartView: View {
             )
             let layoutPresentation = layoutPresentationState
             let canAdjustViewport = self.canAdjustViewport
-            let tooltipContent = self.tooltipContent
             ZStack {
+                TreemapFolderTile(
+                    folder: folderReadout,
+                    item: hoveredItemReadout,
+                    layout: tileLayout,
+                    showsUpArrow: isHoveringHeader
+                )
+                .equatable()
+                .allowsHitTesting(false)
+
                 TreemapRenderedChartLayer(
                     layout: chartModel.renderedLayout,
                     renderVersion: chartModel.renderedLayoutVersion,
@@ -139,10 +155,14 @@ struct TreemapChartView: View {
                     attachViewport: viewport.attach,
                     onHover: { location in
                         guard layoutPresentation.canUseRenderedLayout else { return }
-                        updateHover(at: location, in: baseChartFrame)
+                        updateHover(at: location, in: baseChartFrame, header: tileLayout.header)
                     },
                     onClick: { location, clickCount in
                         guard layoutPresentation.canUseRenderedLayout else { return }
+                        if tileLayout.header.contains(location) {
+                            if clickCount == 1, parentNode != nil { onNavigateToParent() }
+                            return
+                        }
                         handleClick(
                             at: location,
                             in: baseChartFrame,
@@ -173,7 +193,7 @@ struct TreemapChartView: View {
                         )
                     },
                     canStartPan: { location in
-                        fileDragSegment(
+                        !tileLayout.header.contains(location) && fileDragSegment(
                             at: location,
                             in: baseChartFrame,
                             discardPileOverlay: discardPileOverlay
@@ -187,6 +207,10 @@ struct TreemapChartView: View {
                         )
                     },
                     onDiscardPileDragActiveChange: onDiscardPileDragActiveChange,
+                    help: { location in
+                        guard let parentNode, tileLayout.header.contains(location) else { return nil }
+                        return String(localized: "Go up to \(parentNode.name)", comment: "Tooltip for the sunburst chart center navigation affordance.")
+                    },
                     isPanEnabled: canAdjustViewport && viewport.transform.isZoomed
                 )
                 .focused($focusedWorkspaceTarget, equals: .chart)
@@ -204,22 +228,15 @@ struct TreemapChartView: View {
             }
             .chartViewportChrome(
                 accessibilityLabel: Text("Treemap disk usage chart"),
-                accessibilityValue: accessibilityValue(tooltipContent: tooltipContent),
-                accessibilityHint: Text("Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Press Command-Up Arrow to go up."),
+                accessibilityValue: (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription,
+                accessibilityHint: Text(accessibilityHint),
                 transform: viewport.transform,
                 canAdjustViewport: canAdjustViewport,
                 layoutFailure: layoutPresentation.showsFailure ? chartModel.layoutReadiness.failure : nil,
                 retryLayout: { layoutRetryGeneration += 1 },
                 performViewportAction: { handleViewportAction($0, in: baseChartFrame) }
             ) {
-                if layoutPresentation.canUseRenderedLayout, let tooltipContent {
-                    TreemapTooltipLayer(
-                        content: tooltipContent,
-                        anchor: tooltipAnchor,
-                        bounds: CGRect(origin: .zero, size: geometry.size),
-                        controlsFrame: canAdjustViewport && viewport.transform.isZoomed ? viewportControlsFrame(in: geometry.size) : nil
-                    )
-                }
+                EmptyView()
             }
             .animation(chartTransitionAnimation, value: chartModel.layoutReadiness.renderedLayoutID)
             .onDisappear {
@@ -326,24 +343,12 @@ struct TreemapChartView: View {
         "\(layoutID)|retry:\(layoutRetryGeneration)"
     }
 
-    private func accessibilityValue(tooltipContent: TreemapTooltipContent?) -> String {
-        if let tooltipContent {
-            return tooltipContent.accessibilityDescription
+    private var accessibilityHint: String {
+        if parentNode != nil {
+            return String(localized: "Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Click the header or press Command-Up Arrow to go up.", comment: "Accessibility hint for the treemap when navigating upward is available.")
         }
 
-        let status = discardPileOverlay.role(for: displayedNode.id)?.statusText
-            ?? displayedNode.itemKind(activeTarget: activeTarget)
-        return String(localized: "\(displayedNode.displayName), \(RadixFormatters.size(displayedNode.allocatedSize)), \(status)", comment: "Accessibility value describing the selected treemap tile.")
-    }
-
-    private func chartFrame(in size: CGSize) -> CGRect {
-        let inset = Self.chartPadding
-        return CGRect(
-            x: inset,
-            y: inset,
-            width: max(size.width - (inset * 2), 1),
-            height: max(size.height - (inset * 2), 1)
-        )
+        return String(localized: "Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in.", comment: "Accessibility hint for the treemap.")
     }
 
     private func viewportContentFrame(in baseChartFrame: CGRect) -> CGRect {
@@ -369,8 +374,15 @@ struct TreemapChartView: View {
     private func updateHover(
         at location: CGPoint?,
         in frame: CGRect,
+        header: CGRect? = nil,
         using transform: ChartViewportTransform? = nil
     ) {
+        if !viewport.isAnimating, parentNode != nil, let location, header?.contains(location) == true {
+            clearHover()
+            isHoveringHeader = true
+            return
+        }
+
         guard !viewport.isAnimating,
               let location,
               let segment = hitTest(
@@ -382,18 +394,9 @@ struct TreemapChartView: View {
             return
         }
 
-        tooltipAnchor.location = location
+        isHoveringHeader = false
         chartModel.setHoveredSegmentID(segment.id)
         link.setMapHover(segment.nodeID ?? segment.containerNodeID)
-    }
-
-    private func viewportControlsFrame(in size: CGSize) -> CGRect {
-        CGRect(
-            x: max(size.width - Self.viewportControlsAvoidanceSize.width, 0),
-            y: max(size.height - Self.viewportControlsAvoidanceSize.height, 0),
-            width: min(Self.viewportControlsAvoidanceSize.width, size.width),
-            height: min(Self.viewportControlsAvoidanceSize.height, size.height)
-        )
     }
 
     private func handleClick(
@@ -519,106 +522,9 @@ struct TreemapChartView: View {
     }
 
     private func clearHover() {
-        tooltipAnchor.location = nil
+        isHoveringHeader = false
         chartModel.setHoveredSegmentID(nil)
         link.setMapHover(nil)
-    }
-}
-
-/// Holds the pointer position outside the chart's state, so a mouse move
-/// inside one tile updates only the tooltip, not the whole chart body.
-private final class TreemapTooltipAnchor: ObservableObject {
-    @Published var location: CGPoint?
-}
-
-private struct TreemapTooltipLayer: View {
-    let content: TreemapTooltipContent
-    @ObservedObject var anchor: TreemapTooltipAnchor
-    let bounds: CGRect
-    let controlsFrame: CGRect?
-
-    var body: some View {
-        if let location = anchor.location {
-            TreemapHoverTooltip(content: content)
-                .frame(width: 272)
-                .fixedSize(horizontal: false, vertical: true)
-                .visualEffect { [bounds, controlsFrame] effect, tooltip in
-                    let origin = TreemapTooltipPlacement.origin(
-                        for: location, tooltipSize: tooltip.size, in: bounds, avoiding: controlsFrame
-                    )
-                    return effect.offset(x: origin.x, y: origin.y)
-                }
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-                .transition(.opacity)
-        }
-    }
-}
-
-private struct TreemapHoverTooltip: View {
-    private static let iconColumnWidth: CGFloat = 18
-
-    let content: TreemapTooltipContent
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if let status = content.status {
-                Text(status)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: content.systemImageName)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: Self.iconColumnWidth)
-
-                Text(content.title)
-                    .font(.headline.weight(.semibold))
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            tooltipTextRow {
-                Text(content.sizeAndSignificance)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "folder")
-                        .frame(width: Self.iconColumnWidth)
-
-                    Text(content.location)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                tooltipTextRow {
-                    Text(content.metadata)
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(.primary.opacity(0.76))
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(.thickMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 7, y: 2)
-    }
-
-    private func tooltipTextRow<Content: View>(
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Color.clear
-                .frame(width: Self.iconColumnWidth, height: 0)
-                .accessibilityHidden(true)
-            content()
-        }
     }
 }
 
