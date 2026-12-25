@@ -417,12 +417,13 @@ nonisolated struct ScanArchiveFrameEncoder {
     /// - Parameter parentPrefix: The parent's ID with a trailing slash, or `nil`
     ///   when the node cannot be located relative to its parent.
     mutating func append(
-        _ node: FileNodeRecord,
+        _ record: UnsafePointer<FileNodeRecord>,
         childCount: Int,
         isRoot: Bool,
         parentPrefix: [UInt8]?
     ) {
         var flags: ScanArchiveNodeFlags = []
+        let node = record.pointee
         if node.isDirectory { flags.insert(.isDirectory) }
         if node.isSymbolicLink { flags.insert(.isSymbolicLink) }
         if node.mayShareDataBlocks { flags.insert(.mayShareDataBlocks) }
@@ -438,14 +439,13 @@ nonisolated struct ScanArchiveFrameEncoder {
         } else {
             appendSizes(of: node, flags: &flags)
         }
-        if let date = node.lastModified {
+        if let bits = record.modificationTime?.bitPattern {
             flags.insert(.hasDate)
-            let bits = date.timeIntervalSinceReferenceDate.bitPattern
             self[.dates].appendDelta(bits, from: previousDate)
             previousDate = bits
         }
-        appendIdentities(of: node, flags: &flags)
-        appendLocation(of: node, isRoot: isRoot, parentPrefix: parentPrefix, flags: &flags)
+        appendIdentities(of: record, flags: &flags)
+        appendLocation(of: record, isRoot: isRoot, parentPrefix: parentPrefix, flags: &flags)
         self.flags.append(flags)
     }
 
@@ -469,36 +469,26 @@ nonisolated struct ScanArchiveFrameEncoder {
         }
     }
 
-    private mutating func appendIdentities(of node: FileNodeRecord, flags: inout ScanArchiveNodeFlags) {
-        let identity = node.fileIdentity
-        switch identity {
-        case .fileSystem(let device, let inode, _, _)?:
-            flags.insert(.hasFileSystemIdentity)
-            let nodeVolume = ScanArchiveVolume(
-                device: device,
-                token: identity?.darwinIdentity?.volumeToken
-            )
-            if nodeVolume != volume {
-                flags.insert(.changesVolume)
-                self[.identities].appendUnsigned(device)
-                self[.identities].appendByte(nodeVolume.token == nil ? 0 : 1)
-                if let token = nodeVolume.token {
-                    self[.identities].appendUnsigned(token)
-                }
-                volume = nodeVolume
+    private mutating func appendIdentities(of node: UnsafePointer<FileNodeRecord>, flags: inout ScanArchiveNodeFlags) {
+        if let inode = node.inode {
+            append(inode: inode, on: ScanArchiveVolume(device: node.device, token: nil), flags: &flags)
+        } else {
+            let identity = node.fileIdentity
+            switch identity {
+            case .fileSystem(let device, let inode, _, _)?:
+                let volume = ScanArchiveVolume(device: device, token: identity?.darwinIdentity?.volumeToken)
+                append(inode: inode, on: volume, flags: &flags)
+            case .resourceIdentifier(let identifier, _, _)?:
+                flags.insert(.hasResourceIdentity)
+                self[.identities].appendUnsigned(UInt64(identifier.count))
+                self[.identities].appendBytes(identifier)
+            case nil:
+                break
             }
-            self[.inodes].appendDelta(inode, from: previousInode)
-            previousInode = inode
-        case .resourceIdentifier(let identifier, _, _)?:
-            flags.insert(.hasResourceIdentity)
-            self[.identities].appendUnsigned(UInt64(identifier.count))
-            self[.identities].appendBytes(identifier)
-        case nil:
-            break
         }
-        if node.linkCount != 1 {
+        if node.pointee.linkCount != 1 {
             flags.insert(.hasLinkCount)
-            self[.identities].appendUnsigned(node.linkCount)
+            self[.identities].appendUnsigned(node.pointee.linkCount)
         }
         if let clone = node.cloneIdentity {
             flags.insert(.hasCloneIdentity)
@@ -510,18 +500,47 @@ nonisolated struct ScanArchiveFrameEncoder {
         }
     }
 
+    private mutating func append(
+        inode: UInt64,
+        on nodeVolume: ScanArchiveVolume,
+        flags: inout ScanArchiveNodeFlags
+    ) {
+        flags.insert(.hasFileSystemIdentity)
+        if nodeVolume != volume {
+            flags.insert(.changesVolume)
+            self[.identities].appendUnsigned(nodeVolume.device)
+            self[.identities].appendByte(nodeVolume.token == nil ? 0 : 1)
+            if let token = nodeVolume.token {
+                self[.identities].appendUnsigned(token)
+            }
+            volume = nodeVolume
+        }
+        self[.inodes].appendDelta(inode, from: previousInode)
+        previousInode = inode
+    }
+
     private mutating func appendLocation(
-        of node: FileNodeRecord,
+        of record: UnsafePointer<FileNodeRecord>,
         isRoot: Bool,
         parentPrefix: [UInt8]?,
         flags: inout ScanArchiveNodeFlags
     ) {
         if isRoot {
             // The manifest holds the root's path.
-            appendName(node.name.utf8)
+            appendName(record.pointee.name.utf8)
             return
         }
-        let didAppendComponent = withUnsafePointer(to: node) { $0.withIDBytes { idBytes in
+        // Most nodes share the parent's ID, so there is no need to put theirs together.
+        if let parentPrefix, record.isLocatedByID, record.withPathParts({ parent, name in
+            guard let parent, parent.count + 1 == parentPrefix.count, Self.isSafeComponent(name),
+                  memcmp(parent.baseAddress!, parentPrefix, parent.count) == 0 else { return false }
+            appendName(name)
+            return true
+        }) {
+            return
+        }
+        let node = record.pointee
+        let didAppendComponent = record.withIDBytes { idBytes in
             guard let parentPrefix, !node.isSynthetic,
                   let component = Self.component(of: idBytes, after: parentPrefix),
                   Self.path(of: node, matches: idBytes) else { return false }
@@ -533,7 +552,7 @@ nonisolated struct ScanArchiveFrameEncoder {
                 self[.explicitLocations].appendString(name)
             }
             return true
-        } }
+        }
         if !didAppendComponent {
             flags.insert(.hasExplicitLocation)
             if node.url.hasDirectoryPath != node.isDirectory { flags.insert(.invertsURLDirectoryHint) }

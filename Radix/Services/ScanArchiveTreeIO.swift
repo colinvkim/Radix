@@ -29,7 +29,8 @@ extension ScanArchiveService {
         cancellation: ParallelCancellation,
         progressReporter: ScanArchiveProgressReporter?
     ) throws -> String {
-        let order = try Self.preorderNodeIndices(of: treeStore, cancellation: cancellation)
+        let tree = try Preorder(of: treeStore, cancellation: cancellation)
+        let order = tree.nodeIndices
         let nodeCountPerFrame = ScanArchiveTreeLayout.nodeCountPerFrame
         let frameCount = (order.count + nodeCountPerFrame - 1) / nodeCountPerFrame
         // Write in batches so a large export never holds every frame in memory.
@@ -53,20 +54,22 @@ extension ScanArchiveService {
 
         reportProgress(0)
         try write(ScanArchiveTreeLayout.magic)
-        for batchStart in stride(from: 0, to: frameCount, by: batchSize) {
-            let batchCount = min(batchSize, frameCount - batchStart)
-            let frames = try ParallelWork.map(count: batchCount, cancellation: cancellation) { offset in
-                let start = (batchStart + offset) * nodeCountPerFrame
-                let nodeIndices = order[start..<min(start + nodeCountPerFrame, order.count)]
-                return (nodeCount: nodeIndices.count, encoded: try Self.encodedFrame(treeStore, nodeIndices: nodeIndices))
+        try treeStore.withRecords(at: order) { records in
+            for batchStart in stride(from: 0, to: frameCount, by: batchSize) {
+                let batchCount = min(batchSize, frameCount - batchStart)
+                let frames = try ParallelWork.map(count: batchCount, cancellation: cancellation) { offset in
+                    let start = (batchStart + offset) * nodeCountPerFrame
+                    let nodes = start..<min(start + nodeCountPerFrame, order.count)
+                    return (nodeCount: nodes.count, encoded: try Self.encodedFrame(tree, nodes: nodes, records: records))
+                }
+                for (nodeCount, frame) in frames {
+                    try expansion.addFrame(
+                        nodeCount: nodeCount, columnByteCount: frame.columnByteCount, pathByteCount: frame.pathByteCount
+                    )
+                    try write(frame.data)
+                }
+                reportProgress(min((batchStart + batchCount) * nodeCountPerFrame, order.count))
             }
-            for (nodeCount, frame) in frames {
-                try expansion.addFrame(
-                    nodeCount: nodeCount, columnByteCount: frame.columnByteCount, pathByteCount: frame.pathByteCount
-                )
-                try write(frame.data)
-            }
-            reportProgress(min((batchStart + batchCount) * nodeCountPerFrame, order.count))
         }
         try cancellation.check()
         return Data(hasher.finalize()).base64EncodedString()
@@ -74,55 +77,65 @@ extension ScanArchiveService {
 
     /// The format relies on this exact order, so it is derived from the child
     /// lists instead of trusting the store's cached traversal.
-    private static func preorderNodeIndices(
-        of treeStore: FileTreeStore,
-        cancellation: ParallelCancellation
-    ) throws -> [FileTreeNodeIndex] {
-        guard let rootIndex = treeStore.nodeIndex(id: treeStore.rootID) else {
-            throw ScanArchiveError.topology(localized: "root node is missing from node order")
-        }
-        var order: [FileTreeNodeIndex] = []
-        order.reserveCapacity(treeStore.nodeCount)
-        var stack = [rootIndex]
-        while let nodeIndex = stack.popLast() {
-            if order.count.isMultiple(of: 4_096) {
-                try cancellation.check()
+    ///
+    /// Threads that asked the store for the children and parent of every node would mostly
+    /// wait for each other, since each answer changes reference counts that all of them share.
+    private struct Preorder: Sendable {
+        private(set) var nodeIndices: [FileTreeNodeIndex] = []
+        private(set) var childCounts: [UInt32] = []
+        /// Positions in `nodeIndices`. The root is its own parent.
+        private(set) var parents: [UInt32] = []
+
+        init(of treeStore: FileTreeStore, cancellation: ParallelCancellation) throws {
+            guard let rootIndex = treeStore.nodeIndex(id: treeStore.rootID) else {
+                throw ScanArchiveError.topology(localized: "root node is missing from node order")
             }
-            order.append(nodeIndex)
-            stack.append(contentsOf: treeStore.childIndices(of: nodeIndex).reversed())
+            nodeIndices.reserveCapacity(treeStore.nodeCount)
+            childCounts.reserveCapacity(treeStore.nodeCount)
+            parents.reserveCapacity(treeStore.nodeCount)
+            var stack: [(node: FileTreeNodeIndex, parent: UInt32)] = [(rootIndex, 0)]
+            while let (nodeIndex, parent) = stack.popLast() {
+                if nodeIndices.count.isMultiple(of: 4_096) {
+                    try cancellation.check()
+                }
+                let children = treeStore.childIndices(of: nodeIndex)
+                let position = UInt32(nodeIndices.count)
+                nodeIndices.append(nodeIndex)
+                childCounts.append(UInt32(children.count))
+                parents.append(parent)
+                for child in children.reversed() { stack.append((child, position)) }
+            }
+            guard nodeIndices.count == treeStore.nodeCount else {
+                throw ScanArchiveError.topology(localized:
+                    "\(treeStore.nodeCount - nodeIndices.count) node(s) are not reachable from root"
+                )
+            }
         }
-        guard order.count == treeStore.nodeCount else {
-            throw ScanArchiveError.topology(localized:
-                "\(treeStore.nodeCount - order.count) node(s) are not reachable from root"
-            )
-        }
-        return order
     }
 
     private static func encodedFrame(
-        _ treeStore: FileTreeStore,
-        nodeIndices: ArraySlice<FileTreeNodeIndex>
+        _ tree: Preorder,
+        nodes: Range<Int>,
+        records: FileNodeRecords
     ) throws -> (data: Data, columnByteCount: Int, pathByteCount: Int) {
         var encoder = ScanArchiveFrameEncoder()
         var pathByteCount = 0
-        var prefixParentIndex: FileTreeNodeIndex?
+        var prefixParent: Int?
         var parentPrefix: [UInt8]?
-        for nodeIndex in nodeIndices {
-            guard let node = treeStore.node(at: nodeIndex) else {
-                throw ScanArchiveError.nodes(localized: "node index disappeared while exporting")
-            }
-            let parentIndex = treeStore.parentIndex(of: nodeIndex)
-            if let parentIndex, parentIndex != prefixParentIndex {
-                let parent = treeStore.node(at: parentIndex)
+        for offset in nodes {
+            let node = records[offset]
+            let isRoot = offset == 0
+            let parent = Int(tree.parents[offset])
+            if !isRoot, parent != prefixParent {
                 // Synthetic IDs are not paths, so nothing can be located below them.
-                parentPrefix = parent.flatMap { $0.isSynthetic ? nil : pathPrefix(forParentID: $0.id) }
-                prefixParentIndex = parentIndex
+                parentPrefix = records[parent].pointee.isSynthetic ? nil : pathPrefix(forParentID: records[parent].id)
+                prefixParent = parent
             }
-            pathByteCount += withUnsafePointer(to: node) { $0.withIDBytes(\.count) }
+            pathByteCount += node.withPathParts { parent, name in parent.map { $0.count + 1 + name.count } ?? name.count }
             encoder.append(
                 node,
-                childCount: treeStore.childIndices(of: nodeIndex).count,
-                isRoot: parentIndex == nil,
+                childCount: Int(tree.childCounts[offset]),
+                isRoot: isRoot,
                 parentPrefix: parentPrefix
             )
         }

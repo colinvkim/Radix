@@ -585,8 +585,9 @@ nonisolated extension UnsafePointer<FileNodeRecord> {
             }!
         }
         guard let start = FilePathContainment.exactPrefixLength(of: pointee.basePath, below: parentID) else { return false }
-        let component = pointee.basePath.utf8.dropFirst(start)
-        return !component.isEmpty && !component.contains(0x2F)
+        return pointee.basePath.utf8.withContiguousStorageIfAvailable {
+            $0.count > start && memchr($0.baseAddress! + start, 0x2F, $0.count - start) == nil
+        }!
     }
 
     /// Whether this node shares its parent's ID, `parentID`, and only adds a name that
@@ -671,20 +672,29 @@ nonisolated extension UnsafePointer<FileNodeRecord> {
         pointee.flags.contains(.hasCloneIdentity) ? pointee.extras?.cloneIdentity : nil
     }
 
-    var lastModified: Date? {
-        pointee.flags.contains(.hasModificationTime)
-            ? Date(timeIntervalSinceReferenceDate: pointee.modificationTime)
-            : nil
+    var lastModified: Date? { modificationTime.map(Date.init(timeIntervalSinceReferenceDate:)) }
+
+    /// `lastModified` without a `Date`, which takes much longer to make than to use.
+    var modificationTime: TimeInterval? {
+        pointee.flags.contains(.hasModificationTime) ? pointee.modificationTime : nil
     }
 
     /// The inode number, unless only `fileIdentity` has it.
     var inode: UInt64? { pointee.flags.contains(.hasDeviceAndInode) ? pointee.inode : nil }
 
+    /// The device of `inode`. Such an identity has no volume token.
+    var device: UInt64 {
+        // Device IDs are signed 32-bit numbers in a wider field.
+        UInt64(truncatingIfNeeded: Int32(bitPattern: pointee.device))
+    }
+
+    /// Whether the ID and the name alone say where the node is.
+    var isLocatedByID: Bool { !pointee.isSynthetic && pointee.extras?.uncommon == nil }
+
     var fileIdentity: FileIdentity? {
         guard pointee.flags.contains(.hasDeviceAndInode) else { return pointee.extras?.uncommon?.fileIdentity }
         return FileIdentity(
-            // Device IDs are signed 32-bit numbers in a wider field.
-            device: UInt64(truncatingIfNeeded: Int32(bitPattern: pointee.device)),
+            device: device,
             inode: pointee.inode,
             birthTime: pointee.flags.contains(.hasBirthTime)
                 ? Date(timeIntervalSinceReferenceDate: pointee.birthTime)
