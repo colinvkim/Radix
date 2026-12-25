@@ -212,7 +212,7 @@ nonisolated enum VolumeCapacityAccounting {
     ) -> FileNodeRecord {
         FileNodeRecord.directory(
             id: root.id,
-            url: root.url,
+            url: root.explicitURL,
             name: root.name,
             children: children,
             lastModified: root.lastModified,

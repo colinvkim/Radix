@@ -72,37 +72,9 @@ nonisolated struct FileSearchPaths: Sendable {
 
     private static func hasPath(_ node: UnsafePointer<FileNodeRecord>, equalTo id: inout String) -> Bool {
         // A URL made from an ordinary absolute path has that path. Making one is slow.
-        if node.pointee.explicitURL == nil, id.withUTF8(isOrdinaryPath) { return true }
+        if node.pointee.explicitURL == nil, id.withUTF8(FileNodeRecord.isOrdinaryPath) { return true }
         // A URL can decompose accented letters, which makes no difference to a search.
         return node.pointee.url.path == id
-    }
-
-    /// Whether the path is plain ASCII without anything a URL could treat specially:
-    /// empty, "." and ".." components, and characters with a meaning in URLs.
-    private static func isOrdinaryPath(_ path: UnsafeBufferPointer<UInt8>) -> Bool {
-        guard path.first == 0x2F else { return false }
-        var componentStart = 1
-        for (position, byte) in path.enumerated().dropFirst() {
-            switch byte {
-            case 0x2F:
-                guard isOrdinaryComponent(path[componentStart..<position]) else { return false }
-                componentStart = position + 1
-            case 0..<0x20, 0x7F..., 0x25, 0x3F, 0x23, 0x3B:  // Control, not ASCII, "%", "?", "#", ";"
-                return false
-            default:
-                break
-            }
-        }
-        return isOrdinaryComponent(path[componentStart...])
-    }
-
-    private static func isOrdinaryComponent(_ component: Slice<UnsafeBufferPointer<UInt8>>) -> Bool {
-        switch component.count {
-        case 0: false
-        case 1: component.first != 0x2E
-        case 2: component.first != 0x2E || component.last != 0x2E
-        default: true
-        }
     }
 }
 

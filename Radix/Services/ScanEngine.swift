@@ -1699,9 +1699,10 @@ nonisolated final class ScanEngine: Sendable {
                     metrics.recalculateProgress()
                     atomicSummaryPool.updateProgress(metrics, continuation: continuation)
 
+                    let inaccessiblePath = item.url.path
                     let inaccessibleNode = FileNodeRecord(
-                        id: item.url.path,
-                        url: item.url,
+                        id: inaccessiblePath,
+                        url: FileNodeRecord.explicitURL(item.url, id: inaccessiblePath, isDirectory: true),
                         name: ScanTarget.displayName(for: item.url),
                         isDirectory: true,
                         isSymbolicLink: meta.isSymbolicLink,
@@ -1781,9 +1782,10 @@ nonisolated final class ScanEngine: Sendable {
                     }
                     let item = candidate.item
                     let meta = candidate.metadata
+                    let atomicPath = item.url.path
                     let atomicNode = FileNodeRecord(
-                        id: item.url.path,
-                        url: item.url,
+                        id: atomicPath,
+                        url: FileNodeRecord.explicitURL(item.url, id: atomicPath, isDirectory: true),
                         name: ScanTarget.displayName(for: item.url),
                         isDirectory: true,
                         isSymbolicLink: false,
@@ -2066,7 +2068,7 @@ nonisolated final class ScanEngine: Sendable {
 
                 let assembled = FileNodeRecord(
                     id: directoryID,
-                    url: url,
+                    url: FileNodeRecord.explicitURL(url, id: directoryID, isDirectory: true),
                     name: ScanTarget.displayName(for: url, knownPath: directoryID),
                     isDirectory: true,
                     isSymbolicLink: false,
@@ -2459,10 +2461,11 @@ nonisolated final class ScanEngine: Sendable {
     }
 
     private func makeUnavailableNode(for url: URL, isDirectory: Bool) -> FileNodeRecord {
-        FileNodeRecord(
-            id: url.path,
-            url: url,
-            name: ScanTarget.displayName(for: url),
+        let path = url.path
+        return FileNodeRecord(
+            id: path,
+            url: FileNodeRecord.explicitURL(url, id: path, isDirectory: isDirectory),
+            name: ScanTarget.displayName(for: url, knownPath: path),
             isDirectory: isDirectory,
             isSymbolicLink: false,
             allocatedSize: 0,
@@ -2847,7 +2850,7 @@ nonisolated final class ScanEngine: Sendable {
         let path = url.path
         return FileNodeRecord(
             id: path,
-            url: url,
+            url: FileNodeRecord.explicitURL(url, id: path, isDirectory: metadata.isDirectory),
             name: ScanTarget.displayName(for: url, knownPath: path),
             isDirectory: metadata.isDirectory,
             isSymbolicLink: metadata.isSymbolicLink,
@@ -2902,11 +2905,12 @@ nonisolated final class ScanEngine: Sendable {
                 metrics: metrics,
                 continuation: continuation
             )
+            let path = url.path
             return LeafNodeResult(
                 node: FileNodeRecord(
-                    id: url.path,
-                    url: url,
-                    name: ScanTarget.displayName(for: url),
+                    id: path,
+                    url: FileNodeRecord.explicitURL(url, id: path, isDirectory: true),
+                    name: ScanTarget.displayName(for: url, knownPath: path),
                     isDirectory: true,
                     isSymbolicLink: false,
                     allocatedSize: max(metadata.allocatedSize, summary.allocatedSize),

@@ -93,6 +93,44 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         self.isAutoSummarized = isAutoSummarized
     }
 
+    /// The URL to create a record with: `nil` when its ID and directory flag already
+    /// determine `url`. The ID must be `url.path`.
+    static func explicitURL(_ url: URL, id: String, isDirectory: Bool) -> URL? {
+        guard url.hasDirectoryPath == isDirectory else { return url }
+        var path = id
+        if path.withUTF8(isOrdinaryPath) { return nil }
+        let derived = URL(filePath: id, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+        return derived == url && derived.path.utf8.elementsEqual(id.utf8) ? nil : url
+    }
+
+    /// Whether the path is plain ASCII without anything a URL could treat specially:
+    /// empty, "." and ".." components, and characters with a meaning in URLs.
+    static func isOrdinaryPath(_ path: UnsafeBufferPointer<UInt8>) -> Bool {
+        guard path.first == 0x2F else { return false }
+        var componentStart = 1
+        for (position, byte) in path.enumerated().dropFirst() {
+            switch byte {
+            case 0x2F:
+                guard isOrdinaryComponent(path[componentStart..<position]) else { return false }
+                componentStart = position + 1
+            case 0..<0x20, 0x7F..., 0x25, 0x3F, 0x23, 0x3B:  // Control, not ASCII, "%", "?", "#", ";"
+                return false
+            default:
+                break
+            }
+        }
+        return isOrdinaryComponent(path[componentStart...])
+    }
+
+    private static func isOrdinaryComponent(_ component: Slice<UnsafeBufferPointer<UInt8>>) -> Bool {
+        switch component.count {
+        case 0: false
+        case 1: component.first != 0x2E
+        case 2: component.first != 0x2E || component.last != 0x2E
+        default: true
+        }
+    }
+
     /// Keep names used by archives and exclusion accounting stable, and localize only presentation.
     var displayName: String {
         guard isSynthetic else { return name }
@@ -125,9 +163,10 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         !isSynthetic
     }
 
+    /// Pass a `nil` URL only when `id` is the node's absolute path.
     static func directory(
         id: String,
-        url: URL,
+        url: URL?,
         name: String,
         children: [FileNodeRecord],
         lastModified: Date?,

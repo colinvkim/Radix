@@ -576,7 +576,7 @@ nonisolated struct IncrementalRescan: Sendable {
         let metadata = listing.directoryMetadata
         let record = FileNodeRecord.directory(
             id: folder.id,
-            url: folder.url,
+            url: folder.explicitURL,
             name: folder.name,
             children: [],
             // A full scan shows the date of the firmlink rather than that of its target.

@@ -182,4 +182,79 @@ struct FileNodeRecordTests {
         #expect(inaccessibleClone.secondaryStatusText != inaccessibleClone.sharedStorageStatusText)
         #expect(inaccessibleClone.sharedStorageDescription != nil)
     }
+
+    @Test
+    func testOnlyURLsThatDifferFromTheDerivedOneAreStored() {
+        let names = ["file.txt", "a b", "50% #1?;x", "%41", ".hidden", "...", "a:b", "caf\u{E9}", "cafe\u{301}", "\u{212B}", "\u{1F389}\n"]
+        for parent in ["/", "/tmp/folder", "/tmp/caf\u{E9}"] {
+            let parentURL = URL(filePath: parent, directoryHint: .isDirectory)
+            for name in names {
+                for isDirectory in [true, false] {
+                    let hint: URL.DirectoryHint = isDirectory ? .isDirectory : .notDirectory
+                    let url = parentURL.appending(path: name, directoryHint: hint)
+                    let explicit = FileNodeRecord.explicitURL(url, id: url.path, isDirectory: isDirectory)
+                    let node = makeNode(id: url.path, url: explicit, isDirectory: isDirectory)
+                    #expect(node.url == url)
+                    #expect(node.url.absoluteString == url.absoluteString)
+                    #expect(node.url.path.utf8.elementsEqual(url.path.utf8))
+                }
+            }
+        }
+
+        let file = URL(filePath: "/tmp/folder/file.txt", directoryHint: .notDirectory)
+        #expect(FileNodeRecord.explicitURL(file, id: file.path, isDirectory: false) == nil)
+        let root = URL(filePath: "/", directoryHint: .isDirectory)
+        #expect(FileNodeRecord.explicitURL(root, id: root.path, isDirectory: true) == nil)
+
+        // A link to a folder can come from Foundation with a trailing slash.
+        let link = URL(filePath: "/tmp/link", directoryHint: .isDirectory)
+        #expect(FileNodeRecord.explicitURL(link, id: link.path, isDirectory: false) == link)
+        let withoutHint = URL(filePath: "/tmp/caf\u{E9}", directoryHint: .notDirectory)
+        #expect(FileNodeRecord.explicitURL(withoutHint, id: withoutHint.path, isDirectory: true) == withoutHint)
+    }
+
+    @Test
+    func testScannedNodesHaveNoStoredURLAndTheURLOfTheirParentPlusName() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appending(path: "100% caf\u{E9}", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in ["plain.txt", "a#b?.txt", "e\u{301}.txt"] {
+            try Data([1]).write(to: folder.appending(path: name, directoryHint: .notDirectory))
+        }
+        try FileManager.default.createSymbolicLink(
+            at: root.appending(path: "link", directoryHint: .notDirectory), withDestinationURL: folder
+        )
+
+        for usesFoundation in [false, true] {
+            let engine = usesFoundation
+                ? ScanEngine(directoryContents: { url, keys, options, _ in
+                    try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: options)
+                })
+                : ScanEngine()
+            var snapshot: ScanSnapshot?
+            for try await event in engine.scan(target: ScanTarget(url: root), options: ScanOptions()) {
+                if case .finished(let finished) = event { snapshot = finished }
+            }
+            let store = try #require(snapshot).treeStore
+            #expect(store.nodeCount == 6)
+            for index in store.indexedNodeIndices() {
+                let node = try #require(store.node(at: index))
+                #expect(node.url.path == node.id)
+                #expect(node.url.hasDirectoryPath == node.isDirectory || node.isSymbolicLink)
+                if !usesFoundation { #expect(node.explicitURL == nil) }
+                if let parent = store.parent(of: node.id) {
+                    #expect(node.url.path == parent.url.appending(path: node.name).path)
+                }
+            }
+        }
+    }
+
+    private func makeNode(id: String, url: URL?, isDirectory: Bool) -> FileNodeRecord {
+        FileNodeRecord(
+            id: id, url: url, name: "node", isDirectory: isDirectory, isSymbolicLink: false,
+            allocatedSize: 0, logicalSize: 0, descendantFileCount: 0, lastModified: nil,
+            isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false, isAutoSummarized: false
+        )
+    }
 }
