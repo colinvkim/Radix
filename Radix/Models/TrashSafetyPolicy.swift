@@ -4,7 +4,7 @@ nonisolated struct TrashSafetyBlockReason: Equatable, Sendable {
     let path: String
 }
 
-nonisolated struct TrashSafetyPolicy: Sendable {
+nonisolated struct TrashSafetyPolicy: Equatable, Sendable {
     nonisolated struct FirmlinkEntry: Equatable, Sendable {
         let visiblePath: String
         let dataRelativePath: String
@@ -75,6 +75,7 @@ nonisolated struct TrashSafetyPolicy: Sendable {
     private nonisolated static let defaultFixedProtectedPaths = fixedProtectedPaths(firmlinkEntries: defaultFirmlinkEntries)
 
     private let protectedRootPaths: Set<String>
+    private let protectedNames: Set<String>
 
     nonisolated init(
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
@@ -122,6 +123,7 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         }
 
         self.protectedRootPaths = paths
+        self.protectedNames = Set(paths.map { ($0 as NSString).lastPathComponent })
     }
 
     private nonisolated static func fixedProtectedPaths(firmlinkEntries: [FirmlinkEntry]) -> Set<String> {
@@ -195,6 +197,22 @@ nonisolated struct TrashSafetyPolicy: Sendable {
         let path = Self.standardizedPath(for: url)
         guard protectedRootPaths.contains(path) else { return nil }
         return TrashSafetyBlockReason(path: path)
+    }
+
+    /// Whether `blockReason(for:)` returns one for the node's URL. This decides most nodes by
+    /// name, because normalizing a path is slow and can even read the file system.
+    nonisolated func protects(_ node: FileNodeRecord) -> Bool {
+        if node.explicitURL == nil,
+           withUnsafePointer(to: node, { node in
+               node.withIDBytes { path in
+                   StandardizedFilePath.lastComponent(of: path).map {
+                       !protectedNames.contains(String(decoding: $0, as: UTF8.self))
+                   } ?? false
+               }
+           }) {
+            return false
+        }
+        return blockReason(for: node.url) != nil
     }
 
     nonisolated func blocksPermanentDeletion(at url: URL, isDirectory: Bool) -> Bool {

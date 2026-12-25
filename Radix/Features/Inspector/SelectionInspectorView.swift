@@ -286,7 +286,7 @@ struct SelectionInspectorView: View {
            scanState.selectedTarget?.id == node.id {
             return .scanRoot
         }
-        if scanState.trashSafetyPolicy.blockReason(for: node.url) != nil {
+        if scanState.trashSafetyPolicy.protects(node) {
             return .protectedLocation
         }
         if isReadOnlyMode && node.supportsFileActions {

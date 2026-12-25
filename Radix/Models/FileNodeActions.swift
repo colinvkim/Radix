@@ -135,8 +135,8 @@ extension FileNodeRecord {
         activeTarget: ScanTarget?,
         trashSafetyPolicy: TrashSafetyPolicy = .live()
     ) -> Bool {
-        guard supportsFileActions, trashSafetyPolicy.blockReason(for: url) == nil else { return false }
+        guard supportsFileActions, !trashSafetyPolicy.protects(self) else { return false }
         guard let activeTarget else { return true }
-        return !(activeTarget.kind == .volume && activeTarget.id == id)
+        return !(activeTarget.kind == .volume && hasID(activeTarget.id))
     }
 }
