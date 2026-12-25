@@ -85,6 +85,9 @@ final class FolderRefreshController {
     // dirty for other folders after one subtree has been refreshed.
     private var acknowledgedScopes: [String: UInt64] = [:]
     private var blockedScopes: [String: UInt64] = [:]
+    /// The last answer of `latestChange(in:)`. Thousands of folders can be
+    /// pending while batches, hover, and progress updates keep asking.
+    private var knownLatestChange: (folder: String, change: LatestChange?)?
     private var inFlight: Refresh?
     private var nextRefreshNotBefore: ContinuousClock.Instant?
 
@@ -153,6 +156,7 @@ final class FolderRefreshController {
     func refreshFinished(nodeID: String, result: FolderRescanResult) {
         guard let refresh = inFlight, refresh.nodeID == nodeID else { return }
         inFlight = nil
+        knownLatestChange = nil
         switch result {
         case .updated:
             pendingChanges = pendingChanges.filter { path, change in
@@ -180,6 +184,7 @@ final class FolderRefreshController {
         guard let refresh = inFlight else { return }
         blockedScopes[refresh.path] = version
         boundScopeRecords(&blockedScopes)
+        knownLatestChange = nil
         inFlight = nil
         applyCooldown(after: refresh)
         cancelScheduledRefresh()
@@ -192,6 +197,7 @@ final class FolderRefreshController {
         pendingChanges.removeAll(keepingCapacity: true)
         acknowledgedScopes.removeAll(keepingCapacity: true)
         blockedScopes.removeAll(keepingCapacity: true)
+        knownLatestChange = nil
         inFlight = nil
         nextRefreshNotBefore = nil
         version = 0
@@ -350,9 +356,23 @@ final class FolderRefreshController {
                 scope: .subtree, version: version, receivedAt: receivedAt, firstReceivedAt: firstReceivedAt
             )]
             acknowledgedScopes.removeAll(keepingCapacity: true)
-        } else {
-            pendingChanges[path] = change
+            knownLatestChange = nil
+            return
         }
+        pendingChanges[path] = change
+        if previous != nil, firstReceivedAt == nil {
+            knownLatestChange = nil
+        } else if let (folder, latest) = knownLatestChange, Self.isChange(change.scope, at: path, relevantTo: folder) {
+            // Nothing blocks or acknowledges a change that has only just arrived.
+            knownLatestChange = (folder, LatestChange(
+                receivedAt: receivedAt,
+                firstReceivedAt: min(latest?.firstReceivedAt ?? receivedAt, change.firstReceivedAt)
+            ))
+        }
+    }
+
+    private static func isChange(_ scope: ChangeScope, at path: String, relevantTo folder: String) -> Bool {
+        contains(path, in: folder) || (scope == .subtree && contains(folder, in: path))
     }
 
     private func focusedDirectory() -> FileNodeRecord? {
@@ -366,6 +386,7 @@ final class FolderRefreshController {
     }
 
     private func latestChange(in folder: String) -> LatestChange? {
+        if let knownLatestChange, knownLatestChange.folder == folder { return knownLatestChange.change }
         let blockedVersion = Self.latestVersion(in: blockedScopes, covering: folder)
         let acknowledgedVersion = Self.latestVersion(in: acknowledgedScopes, covering: folder)
         var latest: Change?
@@ -378,9 +399,11 @@ final class FolderRefreshController {
                 if change.version > (latest?.version ?? 0) { latest = change }
             }
         }
-        return latest.flatMap { latest in
+        let change = latest.flatMap { latest in
             firstReceivedAt.map { LatestChange(receivedAt: latest.receivedAt, firstReceivedAt: $0) }
         }
+        knownLatestChange = (folder, change)
+        return change
     }
 
     private func scheduleRefresh() {
