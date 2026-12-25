@@ -795,10 +795,12 @@ nonisolated struct IncrementalRescan: Sendable {
         // A file starts out with its own number as clone ID, so its first clone leads to it.
         // Later ones are found by number, because the log names the source of each clone.
         let identities = hardLinks.union(clones.map { FileIdentity(device: $0.device, inode: $0.cloneID) })
+        let identityFilter = FileIdentityFilter(identities)
         let paths = try tree.nodeIndices(cancellation: cancellation) { node in
             guard !node.pointee.isDirectory else { return false }
             // A file with one path so far can have gained another.
-            return node.fileIdentity.map { identities.contains($0.comparable) } == true
+            return identityFilter.mayContainIdentity(of: node)
+                    && node.fileIdentity.map { identities.contains($0.comparable) } == true
                 || node.cloneIdentity.map(clones.contains) == true
         }
         var folders = Set(paths.compactMap { tree.parentIndex(of: $0) })

@@ -571,6 +571,9 @@ nonisolated extension UnsafePointer<FileNodeRecord> {
             : nil
     }
 
+    /// The inode number, unless only `fileIdentity` has it.
+    var inode: UInt64? { pointee.flags.contains(.hasDeviceAndInode) ? pointee.inode : nil }
+
     var fileIdentity: FileIdentity? {
         guard pointee.flags.contains(.hasDeviceAndInode) else { return pointee.extras?.uncommon?.fileIdentity }
         return FileIdentity(

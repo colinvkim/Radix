@@ -1670,7 +1670,13 @@ nonisolated struct FileTreeStore: Sendable {
         return try ParallelWork.map(
             count: (nodeIndexUpperBound + chunkSize - 1) / chunkSize, cancellation: cancellation
         ) { chunk in
-            (chunk * chunkSize..<min((chunk + 1) * chunkSize, nodeIndexUpperBound)).compactMap { offset in
+            let offsets = chunk * chunkSize..<min((chunk + 1) * chunkSize, nodeIndexUpperBound)
+            guard overlay != nil || logicalScope != nil else {
+                return nodeRecords.withUnsafeBufferPointer { records in
+                    offsets.filter { predicate(records.baseAddress! + $0) }
+                }.map { FileTreeNodeIndex(rawValue: UInt32($0)) }
+            }
+            return offsets.compactMap { offset in
                 let index = FileTreeNodeIndex(rawValue: UInt32(offset))
                 return withNode(at: index, predicate) == true ? index : nil
             }

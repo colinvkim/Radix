@@ -255,7 +255,7 @@ private nonisolated struct Side {
         let chunks = try Self.mapChunks(of: order, cancellation: cancellation) { indices in
             indices.compactMap { index -> (FileIdentity, FileTreeNodeIndex)? in
                 store.withNode(at: index) { node in
-                    guard node.isRealFile, filter.mayContain(node.fileIdentity),
+                    guard node.isRealFile, filter.mayContainIdentity(of: node),
                           let identity = node.fileIdentity, identities.contains(identity),
                           Self.isComparable(node, rootID: rootID) else { return nil }
                     return (identity, index)
@@ -570,7 +570,7 @@ private nonisolated struct CloneGroups {
         let filter = FileIdentityFilter(owners.keys)
         return side.cloneMembers.map { member in
             side.node(member.index) { node in
-                guard filter.mayContain(node.fileIdentity) else { return member.index }
+                guard filter.mayContainIdentity(of: node) else { return member.index }
                 return node.fileIdentity.flatMap { owners[$0] } ?? member.index
             }
         }
@@ -589,7 +589,7 @@ private nonisolated struct CloneGroups {
 }
 
 /// Rules out most identities without hashing them, since few files are linked.
-private nonisolated struct FileIdentityFilter: Sendable {
+nonisolated struct FileIdentityFilter: Sendable {
     private var words = Array(repeating: UInt64(0), count: 1_024)
 
     init(_ identities: some Sequence<FileIdentity>) {
@@ -599,12 +599,9 @@ private nonisolated struct FileIdentityFilter: Sendable {
     }
 
     @inline(__always)
-    func mayContain(_ identity: FileIdentity?) -> Bool {
-        switch identity {
-        case .fileSystem(_, let inode, _, _): words[Int(inode >> 6 & 1_023)] & 1 << (inode & 63) != 0
-        case .resourceIdentifier: true
-        case nil: false
-        }
+    func mayContainIdentity(of node: UnsafePointer<FileNodeRecord>) -> Bool {
+        guard let inode = node.inode else { return node.fileIdentity != nil }
+        return words[Int(inode >> 6 & 1_023)] & 1 << (inode & 63) != 0
     }
 }
 
