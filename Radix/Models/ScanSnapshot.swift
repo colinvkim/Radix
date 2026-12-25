@@ -27,6 +27,33 @@ nonisolated struct ScanAggregateStats: Sendable {
         private var accessibleItemCount = 0
         private var inaccessibleItemCount = 0
 
+        init() {}
+
+        /// Continues from the counts of a tree.
+        init(_ stats: ScanAggregateStats) {
+            fileCount = stats.fileCount
+            directoryCount = stats.directoryCount
+            accessibleItemCount = stats.accessibleItemCount
+            inaccessibleItemCount = stats.inaccessibleItemCount
+        }
+
+        /// Takes back what `include` added for the node.
+        mutating func exclude(_ node: UnsafePointer<FileNodeRecord>, hasMaterializedChildren: Bool) {
+            if node.isDirectory {
+                directoryCount -= 1
+                if !hasMaterializedChildren && (node.pointee.isPackage || node.pointee.isAutoSummarized) {
+                    fileCount -= node.pointee.descendantFileCount
+                }
+            } else if !node.pointee.isSymbolicLink && !node.pointee.isSynthetic {
+                fileCount -= 1
+            }
+            if node.pointee.isAccessible {
+                accessibleItemCount -= 1
+            } else {
+                inaccessibleItemCount -= 1
+            }
+        }
+
         @inline(__always)
         mutating func include(_ node: FileNodeRecord, hasMaterializedChildren: Bool) {
             withUnsafePointer(to: node) { include($0, hasMaterializedChildren: hasMaterializedChildren) }
