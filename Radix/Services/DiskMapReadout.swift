@@ -65,15 +65,13 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
     static func smallerItems(
         label: String,
         size: Int64,
-        count: Int? = nil,
+        count: Int,
         discardPileRole: DiscardPileVisualizationOverlayRole? = nil
     ) -> DiskMapReadout {
         DiskMapReadout(
             title: label,
             size: RadixFormatters.size(size),
-            detail: count.map {
-                String(localized: "\($0) grouped items", comment: "Tooltip metadata counting items represented by an aggregate segment.")
-            } ?? String(localized: "Too small to show individually", comment: "Chart detail explaining why grouped items are combined."),
+            detail: String(localized: "\(count) grouped items", comment: "Tooltip metadata counting items represented by an aggregate segment."),
             status: discardPileRole?.statusText
         )
     }

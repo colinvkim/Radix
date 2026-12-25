@@ -13,6 +13,8 @@ nonisolated struct SunburstSegment: Identifiable, Hashable, Sendable {
     let colorToken: SunburstColorToken
     let totalSize: Int64
     let isAggregate: Bool
+    /// How many items an aggregate stands for.
+    var groupedItemCount: Int?
 }
 
 /// Splits the disc between the readout in the middle and the rings around it.
@@ -187,7 +189,8 @@ nonisolated enum SunburstLayout {
                 depth: depth,
                 colorToken: colorToken,
                 totalSize: entry.totalSize,
-                isAggregate: entry.isAggregate
+                isAggregate: entry.isAggregate,
+                groupedItemCount: entry.groupedItemCount
             )
             segments.append(segment)
 
@@ -246,6 +249,7 @@ nonisolated enum SunburstLayout {
                 totalSize: grouped.size,
                 layoutWeight: grouped.layoutWeight,
                 isAggregate: true,
+                groupedItemCount: grouped.count,
                 colorID: aggregateID,
                 node: nil
             ))
@@ -266,6 +270,7 @@ nonisolated enum SunburstLayout {
             totalSize: max(node.allocatedSize, 0),
             layoutWeight: max(node.allocatedSize, 1),
             isAggregate: false,
+            groupedItemCount: nil,
             colorID: node.id,
             node: node
         )
@@ -278,6 +283,7 @@ nonisolated enum SunburstLayout {
         let totalSize: Int64
         let layoutWeight: Int64
         let isAggregate: Bool
+        let groupedItemCount: Int?
         let colorID: String
         let node: FileNodeRecord?
     }

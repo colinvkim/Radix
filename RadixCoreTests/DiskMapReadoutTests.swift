@@ -69,9 +69,8 @@ struct DiskMapReadoutTests {
     }
 
     @Test
-    func testSmallerItemsAreCountedWhenTheCountIsKnown() {
+    func testSmallerItemsAreCounted() {
         #expect(DiskMapReadout.smallerItems(label: "Smaller", size: 1, count: 12).detail == "12 grouped items")
-        #expect(DiskMapReadout.smallerItems(label: "Smaller", size: 1).detail == "Too small to show individually")
     }
 
     @Test

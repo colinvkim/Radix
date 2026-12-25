@@ -78,7 +78,7 @@ struct TreemapChartView: View {
         var readout = DiskMapReadout.smallerItems(
             label: segment.label,
             size: segment.totalSize,
-            count: segment.groupedItemCount,
+            count: segment.groupedItemCount ?? 0,
             discardPileRole: discardPileOverlay.role(for: nil, aggregateContainerNodeID: segment.containerNodeID)
         )
         readout.location = location(inContainer: segment.containerNodeID)

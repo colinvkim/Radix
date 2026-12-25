@@ -92,6 +92,7 @@ struct SunburstChartView: View {
         return .smallerItems(
             label: segment.label,
             size: segment.totalSize,
+            count: segment.groupedItemCount ?? 0,
             discardPileRole: discardPileOverlay.role(for: nil, aggregateContainerNodeID: segment.containerNodeID)
         )
     }
