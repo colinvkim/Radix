@@ -44,6 +44,71 @@ struct FileTreeEditTests {
             == indices.map { tree.node(at: $0)! })
     }
 
+    /// Trees that share arrays with one another, changed in every way there is and with
+    /// names that come back after they were removed, for folders and files alike.
+    @Test(arguments: 0..<40)
+    func testBranchingHistoriesMatchTreesThatWereBuiltAgain(seed: UInt64) async throws {
+        var generator = TreeGenerator(seed: 10_000 + seed, reusesNames: true)
+        let first = generator.tree()
+        var branches = [(tree: first, reference: first)]
+        for step in 0..<24 {
+            let (tree, reference) = generator.element(of: branches)
+            let comment = "seed \(seed), step \(step)"
+            let next: (tree: FileTreeStore, reference: FileTreeStore)
+            switch generator.number(below: 10) {
+            case 0, 1:
+                guard let removedIDs = generator.removal(from: tree) else { continue }
+                next = (
+                    try tree.removingSubtrees(rootedAt: removedIDs, cancellationCheck: {}),
+                    try reference.rebuilt(removing: removedIDs)
+                )
+                let scope = try #require(tree.logicalScope(rootedAt: tree.rootID))
+                try expectEqual(
+                    scope.removingSubtrees(rootedAt: removedIDs, cancellationCheck: {}), next.reference, "\(comment), scope"
+                )
+            case 2:
+                let used = tree.root.allocatedSize + Int64(generator.number(below: 3)) * 100_000_000
+                next = (tree.reconciled(usedCapacity: used), reference.withRemainder(usedCapacity: used))
+            case 3:
+                let folders = tree.indexedNodeIndices().compactMap { tree.node(at: $0) }.filter(\.isDirectory)
+                let folder = generator.element(of: folders).id
+                let scope = try #require(tree.logicalScope(rootedAt: folder))
+                let expected = try #require(reference.subtree(rootedAt: folder))
+                try expectEqual(scope, expected, "\(comment), scope")
+                try expectEqual(scope.materialized(cancellationCheck: {}), expected, "\(comment), subtree")
+                if let removedIDs = generator.removal(from: scope) {
+                    try expectEqual(
+                        scope.removingSubtrees(rootedAt: removedIDs, cancellationCheck: {}),
+                        expected.rebuilt(removing: removedIDs), "\(comment), part of scope"
+                    )
+                }
+                continue
+            default:
+                let updates = generator.updates(to: tree)
+                next = (
+                    try tree.applying(
+                        updates.mapValues { $0.update(in: tree) }.keyed(in: tree), cancellation: ParallelCancellation()
+                    ),
+                    try reference.rebuilt(
+                        with: updates.mapValues { $0.update(in: reference) }.keyed(in: reference), cancellationCheck: {}
+                    )
+                )
+            }
+            try expectEqual(next.tree, next.reference, comment)
+            if branches.count < 5 { branches.append(next) } else { branches[generator.number(below: 5)] = next }
+        }
+        for branch in branches {
+            try expectEqual(branch.tree, branch.reference, "seed \(seed), earlier tree")
+            try await expectSameUse(branch.tree, branch.reference, "seed \(seed)")
+        }
+        let (before, after) = (generator.element(of: branches), generator.element(of: branches))
+        let service = ScanComparisonService()
+        let comparison = try await service.compare(before: snapshot(of: before.tree), after: snapshot(of: after.tree))
+        let expected = try await service.compare(before: snapshot(of: before.reference), after: snapshot(of: after.reference))
+        #expect(comparison.rows == expected.rows)
+        #expect(comparison.summary == expected.summary)
+    }
+
     @Test
     func testRemovingOwnerOfSharedStorageOutsideFolder() throws {
         let clone = CloneIdentity(device: 1, cloneID: 9)
@@ -129,7 +194,88 @@ private func expectEqual(_ tree: FileTreeStore, _ expected: FileTreeStore, _ com
     #expect(tree.summarizedAllocations == expected.summarizedAllocations, "\(comment)")
 }
 
+private func snapshot(of tree: FileTreeStore) -> ScanSnapshot { makeTestSnapshot(root: tree.root, store: tree) }
+
+/// Reads the trees the way the rest of the app does.
+private func expectSameUse(_ tree: FileTreeStore, _ expected: FileTreeStore, _ comment: String) async throws {
+    let ids = expected.indexedNodeIDs()
+    #expect(tree.nodesByID == expected.nodesByID, "\(comment)")
+    #expect(tree.childIDsByID == expected.childIDsByID, "\(comment)")
+    let folders = Set(ids.enumerated().filter { $0.offset % 5 == 2 }.map(\.element))
+    let (members, expectedMembers) = (tree.subtreeMembership(rootedAt: folders) {}, expected.subtreeMembership(rootedAt: folders) {})
+    for id in ids {
+        #expect(tree.path(to: id) == expected.path(to: id), "\(comment)")
+        #expect(tree.children(of: id) == expected.children(of: id), "\(comment)")
+        #expect(tree.subtreeNodeCount(rootedAt: id, upTo: 7) == expected.subtreeNodeCount(rootedAt: id, upTo: 7), "\(comment)")
+        #expect(members.contains(tree.nodeIndex(id: id)!) == expectedMembers.contains(expected.nodeIndex(id: id)!), "\(comment)")
+        #expect(Array(tree.node(id: id)!.id.utf8) == Array(expected.node(id: id)!.id.utf8), "\(comment)")
+    }
+    let files = try [tree, expected].map { tree in
+        try tree.nodeIndices(cancellation: ParallelCancellation()) { !$0.pointee.isDirectory }.map { tree.node(at: $0)!.id }.sorted()
+    }
+    #expect(files[0] == files[1], "\(comment)")
+
+    for text in ["1", "e", "/1/"] {
+        let found = try await [tree, expected].asyncMap { tree in
+            Array(try await FileSearchService().search(
+                snapshotID: UUID(), treeStore: tree, query: FileBrowserQuery(text: text),
+                sortOrder: [], excludingSubtreesRootedAt: Set(folders.prefix(2))
+            ))
+        }
+        #expect(found[0] == found[1], "\(comment), search for \(text)")
+    }
+
+    let directory = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let archive = directory.appending(path: "scan.radixscan")
+    let service = ScanArchiveService()
+    _ = try await service.export(snapshot: snapshot(of: tree), to: archive, options: .init())
+    let imported = try await service.importSnapshot(from: archive).snapshot.treeStore
+    #expect(imported.indexedNodeIDs() == ids, "\(comment)")
+    for id in ids {
+        #expect(imported.node(id: id)?.allocatedSize == expected.node(id: id)?.allocatedSize, "\(comment)")
+    }
+}
+
+private extension Array {
+    func asyncMap<Value>(_ transform: (Element) async throws -> Value) async rethrows -> [Value] {
+        var result: [Value] = []
+        for element in self { result.append(try await transform(element)) }
+        return result
+    }
+}
+
 private extension FileTreeStore {
+    func reconciled(usedCapacity: Int64) -> FileTreeStore {
+        VolumeCapacityAccounting.reconciledStore(
+            self, target: ScanTarget(url: URL(filePath: rootID, directoryHint: .isDirectory), kind: .volume),
+            capacity: VolumeCapacitySnapshot(totalCapacity: usedCapacity, availableCapacity: 0), hasActiveExclusions: false
+        )
+    }
+
+    /// The same without changing this tree.
+    func withRemainder(usedCapacity: Int64) -> FileTreeStore {
+        var (nodes, childIDs) = (nodesByID, childIDsByID)
+        let hadRemainder = children(of: rootID).contains(where: \.isSynthetic)
+        var rootChildren = children(of: rootID).filter { !$0.isSynthetic }
+        for child in children(of: rootID) where child.isSynthetic { nodes[child.id] = nil }
+        let missing = usedCapacity - rootChildren.reduce(0) { $0 + $1.allocatedSize }
+        if missing > 0, hadRemainder || missing >= 64 * 1_024 * 1_024 {
+            let remainder = FileNodeRecord(
+                id: rootID + "\0#system-unattributed", url: URL(filePath: rootID, directoryHint: .isDirectory),
+                name: "System & Unattributed", isDirectory: false,
+                isSymbolicLink: false, allocatedSize: missing, logicalSize: 0, descendantFileCount: 0, lastModified: nil,
+                isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: true, isAutoSummarized: false
+            )
+            rootChildren.append(remainder)
+            nodes[remainder.id] = remainder
+        }
+        childIDs[rootID] = Self.sortedChildren(rootChildren).map(\.id)
+        var tree = FileTreeStore(rootID: rootID, nodesByID: nodes, childIDsByID: childIDs)
+        tree.summarizedAllocations = summarizedAllocations
+        return tree
+    }
+
     /// Like a scan, puts the children of every folder in order.
     var sortingUpdates: [FileTreeNodeIndex: FileTreeFolderUpdate] {
         var updates: [FileTreeNodeIndex: FileTreeFolderUpdate] = [:]
@@ -201,10 +347,28 @@ private func node(
 
 /// Small trees in which equal sizes, equal names and shared storage are common.
 private struct TreeGenerator {
+    /// Among them are different spellings of the same name.
+    private static let names = ["1", "2", "3", "e", "caf\u{E9}", "cafe\u{301}", "\u{AC00}", "\u{1100}\u{1161}", "1 1"]
+
+    private let reusesNames: Bool
     private var random: SplitMix
     private var nextName = 0
 
-    init(seed: UInt64) { random = SplitMix(state: seed) }
+    init(seed: UInt64, reusesNames: Bool = false) {
+        self.reusesNames = reusesNames
+        random = SplitMix(state: seed)
+    }
+
+    /// A name for a new child of a folder that has others already.
+    private mutating func childPath(in folder: String, besides paths: inout Set<String>) -> String {
+        if reusesNames {
+            let path = "\(folder)/\(element(of: Self.names))"
+            if paths.insert(path).inserted { return path }
+        }
+        let path = "\(folder)/\(uniqueNumber() + 10)"
+        paths.insert(path)
+        return path
+    }
 
     mutating func chance(_ probability: Double) -> Bool { Double.random(in: 0..<1, using: &random) < probability }
     mutating func number(below bound: Int) -> Int { Int.random(in: 0..<bound, using: &random) }
@@ -245,7 +409,9 @@ private struct TreeGenerator {
     private mutating func children(of folderID: String, in tree: FileTreeStore) -> [Update.Child] {
         guard chance(0.95) else { return [] }
         var children: [Update.Child] = []
+        var paths = Set<String>()
         for child in tree.children(of: folderID).shuffled(using: &random) where chance(0.8) {
+            paths.insert(child.id)
             if child.isDirectory {
                 children.append(chance(0.8) ? .existing(child.id) : .subtree(similarContents(of: child.id, in: tree)))
             } else if chance(0.8) {
@@ -260,7 +426,7 @@ private struct TreeGenerator {
             }
         }
         for _ in 0..<number(below: 3) {
-            let path = "\(folderID)/new-\(uniqueNumber())"
+            let path = childPath(in: folderID, besides: &paths)
             children.append(chance(0.3) ? .subtree(contents(at: path, depth: 1)) : .node(file(at: path)))
         }
         return children
@@ -286,8 +452,9 @@ private struct TreeGenerator {
         }
         func add(_ path: String, _ depth: Int, _ generator: inout Self) {
             var children: [FileNodeRecord] = []
+            var paths = Set<String>()
             for _ in 0..<(1 + generator.number(below: 5)) {
-                let child = "\(path)/\(generator.uniqueNumber())"
+                let child = generator.childPath(in: path, besides: &paths)
                 if depth > 0, generator.chance(0.45) {
                     if generator.chance(0.15) {
                         let (folder, summary) = generator.summarizedFolder(at: child)
