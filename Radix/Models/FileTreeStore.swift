@@ -737,6 +737,7 @@ nonisolated struct FileTreeStore: Sendable {
 
     private typealias DisplayOrderEntry = (
         nodeIndex: FileTreeNodeIndex,
+        allocatedSize: Int64,
         originalPosition: Int
     )
 
@@ -745,15 +746,12 @@ nonisolated struct FileTreeStore: Sendable {
         _ rhs: DisplayOrderEntry,
         nodeAt: (FileTreeNodeIndex) -> FileNodeRecord
     ) -> Bool {
-        let lhsNode = nodeAt(lhs.nodeIndex)
-        let rhsNode = nodeAt(rhs.nodeIndex)
-        if areInDisplayOrder(lhsNode, rhsNode) {
-            return true
+        if lhs.allocatedSize != rhs.allocatedSize { return lhs.allocatedSize > rhs.allocatedSize }
+        switch nodeAt(lhs.nodeIndex).name.localizedStandardCompare(nodeAt(rhs.nodeIndex).name) {
+        case .orderedAscending: return true
+        case .orderedDescending: return false
+        case .orderedSame: return lhs.originalPosition < rhs.originalPosition
         }
-        if areInDisplayOrder(rhsNode, lhsNode) {
-            return false
-        }
-        return lhs.originalPosition < rhs.originalPosition
     }
 
     nonisolated static func restoringDisplayOrderAfterChanges<Children>(
@@ -779,8 +777,10 @@ nonisolated struct FileTreeStore: Sendable {
         }
         if changedCount == 1 {
             var result = Array(childIndices)
+            let changedIndex = result.remove(at: firstChangedPosition)
             let changedChild = DisplayOrderEntry(
-                nodeIndex: result.remove(at: firstChangedPosition),
+                nodeIndex: changedIndex,
+                allocatedSize: nodeAt(changedIndex).allocatedSize,
                 originalPosition: firstChangedPosition
             )
             try cancellationCheck()
@@ -794,6 +794,7 @@ nonisolated struct FileTreeStore: Sendable {
                     : candidatePosition + 1
                 let candidate = DisplayOrderEntry(
                     nodeIndex: result[candidatePosition],
+                    allocatedSize: nodeAt(result[candidatePosition]).allocatedSize,
                     originalPosition: originalPosition
                 )
                 if precedesInDisplayOrder(changedChild, candidate, nodeAt: nodeAt) {
@@ -815,7 +816,9 @@ nonisolated struct FileTreeStore: Sendable {
             if position.isMultiple(of: 256) {
                 try cancellationCheck()
             }
-            let entry = (nodeIndex: childIndex, originalPosition: position)
+            let entry = DisplayOrderEntry(
+                nodeIndex: childIndex, allocatedSize: nodeAt(childIndex).allocatedSize, originalPosition: position
+            )
             if isChanged(childIndex) {
                 changedChildren.append(entry)
             } else {
