@@ -25,18 +25,25 @@ nonisolated struct FileSearchPaths: Sendable {
             size: FileSearchIndex.chunkSize,
             cancellation: cancellation
         ) { range in
-            try range.map { offset in
+            // Siblings often follow each other.
+            var last: (parentOffset: UInt32, parentID: String, isOrdinary: Bool)?
+            return try range.map { offset in
                 if offset.isMultiple(of: 1_024) { try cancellation.check() }
                 guard let parent = treeStore.parentIndex(of: nodeIndices[offset]),
-                      let parentOffset = offsets[parent],
-                      Self.isPath(of: records[offset], below: records[Int(parentOffset)]) else {
-                    return Self.noParent
+                      let parentOffset = offsets[parent] else { return Self.noParent }
+                if last?.parentOffset != parentOffset {
+                    var id = records[Int(parentOffset)].id
+                    last = (parentOffset, id, id.withUTF8(FileNodeRecord.isOrdinaryPath))
                 }
-                return parentOffset
+                let node = records[offset]
+                if let last, last.isOrdinary, node.hasOrdinaryName(below: last.parentID) { return parentOffset }
+                return Self.isPath(of: node, below: records[Int(parentOffset)]) ? parentOffset : Self.noParent
             }
         }.flatMap { $0 }
     }
 
+    /// The rule that decides for all nodes. For most of them, `hasOrdinaryName` is enough.
+    ///
     /// Whether the node's path is `parent` plus "/" plus the node's name, with a "/"
     /// that is a character by itself.
     private static func isPath(

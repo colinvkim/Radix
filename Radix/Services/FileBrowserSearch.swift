@@ -86,9 +86,8 @@ actor FileSearchService: FileSearching {
                     treeStore: treeStore,
                     cancellation: cancellation
                 ) { offset in
-                    // The root of the scan is never a result.
-                    !hiddenNodes.contains(nodeIndices[offset])
-                        && treeStore.parentIndex(of: nodeIndices[offset]) != nil
+                    // The root of the scan comes first and is never a result.
+                    offset > 0 && !hiddenNodes.contains(nodeIndices[offset])
                 }
             }.map { nodeIndices[Int($0)] }
             let sortedOffsets = try treeStore.withRecords(at: matches) { records in

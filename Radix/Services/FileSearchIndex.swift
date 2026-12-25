@@ -48,11 +48,52 @@ nonisolated struct FileSearchIndex: Sendable {
                 for start in stride(from: range.lowerBound, to: range.upperBound, by: Self.batchSize) {
                     try cancellation.check()
                     let batch = start..<min(start + Self.batchSize, range.upperBound)
-                    Self.append(batch, of: records, to: &chunk, foldedBytes: foldedBytes)
+                    if !Self.appendPlain(batch, of: records, to: &chunk, foldedBytes: foldedBytes) {
+                        Self.append(batch, of: records, to: &chunk, foldedBytes: foldedBytes)
+                    }
                 }
                 return chunk
             }
         }
+    }
+
+    /// Adds the names if all of them are plain, which takes a tenth of the time.
+    private static func appendPlain(
+        _ batch: Range<Int>,
+        of records: FileNodeRecords,
+        to chunk: inout Chunk,
+        foldedBytes: UnsafeBufferPointer<UInt8>
+    ) -> Bool {
+        let start = chunk.text.count
+        let byteCount = batch.reduce(batch.count) { $0 + records[$1].displayNameByteCount }
+        chunk.text.append(contentsOf: repeatElement(0x0A, count: byteCount))
+        let isPlain = chunk.text.withUnsafeMutableBufferPointer { text in
+            var end = start
+            for offset in batch {
+                let isPlain = records[offset].withDisplayNameBytes { name in
+                    var foundOther = false
+                    for (position, byte) in name.enumerated() {
+                        let folded = foldedBytes[Int(byte)]
+                        foundOther = foundOther || folded == SearchFolding.notPlain
+                        text[end + position] = folded
+                    }
+                    end += name.count + 1
+                    return !foundOther
+                }
+                guard isPlain else { return false }
+                chunk.ends.append(UInt32(end))
+            }
+            return true
+        }
+        guard isPlain else {
+            chunk.text.removeSubrange(start...)
+            chunk.ends.removeSubrange(chunk.traits.count...)
+            return false
+        }
+        for offset in batch {
+            chunk.traits.append(Traits(kindLabel: records[offset].kindLabel, hasPlainName: true))
+        }
+        return true
     }
 
     private static func append(
