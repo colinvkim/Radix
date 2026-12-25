@@ -253,6 +253,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
     let treeReadStartedAt: Date
     let finishedAt: Date?
     let scanWarnings: [ScanWarning]
+    private let warningIndex: ScanWarningIndex
     let isComplete: Bool
     let scanOptions: ScanOptions?
     let volumeCapacity: VolumeCapacitySnapshot?
@@ -282,6 +283,7 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
         self.treeReadStartedAt = treeReadStartedAt ?? startedAt
         self.finishedAt = finishedAt
         self.scanWarnings = scanWarnings
+        warningIndex = ScanWarningIndex(scanWarnings)
         self.isComplete = isComplete
         self.scanOptions = scanOptions
         self.volumeCapacity = volumeCapacity
@@ -343,6 +345,11 @@ nonisolated struct ScanSnapshot: Identifiable, Sendable {
 
     nonisolated var browserSource: ScanBrowserSource {
         ScanBrowserSource(snapshot: self)
+    }
+
+    /// The warnings about the nodes and about anything below them.
+    nonisolated func warnings(inside nodes: [FileNodeRecord]) -> [ScanWarning] {
+        warningIndex.warnings(inside: nodes)
     }
 
     nonisolated var aggregateStats: ScanAggregateStats {

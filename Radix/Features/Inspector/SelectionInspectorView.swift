@@ -228,20 +228,7 @@ struct SelectionInspectorView: View {
     }
 
     private func relevantWarnings(for nodes: [FileNodeRecord]) -> [ScanWarning] {
-        guard let warnings = scanState.snapshot?.scanWarnings, !warnings.isEmpty else {
-            return []
-        }
-        let rootPaths = nodes
-            .filter { !$0.isSynthetic }
-            .map { $0.url.standardizedFileURL.path }
-        guard !rootPaths.isEmpty else { return [] }
-
-        return warnings.filter { warning in
-            let warningPath = URL(filePath: warning.path).standardizedFileURL.path
-            return rootPaths.contains { rootPath in
-                warningPath == rootPath || warningPath.hasPrefix(rootPath == "/" ? "/" : rootPath + "/")
-            }
-        }
+        scanState.snapshot?.warnings(inside: nodes) ?? []
     }
 
     private func fullDiskAccessAdvice(for warnings: [ScanWarning]) -> FullDiskAccessAdvice {
