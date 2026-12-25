@@ -298,10 +298,10 @@ extension AtomicDirectorySummarizer {
             }
 
             guard needsDescentAfterAccounting(
-                childURL,
-                metadata: childMetadata,
+                childMetadata,
+                path: childPath ?? childURL.path,
                 hintedIsDirectory: hintedIsDirectory,
-                knownPath: childPath,
+                hasActiveExclusions: hasActiveExclusions,
                 from: item,
                 exclusionMatcher: exclusionMatcher,
                 partial: &partial
@@ -377,17 +377,16 @@ extension AtomicDirectorySummarizer {
             && !exclusionMatcher.isEmpty
         for childEntry in entries {
             try cancellationCheck()
-            let childURL = childEntry.url
             partial.visitedItemCount += 1
             if partial.visitedItemCount == 1 || partial.visitedItemCount.isMultiple(of: 64) {
                 progressReporter.emit(
-                    currentURL: childURL,
+                    currentURL: childEntry.url,
                     visitedItemCount: partial.visitedItemCount
                 )
             }
 
-            let hintedIsDirectory = childEntry.isDirectoryHint ?? childURL.hasDirectoryPath
-            let childPath = hasActiveExclusions ? childURL.path : nil
+            let hintedIsDirectory = childEntry.isDirectoryHint ?? childEntry.hasDirectoryPath
+            let childPath = hasActiveExclusions ? childEntry.path : nil
             if let childPath,
                exclusionMatcher.excludesKnownNormalizedPath(
                    childPath,
@@ -401,40 +400,41 @@ extension AtomicDirectorySummarizer {
                 childMetadata = prefetchedMetadata
             } else if item.reloadsMissingBufferedMetadata {
                 do {
-                    childMetadata = try metadataLoader.metadata(for: childURL)
+                    childMetadata = try metadataLoader.metadata(for: childEntry.url)
                 } catch {
-                    partial.recordWarning(for: childURL, error: error)
+                    partial.recordWarning(for: childEntry.url, error: error)
                     continue
                 }
             } else {
                 partial.recordWarning(
-                    for: childURL,
+                    for: childEntry.url,
                     error: childEntry.localizedEnumerationError ?? NSError(
                         domain: NSCocoaErrorDomain,
                         code: NSFileReadUnknownError,
-                        userInfo: [NSURLErrorKey: childURL]
+                        userInfo: [NSURLErrorKey: childEntry.url]
                     )
                 )
                 continue
             }
 
             guard needsDescentAfterAccounting(
-                childURL,
-                metadata: childMetadata,
+                childMetadata,
+                path: childPath ?? childEntry.path,
                 hintedIsDirectory: hintedIsDirectory,
-                knownPath: childPath,
+                hasActiveExclusions: hasActiveExclusions,
                 from: item,
                 exclusionMatcher: exclusionMatcher,
                 partial: &partial
             ) else { continue }
 
+            let childURL = childEntry.url
             let childIdentity = childMetadata.fileIdentity
             appendDirectoryWorkItem(
                 childURL,
                 metadata: childMetadata,
                 deviceID: childIdentity?.fileSystemDeviceID,
                 expectedIdentity: childIdentity?.isFileSystemIdentity == true
-                    && ScanEngine.verifiesDirectoryIdentity(at: childURL)
+                    && ScanEngine.verifiesDirectoryIdentity(at: childURL, named: childEntry.name)
                     ? childIdentity
                     : nil,
                 from: item,
@@ -445,17 +445,17 @@ extension AtomicDirectorySummarizer {
     }
 
     private nonisolated static func needsDescentAfterAccounting(
-        _ childURL: URL,
-        metadata: NodeMetadata,
+        _ metadata: NodeMetadata,
+        path: @autoclosure () -> String,
         hintedIsDirectory: Bool,
-        knownPath childPath: String?,
+        hasActiveExclusions: Bool,
         from item: AtomicSummaryWorkItem,
         exclusionMatcher: ScanExclusionMatcher,
         partial: inout AtomicDirectorySummaryPartial
     ) -> Bool {
         if metadata.isDirectory != hintedIsDirectory,
-           let childPath,
-           exclusionMatcher.excludesKnownNormalizedPath(childPath, isDirectory: metadata.isDirectory) {
+           hasActiveExclusions,
+           exclusionMatcher.excludesKnownNormalizedPath(path(), isDirectory: metadata.isDirectory) {
             return false
         }
         guard !metadata.isDataless else { return false }
@@ -464,9 +464,8 @@ extension AtomicDirectorySummarizer {
         guard metadata.isDirectory else {
             partial.accumulateFile(
                 metadata,
-                url: childURL,
-                ownerNodeID: item.ownerNodeID,
-                knownPath: childPath
+                path: path(),
+                ownerNodeID: item.ownerNodeID
             )
             return false
         }

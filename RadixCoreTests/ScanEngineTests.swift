@@ -676,7 +676,7 @@ struct ScanEngineTests {
 
         partial.accumulateFile(
             metadata,
-            url: URL(filePath: "/overflow.bin"),
+            path: "/overflow.bin",
             ownerNodeID: "/"
         )
 

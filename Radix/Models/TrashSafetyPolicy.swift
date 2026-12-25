@@ -148,8 +148,8 @@ nonisolated struct TrashSafetyPolicy: Sendable {
     }
 
     /// Bulk enumeration already has the name. Most directories need no path normalization.
-    nonisolated static func isStartupVolumeFirmlinkRoot(_ url: URL, named name: String) -> Bool {
-        firmlinkRootNames.contains(name) && isStartupVolumeFirmlinkRoot(url)
+    nonisolated static func isStartupVolumeFirmlinkRoot(_ url: @autoclosure () -> URL, named name: String) -> Bool {
+        firmlinkRootNames.contains(name) && isStartupVolumeFirmlinkRoot(url())
     }
 
     /// Where a scan of `/` shows an item of the Data volume, or `nil` for one it

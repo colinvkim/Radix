@@ -255,17 +255,28 @@ nonisolated struct FileNodeRecord: Equatable, Identifiable, Sendable {
         guard path.first == 0x2F else { return false }
         var componentStart = 1
         for (position, byte) in path.enumerated().dropFirst() {
-            switch byte {
-            case 0x2F:
+            if byte == 0x2F {
                 guard isOrdinaryComponent(path[componentStart..<position]) else { return false }
                 componentStart = position + 1
-            case 0..<0x20, 0x7F..., 0x25, 0x3F, 0x23, 0x3B:  // Control, not ASCII, "%", "?", "#", ";"
+            } else if !isOrdinaryByte(byte) {
                 return false
-            default:
-                break
             }
         }
         return isOrdinaryComponent(path[componentStart...])
+    }
+
+    /// Whether a path stays ordinary when "/" and this name follow it.
+    static func isOrdinaryName(_ name: UnsafeBufferPointer<UInt8>) -> Bool {
+        isOrdinaryComponent(name[...]) && name.allSatisfy { $0 != 0x2F && isOrdinaryByte($0) }
+    }
+
+    private static func isOrdinaryByte(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0..<0x20, 0x7F..., 0x25, 0x3F, 0x23, 0x3B:  // Control, not ASCII, "%", "?", "#", ";"
+            false
+        default:
+            true
+        }
     }
 
     private static func isOrdinaryComponent(_ component: Slice<UnsafeBufferPointer<UInt8>>) -> Bool {
