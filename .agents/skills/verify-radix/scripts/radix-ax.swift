@@ -89,7 +89,8 @@ struct Info {
         subrole = string(element, kAXSubroleAttribute)
         title = string(element, kAXTitleAttribute)
         desc = string(element, kAXDescriptionAttribute)
-        let rawValue = string(element, kAXValueAttribute)
+        // The disk map describes its value in words instead of having a plain one.
+        let rawValue = string(element, kAXValueAttribute) ?? string(element, kAXValueDescriptionAttribute)
         value = rawValue.map { $0.count > 160 ? String($0.prefix(160)) + "…" : $0 }
         identifier = string(element, kAXIdentifierAttribute)
         help = string(element, kAXHelpAttribute)
@@ -456,8 +457,12 @@ case "frontmost":
     print("frontmost=\(quote(front?.localizedName ?? "?")) pid=\(front?.processIdentifier ?? 0) radix=\(front?.processIdentifier == pid ? "front" : "background") cursor=\(Int(cursor.x)),\(Int(cursor.y))")
 
 case "window-ids":
-    // On-screen windows of this PID, front to back: "<id> <layer> <title>". The main window is
-    // titled "Radix"; sheets, popovers and panels are listed too. Used by `shot` and `doctor`.
+    // On-screen windows of this PID, front to back: "<id> <layer> <title>". The main window prints
+    // as "main" because its title is the open folder; sheets, popovers and panels are listed too.
+    // Used by `shot` and `doctor`.
+    let mainFrame = (attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? [])
+        .first { string($0, kAXIdentifierAttribute) == "main" }
+        .flatMap(frame)
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     for entry in list where (entry[kCGWindowOwnerPID as String] as? pid_t) == pid {
         let bounds = entry[kCGWindowBounds as String] as? [String: Any] ?? [:]
@@ -465,7 +470,10 @@ case "window-ids":
         let layer = entry[kCGWindowLayer as String] as? Int ?? -1
         let name = entry[kCGWindowName as String] as? String ?? ""
         if layer == 0 && name.isEmpty && height <= 40 { continue }
-        print("\(entry[kCGWindowNumber as String]!) \(layer) \(name)")
+        let isMain = layer == 0 && !name.isEmpty && mainFrame.map {
+            CGRect(dictionaryRepresentation: bounds as CFDictionary) == $0
+        } == true
+        print("\(entry[kCGWindowNumber as String]!) \(layer) \(isMain ? "main" : name)")
     }
 
 case "trusted":

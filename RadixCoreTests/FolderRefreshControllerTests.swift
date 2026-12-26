@@ -642,12 +642,118 @@ struct FolderRefreshControllerTests {
         #expect(harness.watcher.requests.count == 1)
     }
 
+    @Test(arguments: [3, 4_096])
+    func oneBatchRefreshesTheSameFoldersAsItsEventsOneByOne(maximumPendingPaths: Int) async throws {
+        let snapshot = makeFolderRefreshSnapshot(options: ScanOptions(exclusionPatterns: ["*.log"]))
+        for seed in UInt64(0)..<12 {
+            var random = SplitMix(state: seed)
+            let events = (0..<40).map { _ in randomEvent(using: &random) }
+            var visits: [[String]] = []
+            for batches in [[events], events.map { [$0] }] {
+                let harness = FolderRefreshHarness(maximumPendingPaths: maximumPendingPaths)
+                harness.controller.update(snapshot: snapshot, focusedNodeID: nil, canRefresh: true)
+                try await waitUntil { harness.watcher.requests.count == 1 }
+                for batch in batches { try await harness.watcher.emitAndWaitUntilProcessed(batch) }
+                harness.clock.advance(by: .seconds(5))
+                for folder in [downloads, documents, home, downloads] {
+                    harness.controller.update(snapshot: snapshot, focusedNodeID: folder, canRefresh: true)
+                    try await harness.watcher.emitAndWaitUntilProcessed([])
+                    for _ in 0..<5 { await Task.yield() }
+                    harness.controller.refreshFinished(nodeID: folder, result: .updated)
+                    harness.clock.advance(by: .seconds(5))
+                }
+                visits.append(harness.requests)
+                harness.controller.update(snapshot: nil, focusedNodeID: nil, canRefresh: false)
+            }
+            #expect(visits[0] == visits[1], "seed \(seed)")
+        }
+    }
+
+    @Test(arguments: [
+        "Downloads/한글 폴더/새 파일", "Downloads/cafe\u{301}/a", "Downloads/%2F;?#/a", "Downloads/nested/link/",
+    ])
+    func changedFileBelongsToItsParentFolder(relativePath: String) async throws {
+        let harness = FolderRefreshHarness()
+        let snapshot = makeFolderRefreshSnapshot()
+        harness.controller.update(snapshot: snapshot, focusedNodeID: documents, canRefresh: true)
+        try await waitUntil { harness.watcher.requests.count == 1 }
+        try await harness.watcher.emitAndWaitUntilProcessed([changedFile(home + "/" + relativePath)])
+        #expect(harness.clock.pendingSleeps == 0)
+        harness.clock.advance(by: .seconds(1))
+        harness.controller.update(snapshot: snapshot, focusedNodeID: downloads, canRefresh: true)
+        try await waitUntil { harness.requests == [downloads] }
+    }
+
+    @Test
+    func noticesNamesThatStartWithACombiningMark() async throws {
+        let harness = FolderRefreshHarness()
+        harness.controller.update(snapshot: makeFolderRefreshSnapshot(), focusedNodeID: home, canRefresh: true)
+        try await waitUntil { harness.watcher.requests.count == 1 }
+        try await harness.watcher.emitAndWaitUntilProcessed([changedFile(home + "/\u{301}mark")])
+        try await waitUntil { harness.clock.pendingSleeps == 1 }
+        harness.clock.advance(by: .seconds(1))
+        try await waitUntil { harness.requests == [home] }
+    }
+
+    /// A batch is sorted off the main actor, so its scan can end or be replaced meanwhile.
+    @Test(arguments: [false, true])
+    func batchInFlightNeverReachesTheNextSession(sameIdentity: Bool) async throws {
+        let watcher = BufferedRefreshWatcher(initialEvents: [])
+        let clock = ManualTestClock()
+        var requests: [String] = []
+        let controller = FolderRefreshController(
+            watcher: watcher,
+            now: { clock.now },
+            sleep: { try await clock.sleep(for: $0) },
+            directoryExists: { _ in true },
+            requestRefresh: { requests.append($0); return true }
+        )
+        defer { controller.update(snapshot: nil, focusedNodeID: nil, canRefresh: false) }
+        let events = (0..<4_000).map { changedFile(downloads + "/\($0 % 50)/\($0).o") }
+        var snapshot = makeFolderRefreshSnapshot()
+        for session in 0..<40 {
+            controller.update(snapshot: snapshot, focusedNodeID: downloads, canRefresh: true)
+            try await waitUntil { watcher.requestCount == session + 1 }
+            watcher.emit(events, to: session)
+            // Stop at a different point of the batch's way to the main actor each time.
+            for _ in 0..<(session % 8) { await Task.yield() }
+            if session.isMultiple(of: 3) { try await Task.sleep(for: .microseconds(session * 20)) }
+            controller.update(snapshot: nil, focusedNodeID: nil, canRefresh: false)
+            if !sameIdentity { snapshot = makeFolderRefreshSnapshot() }
+        }
+        controller.update(snapshot: snapshot, focusedNodeID: downloads, canRefresh: true)
+        try await waitUntil { watcher.requestCount == 41 && watcher.cancelledSessions.count == 40 }
+        try await waitUntil { clock.pendingSleeps == 0 }
+        clock.advance(by: .seconds(10))
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(requests.isEmpty)
+        watcher.emit([changedFile(downloads + "/current.zip")], to: 40)
+        try await waitUntil { clock.pendingSleeps == 1 }
+        clock.advance(by: .seconds(1))
+        try await waitUntil { requests == [downloads] }
+    }
+
     private var home: String { "/refresh/home" }
     private var downloads: String { home + "/Downloads" }
     private var documents: String { home + "/Documents" }
 
     private func changedFile(_ path: String) -> FileSystemEventRecord {
         FileSystemEventRecord(path: path, eventID: 43, flags: [.itemModified, .itemIsFile])
+    }
+
+    private func randomEvent(using random: inout SplitMix) -> FileSystemEventRecord {
+        let folder = [home, downloads, documents, downloads + "/caf\u{e9}", home + "-other"].randomElement(using: &random)!
+        let name = ["", "/a", "/b/c", "/cafe\u{301}/d", "/trace.log", "/e/f/"].randomElement(using: &random)!
+        let kinds: [FileSystemEventFlags] = [.itemIsFile, .itemIsDirectory, .itemIsSymbolicLink, []]
+        let kind = kinds.randomElement(using: &random)!
+        let changes: [FileSystemEventFlags] = [
+            .itemCreated, .itemRemoved, .itemRenamed, .itemModified, .itemMetadataModified, .mustScanSubdirectories, []
+        ]
+        let isDropped = Int.random(in: 0..<60, using: &random) == 0
+        return FileSystemEventRecord(
+            path: folder + name, eventID: 43,
+            flags: isDropped ? .kernelDropped : changes.randomElement(using: &random)!.union(kind)
+        )
     }
 
     private func makeFolderRefreshSnapshot(

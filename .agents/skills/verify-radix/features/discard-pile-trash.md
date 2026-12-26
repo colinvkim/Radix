@@ -23,11 +23,11 @@ Preconditions:
 - `FX=$($V fixture)`, `RUN=$($V env | sed -n 's/^RUN_ID=//p')`.
 - The inspector is visible: if `$V ax find "desc=Show Inspector"` matches, press it.
 
-- **Open Cleanup.** Run `$V ax select role=AXStaticText value=Cleanup "in=Contents table"`, `$V ax focus "desc=Contents table"`, `$V ax key return`, `$V ax wait "desc=Current location, Cleanup"`.
+- **Open Cleanup.** If `$V ax find "desc=Show Contents"` matches, press it. Run `$V ax select role=AXStaticText value=Cleanup "in=Contents table"`, `$V ax focus "desc=Contents table"`, `$V ax key return`, `$V ax wait "name=Current location, Cleanup"`.
 - **Mark (`discard-mark`).** Run `$V ax select role=AXStaticText "value=discard-$RUN.log" "in=Contents table"` and `$V ax press role=AXButton "desc=Add to Discard Pile" --timeout 5`. The sidebar button changes: `$V ax find role=AXButton "desc=Discard Pile"` shows `value="1 item • 3.1 MB"`.
 - **Review (`discard-review`).** Run `$V ax press role=AXButton "desc=Discard Pile"` and `$V ax wait role=AXSheet`. The sheet titled `Discard Pile` lists `discard-$RUN.log`, 3.1 MB, with its full path and a `Remove discard-$RUN.log from Discard Pile` button; the footer reads `1 item • 3.1 MB`. `$V shot discard-review` (the sheet lands in `discard-review-1.png`).
 - **Ask to trash.** Run `$V ax press role=AXButton "desc=Move to Trash…"` and `$V ax wait role=AXHeading "desc=Move to Trash?"`. The confirmation lists under `Items to Move` the full path, with buttons `Cancel` and `Move 1 Item to Trash`. `$V shot trash-confirm`.
-- **Trash (`discard-trash`).** Run `$V ax press role=AXButton "desc=Move 1 Item to Trash"`, then `$V wait-path --gone "$FX/Cleanup/discard-$RUN.log"` and `$V wait-path "$HOME/.Trash/discard-$RUN.log"`. The sidebar shows `No items marked`, and the scan header drops to 61.4 MB / 408 files.
+- **Trash (`discard-trash`).** Run `$V ax press role=AXButton "desc=Move 1 Item to Trash"`, then `$V wait-path --gone "$FX/Cleanup/discard-$RUN.log"` and `$V wait-path "$HOME/.Trash/discard-$RUN.log"`. The sidebar shows `No items marked`, and the map of RadixFixture drops to 61.4 MB / 408 files.
 - **Unmark (`discard-unmark`).** On a fresh mark, press the row's `desc="Remove discard-$RUN.log from Discard Pile"` button or `desc="Remove All Marks…"`; the pile returns to `No items marked` and the file stays on disk.
 - **[foreground] Menu and context-menu marking.** `$V ax --foreground menu File "Add to Discard Pile"` with the row selected, or `$V ax --foreground rightclick …` and choose the item.
 - **Proof.** `$V shot after-trash`, `$V snap after-trash`, and the two `wait-path` lines (copy them into `$V note`).

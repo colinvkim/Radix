@@ -30,11 +30,11 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
             .overlay(alignment: .topLeading) {
                 hoverCard
             }
-            .overlay(alignment: .topTrailing) {
-                if canAdjustViewport {
+            .overlay(alignment: .bottomTrailing) {
+                if canAdjustViewport, transform.isZoomed {
                     ChartViewportControls(transform: transform, onAction: performViewportAction)
-                        .padding(.top, 16)
-                        .padding(.trailing, 18)
+                        .padding(14)
+                        .transition(.opacity)
                 }
             }
             .overlay(alignment: .bottom) {

@@ -31,22 +31,26 @@ struct DiskMapFreeSpaceVisualizationTests {
         )
         let segments = SunburstLayout.segments(in: input.treeStore, rootID: input.rootNode.id, depthLimit: 1)
         let freeSegment = try #require(segments.first { DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0.nodeID) })
-        let usedSegment = try #require(segments.first { $0.nodeID == root.id })
+        let usedSegment = try #require(segments.first { $0.nodeID == used.id })
         let largerFreeSpaceUsedSegment = try #require(
             SunburstLayout.segments(
                 in: largerFreeSpaceInput.treeStore,
                 rootID: largerFreeSpaceInput.rootNode.id,
                 depthLimit: 1
             )
-            .first { $0.nodeID == root.id })
+            .first { $0.nodeID == used.id })
 
         #expect(input.rootNode.allocatedSize == 100)
         #expect(usedSegment.totalSize == 60)
         #expect(usedSegment.colorToken.role == .normal)
-        #expect(usedSegment.colorToken.branchIndex == 0)
         #expect(
             SunburstColorResolver.components(for: usedSegment.colorToken)
                 == SunburstColorResolver.components(for: largerFreeSpaceUsedSegment.colorToken))
+        // The volume's own items sit on the inner ring, and free space closes the circle.
+        #expect(usedSegment.depth == 0)
+        #expect(segments.last { $0.depth == 0 }?.id == freeSegment.id)
+        #expect(input.treeStore.freeSpaceNode?.id == freeSegment.nodeID)
+        #expect(input.treeStore.isChild(used.id, of: input.rootNode.id))
         #expect(freeSegment.label == "Free Space")
         let freeNodeID = try #require(freeSegment.nodeID)
         #expect(input.treeStore.freeSpaceDetail(for: freeNodeID) == "Free space at scan time\nAbout 30 bytes reclaimable")
@@ -55,6 +59,96 @@ struct DiskMapFreeSpaceVisualizationTests {
         #expect(freeSegment.colorToken.role == .freeSpace)
         #expect(abs((segmentFraction(freeSegment)) - (0.4)) <= 0.0001)
         #expect(snapshot.treeStore.node(id: freeSegment.nodeID) == nil)
+    }
+
+    /// The maps and the text have to say the same after a cleanup, which leaves the volume's
+    /// recorded capacity as it was.
+    @Test
+    func testMapsKeepTheirProportionsAfterACleanup() throws {
+        let removed = makeTestFileNode(id: "/volume/removed.bin", name: "removed.bin", size: 500_000_000)
+        let kept = makeTestFileNode(id: "/volume/kept.bin", name: "kept.bin", size: 100_000_000)
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [removed, kept])
+        let snapshot = makeSnapshot(
+            store: FileTreeStore(root: root, childrenByID: [root.id: [removed, kept]]),
+            capacity: VolumeCapacitySnapshot(totalCapacity: 1_000_000_000, availableCapacity: 400_000_000)
+        )
+        let cleaned = try #require(try snapshot.removingNodes(ids: [removed.id], cancellationCheck: {}))
+
+        for (scan, unlistedShare) in [(snapshot, 0.0), (cleaned, 0.5)] {
+            let input = DiskMapFreeSpaceVisualization.input(snapshot: scan, focusNode: scan.root, showFreeSpace: true)
+            let id = input.rootNode.id
+            let sunburst = SunburstLayout.segments(in: input.treeStore, rootID: id, depthLimit: 1)
+            let treemap = try TreemapLayout.segments(
+                in: input.treeStore, rootID: id, depthLimit: 1, size: CGSize(width: 1_000, height: 1_000),
+                cancellationCheck: {}
+            )
+            let area = treemap.reduce(0) { $0 + $1.rect.width * $1.rect.height }
+            func expectShare(_ share: Double, _ matches: (String?) -> Bool) {
+                #expect(abs((sunburst.first { matches($0.nodeID) }.map(segmentFraction) ?? 0) - share) < 0.001)
+                let tile = treemap.first { matches($0.nodeID) }?.rect ?? .zero
+                #expect(abs(tile.width * tile.height / area - share) < 0.02)
+            }
+
+            #expect(input.rootNode.allocatedSize == 1_000_000_000)
+            expectShare(0.4, DiskMapFreeSpaceVisualization.isFreeSpaceNodeID)
+            expectShare(0.1) { $0 == kept.id }
+            expectShare(unlistedShare, DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID)
+            #expect(DiskMapReadout.folder(input.rootNode, in: input.treeStore).size == RadixFormatters.size(600_000_000))
+        }
+    }
+
+    @Test
+    func testUnlistedSpaceHasNoColorAndCannotBeSelected() throws {
+        let used = makeTestFileNode(id: "/volume/used.bin", name: "used.bin", size: 10)
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [used])
+        let input = DiskMapFreeSpaceVisualization.input(
+            snapshot: makeSnapshot(
+                store: FileTreeStore(root: root, childrenByID: [root.id: [used]]),
+                capacity: VolumeCapacitySnapshot(totalCapacity: 100, availableCapacity: 40)
+            ),
+            focusNode: root,
+            showFreeSpace: true
+        )
+        let segments = SunburstLayout.segments(in: input.treeStore, rootID: input.rootNode.id, depthLimit: 1)
+        let unlisted = try #require(
+            segments.first { DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID($0.nodeID) })
+
+        #expect(unlisted.totalSize == 50)
+        #expect(unlisted.colorToken.role == .aggregate)
+        #expect(
+            ChartNodeClick.resolve(
+                nodeID: unlisted.nodeID, clickCount: 1, discardPileOverlay: .empty, treeStore: input.treeStore
+            ) == .clearSelection)
+    }
+
+    @Test
+    func testContainersIncludeTheRootAboveTheScanAndItsFreeSpace() {
+        let used = makeTestFileNode(id: "/volume/used.bin", name: "used.bin", size: 60)
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [used])
+        let input = DiskMapFreeSpaceVisualization.input(
+            snapshot: makeSnapshot(
+                store: FileTreeStore(root: root, childrenByID: [root.id: [used]]),
+                capacity: VolumeCapacitySnapshot(totalCapacity: 150, availableCapacity: 40)
+            ),
+            focusNode: root,
+            showFreeSpace: true
+        )
+        let tree = input.treeStore
+        let top = input.rootNode.id
+        let freeSpace = tree.children(of: top).map(\.id).first { DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0) }!
+        let unlisted = tree.children(of: top).map(\.id).first { DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID($0) }!
+        let all = [top, root.id, used.id, freeSpace, unlisted]
+
+        for id in all + ["/missing"] {
+            for excluded in [[], [id]] as [Set<String>] {
+                for containers in [[top], [root.id], [top, root.id], [used.id], Set(all)] as [Set<String>] {
+                    let expected = excluded.isEmpty
+                        ? tree.path(to: id).dropLast().last { containers.contains($0.id) }.map { [$0.id] } ?? []
+                        : []
+                    #expect(tree.nearestContainerIDs(of: [id], excluding: excluded, in: containers) == Set(expected))
+                }
+            }
+        }
     }
 
     @Test

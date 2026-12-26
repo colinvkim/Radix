@@ -116,7 +116,8 @@ nonisolated struct SharedAllocationDeduplicator {
     }
 
     nonisolated static func claim(for node: FileNodeRecord) -> SharedAllocationClaim? {
-        guard !node.isDirectory,
+        guard node.linkCount > 1 || node.cloneIdentity != nil,
+              !node.isDirectory,
               !node.isSymbolicLink,
               !node.isSynthetic else {
             return nil
@@ -127,11 +128,12 @@ nonisolated struct SharedAllocationDeduplicator {
             return nil
         }
 
+        let id = node.id
         return SharedAllocationClaim(
             hardLinkIdentity: hardLinkIdentity,
             cloneIdentity: node.cloneIdentity,
-            ownerNodeID: node.id,
-            path: node.explicitURL?.path ?? node.id,
+            ownerNodeID: id,
+            path: id,
             allocatedSize: node.unduplicatedAllocatedSize,
             cloneAllocatedSize: node.dataAllocatedSize,
             linkCount: node.linkCount
@@ -165,5 +167,17 @@ nonisolated struct SharedAllocationClaim: Equatable, Sendable {
         self.allocatedSize = allocatedSize
         self.linkCount = linkCount
         self.cloneAllocatedSize = min(max(cloneAllocatedSize, 0), max(allocatedSize, 0))
+    }
+
+    /// Whether storage that both claim counts for the first.
+    static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.path == rhs.path {
+            return lhs.ownerNodeID < rhs.ownerNodeID
+        }
+        return lhs.path < rhs.path
+    }
+
+    func isSamePath(as other: Self?) -> Bool {
+        path == other?.path && ownerNodeID == other?.ownerNodeID
     }
 }

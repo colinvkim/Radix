@@ -2,6 +2,7 @@ import SwiftUI
 
 struct FileBrowserNameCell: View {
     let node: FileNodeRecord
+    let legend: DiskMapLegend
     let subtitleOverride: String?
     let isInDiscardPile: Bool
     let isExpanding: Bool
@@ -22,8 +23,7 @@ struct FileBrowserNameCell: View {
     private var cellContent: some View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: fileBrowserSystemImageName)
-                    .foregroundStyle(node.isDirectory || node.isSynthetic ? Color.accentColor : Color.secondary)
+                DiskMapLegendIcon(node: node, legend: legend)
 
                 VStack(alignment: .leading, spacing: 2) {
                     if isInDiscardPile {
@@ -80,15 +80,35 @@ struct FileBrowserNameCell: View {
         }
     }
 
-    private var fileBrowserSystemImageName: String {
-        node.cloneIdentity == nil ? node.systemImageName : "doc.on.doc"
-    }
-
     private var searchSubtitleColor: Color {
         if subtitleOverride != nil {
             return .secondary
         }
         return node.isSynthetic ? .secondary : .orange
+    }
+}
+
+/// An item's icon in the color of its segment in the disk map, which makes the list the
+/// map's legend.
+private struct DiskMapLegendIcon: View {
+    @Environment(\.backgroundProminence) private var backgroundProminence
+    @Environment(\.colorScheme) private var colorScheme
+
+    let node: FileNodeRecord
+    let legend: DiskMapLegend
+
+    var body: some View {
+        Image(systemName: node.cloneIdentity == nil ? node.systemImageName : "doc.on.doc.fill")
+            .foregroundStyle(backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(color))
+            .frame(width: 18)
+    }
+
+    private var color: Color {
+        let token = legend.token(for: node.id)
+        return switch legend.mode {
+        case .sunburst: SunburstChartStyler.legendColor(for: token)
+        case .treemap: TreemapChartStyler.legendColor(for: token, colorScheme: colorScheme)
+        }
     }
 }
 

@@ -20,12 +20,16 @@ struct FileBrowserTableView: View {
     @ObservedObject var scanState: ScanCoordinator
     @ObservedObject var navigation: WorkspaceNavigationModel
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
+    @Binding var showsTable: Bool
+    let link: DiskMapLink
     let hiddenNodeIDs: Set<FileNodeRecord.ID>
     let discardPileRootNodeIDs: Set<FileNodeRecord.ID>
     let fileDragController: FileDragController
     let actions: FileBrowserActions
 
     @StateObject private var model: FileBrowserModel
+    /// The map's colors for the rows on screen. The map changes before the rows do.
+    @State private var legend = DiskMapLegend.empty
     @FocusState private var isSearchFieldFocused: Bool
     @State private var presentedSharedStorageNodeID: FileNodeRecord.ID?
 
@@ -33,6 +37,8 @@ struct FileBrowserTableView: View {
         scanState: ScanCoordinator,
         navigation: WorkspaceNavigationModel,
         focusedWorkspaceTarget: FocusState<WorkspaceFocusTarget?>.Binding,
+        showsTable: Binding<Bool>,
+        link: DiskMapLink,
         hiddenNodeIDs: Set<FileNodeRecord.ID>,
         discardPileRootNodeIDs: Set<FileNodeRecord.ID>,
         fileDragController: FileDragController,
@@ -42,6 +48,8 @@ struct FileBrowserTableView: View {
         self.scanState = scanState
         self.navigation = navigation
         self._focusedWorkspaceTarget = focusedWorkspaceTarget
+        self._showsTable = showsTable
+        self.link = link
         self.hiddenNodeIDs = hiddenNodeIDs
         self.discardPileRootNodeIDs = discardPileRootNodeIDs
         self.fileDragController = fileDragController
@@ -112,12 +120,20 @@ struct FileBrowserTableView: View {
                 scope: searchScopeBinding,
                 query: activeQuery,
                 isLoading: isSearchBarLoading,
-                isFocused: $isSearchFieldFocused
+                isFocused: $isSearchFieldFocused,
+                showsTable: $showsTable
             )
 
-            Divider()
+            if showsTable {
+                Divider()
 
-            tableContent
+                tableContent
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .onChange(of: model.activeQuery) { _, query in
+            // Results need somewhere to appear.
+            if query != FileBrowserQuery(), !showsTable { showsTable = true }
         }
         .focusedSceneValue(\.fileListFilterAction) { target in
             model.setSearchScope(target)
@@ -129,9 +145,15 @@ struct FileBrowserTableView: View {
         )
         .onExitCommand(perform: handleExitCommand)
         .task(id: browserContent.refreshID) {
-            await Task.yield()
+            // Replacing the rows takes longer than everything else that changes with the folder,
+            // so the title and the map go first.
+            await MainRunLoop.nextDrawing()
             guard !Task.isCancelled else { return }
             updateModelContent()
+        }
+        .onReceive(link.$legend) { nextLegend in
+            guard model.isShowing(browserContent.refreshID) else { return }
+            legend = nextLegend
         }
         .onDisappear {
             presentedSharedStorageNodeID = nil
@@ -185,10 +207,13 @@ struct FileBrowserTableView: View {
             return tree.isNodeOrDescendant(id, of: markedNodes)
         }
 
+        let legend = self.legend
+
         return Table(model.displayedNodes, selection: tableSelection, sortOrder: sortOrderBinding) {
             TableColumn("Name", sortUsing: FileNodeTableComparator(field: .name)) { node in
                 FileBrowserNameCell(
                     node: node,
+                    legend: legend,
                     subtitleOverride: subtitle(for: node),
                     isInDiscardPile: isInDiscardPile(node.id),
                     isExpanding: isExpanding(node),
@@ -232,6 +257,9 @@ struct FileBrowserTableView: View {
             FileBrowserTableAdapter(
                 presentation: model.presentation,
                 controller: fileDragController,
+                link: link,
+                treeStore: scanState.fileTreeStore,
+                mapSelectionID: navigation.selectedNodeIDs.count == 1 ? navigation.selectedNodeID : nil,
                 onDragActiveChange: actions.setDiscardPileDragActive
             )
         }
@@ -273,6 +301,7 @@ struct FileBrowserTableView: View {
 
     private func updateModelContent() {
         model.updateContent(browserContent)
+        legend = link.legend
     }
 
     private func subtitle(for node: FileNodeRecord) -> String? {
@@ -501,7 +530,7 @@ struct FileBrowserTableView: View {
         if model.activeQuery != FileBrowserQuery() {
             model.clearActiveQuery()
         } else if isSearchFieldFocused {
-            focusedWorkspaceTarget = .contents
+            focusedWorkspaceTarget = showsTable ? .contents : .chart
         } else {
             actions.selectNode(nil)
         }

@@ -21,12 +21,16 @@ struct SettingsDiskMapPreview: View {
                     rootID: input.rootNode.id,
                     depthLimit: depthLimit
                 )
+                var gaps = Path()
                 for segment in segments {
                     let path = SunburstRenderer.path(for: segment, in: size)
                     let style = SunburstChartStyler.baseStyle(for: segment)
                     context.fill(path, with: .color(style.fillColor))
-                    context.stroke(path, with: .color(style.strokeColor), lineWidth: style.strokeWidth)
+                    gaps.addPath(path)
                 }
+                var gapContext = context
+                gapContext.blendMode = .destinationOut
+                gapContext.stroke(gaps, with: .color(.black), lineWidth: SunburstChartStyler.gapWidth)
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
                 context.draw(
                     Text(RadixFormatters.size(Self.snapshot.root.allocatedSize)).font(.caption.bold()),

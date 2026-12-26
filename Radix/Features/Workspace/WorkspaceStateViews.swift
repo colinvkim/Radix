@@ -60,16 +60,7 @@ struct ScanningWorkspaceState: View {
                     ProgressView(value: progress.metrics.progressFraction, total: 1)
                         .frame(width: 260)
 
-                    Text(progressPercentageText)
-                        .contentTransition(
-                            .numericText(value: Double(progress.metrics.progressPercentage))
-                        )
-                        .animation(
-                            .easeOut(duration: 0.2),
-                            value: progress.metrics.progressPercentage
-                        )
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    RollingDigitsText(text: progressPercentageText, weight: .semibold)
                 }
             }
 
@@ -108,11 +99,7 @@ struct ScanningWorkspaceState: View {
                     isFinalizing: progress.metrics.isFinalizing
                 )
 
-                Text(itemCountText)
-                    .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.2), value: itemCounts)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                RollingDigitsText(text: itemCountText)
             }
 
             Button("Stop Scan") {
@@ -218,7 +205,6 @@ struct ScanCompletionNoticeBanner: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             Button(action: dismiss) {
                 Label("Dismiss", systemImage: "xmark.circle.fill")
@@ -284,7 +270,6 @@ struct BackgroundRefreshPausedBanner: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             Button("Rescan Folder", action: rescan)
                 .buttonStyle(.borderless)
         }
@@ -312,9 +297,10 @@ struct FolderRescanProgressBanner: View {
                 Text(progressDetail)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .lineLimit(1)
+            // The current item changes constantly; the banner shouldn't.
+            .frame(width: 280, alignment: .leading)
 
             Button(action: cancel) {
                 Label("Cancel", systemImage: "xmark.circle.fill")

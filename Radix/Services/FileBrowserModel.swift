@@ -9,10 +9,16 @@ enum FileBrowserFindTarget: Equatable, Sendable {
 struct BrowserPresentation {
     let nodes: FileNodeList
     let context: FileBrowserDisplayContext
+    private let rowsByNodeID: FileNodeList.RowLookup
 
     fileprivate init(state: FileBrowserDisplayState) {
         nodes = state.nodes
         context = state.context
+        rowsByNodeID = state.rowsByNodeID
+    }
+
+    func row(for nodeID: FileNodeRecord.ID) -> Int? {
+        rowsByNodeID[nodeID]
     }
 }
 
@@ -122,6 +128,11 @@ final class FileBrowserModel: ObservableObject {
         searchScope == .currentContents && currentContentsQuery.isActive
     }
 
+    /// Whether the rows come from this content, not from the folder before it.
+    func isShowing(_ refreshID: BrowserContent.RefreshID) -> Bool {
+        content.refreshID == refreshID
+    }
+
     func updateContent(_ content: BrowserContent) {
         let nextSnapshotID = content.snapshotID
         let previousSnapshotID = snapshotID
@@ -197,9 +208,9 @@ final class FileBrowserModel: ObservableObject {
               previousSnapshotID != nextSnapshotID else { return }
 
         searchIndexPruneTask?.cancel()
-        searchIndexPruneTask = Task { [searchService] in
+        searchIndexPruneTask = Task { [searchService, fileTreeStore] in
             guard !Task.isCancelled else { return }
-            await searchService.pruneIndexes(keeping: nextSnapshotID)
+            await searchService.pruneIndexes(keeping: fileTreeStore)
         }
     }
 

@@ -24,7 +24,7 @@ struct SelectionInspectorView: View {
 
         Group {
             if selectedNodes.count > 1 {
-                multiSelectionView(selectedNodes)
+                multiSelectionView
             } else if let node = navigation.selectedNode {
                 singleSelectionView(node)
             } else {
@@ -33,26 +33,20 @@ struct SelectionInspectorView: View {
         }
     }
 
-    private func multiSelectionView(_ selectedNodes: [FileNodeRecord]) -> some View {
-        let summary = InspectorSelectionSummary(
-            selectedNodes: selectedNodes,
-            fileTreeStore: scanState.fileTreeStore
-        )
-        let availability = FileNodeActionAvailability(
-            nodes: selectedNodes,
-            activeTarget: scanState.selectedTarget,
-            trashSafetyPolicy: scanState.trashSafetyPolicy,
-            snapshotSource: scanState.snapshotSource,
-            isReadOnlyMode: isReadOnlyMode
-        )
-        let removalEligibility = FileNodeActionAvailability(
-            nodes: summary.topLevelSelectedNodes,
-            activeTarget: scanState.selectedTarget,
-            trashSafetyPolicy: scanState.trashSafetyPolicy,
-            snapshotSource: scanState.snapshotSource
-        )
+    private var multiSelectionView: some View {
+        let summary = navigation.selectionSummary(in: scanState.fileTreeStore)
+        let availability = selectionAvailability(isReadOnlyMode: isReadOnlyMode)
+        // Removing a node removes what is inside it, so only the outermost nodes matter.
+        let isRemovalEligible = summary.topLevelSelectedCount == summary.selectedCount
+            ? selectionAvailability(isReadOnlyMode: false).canMoveToTrash
+            : FileNodeActionAvailability(
+                nodes: summary.topLevelSelectedNodes,
+                activeTarget: scanState.selectedTarget,
+                trashSafetyPolicy: scanState.trashSafetyPolicy,
+                snapshotSource: scanState.snapshotSource
+            ).canMoveToTrash
         let canMarkOrMoveSelection = summary.missingSelectedNodeCount == 0
-            && removalEligibility.canMoveToTrash
+            && isRemovalEligible
             && !isReadOnlyMode
         let warnings = relevantWarnings(for: summary.topLevelSelectedNodes)
 
@@ -61,17 +55,43 @@ struct SelectionInspectorView: View {
             percentOfScan: selectionPercentOfScanText(summary) ?? "—",
             availability: availability,
             canAddSelectionToDiscardPile: canMarkOrMoveSelection
-                && !summary.topLevelSelectedNodes.allSatisfy { discardPileMembership(for: $0) != nil },
+                && !areInDiscardPile(summary.topLevelSelectedNodes),
             canMoveSelectionToTrash: canMarkOrMoveSelection
                 && !actions.bulkFileActions.directTrashOverlapsProtectedNodes(summary.topLevelSelectedNodes),
             availabilityNotice: multiSelectionAvailabilityNotice(
                 summary: summary,
-                removalIsEligible: removalEligibility.canMoveToTrash
+                removalIsEligible: isRemovalEligible
             ),
             warnings: warnings,
             fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
-            actions: actions.bulkFileActions,
+            selectedNodeIDs: navigation.selectedNodeIDs,
+            actions: currentSelectionActions,
             openFullDiskAccessSettings: actions.openFullDiskAccessSettings
+        )
+    }
+
+    /// Views skip updates that only bring new closures, so these look the selection up again.
+    private var currentSelectionActions: InspectorMultiSelectionActions {
+        InspectorMultiSelectionActions(
+            revealInFinder: { actions.bulkFileActions.revealInFinder(navigation.selectedNodes) },
+            copyPaths: { actions.bulkFileActions.copyPaths(navigation.selectedNodes) },
+            addToDiscardPile: {
+                let summary = navigation.selectionSummary(in: scanState.fileTreeStore)
+                actions.bulkFileActions.addToDiscardPile(summary.topLevelSelectedNodes)
+            },
+            moveToTrash: {
+                let summary = navigation.selectionSummary(in: scanState.fileTreeStore)
+                actions.bulkFileActions.moveToTrash(summary.topLevelSelectedNodes)
+            }
+        )
+    }
+
+    private func selectionAvailability(isReadOnlyMode: Bool) -> FileNodeActionAvailability {
+        navigation.selectionAvailability(
+            activeTarget: scanState.selectedTarget,
+            trashSafetyPolicy: scanState.trashSafetyPolicy,
+            snapshotSource: scanState.snapshotSource,
+            isReadOnlyMode: isReadOnlyMode
         )
     }
 
@@ -87,89 +107,81 @@ struct SelectionInspectorView: View {
         let largestChildren = largestChildren(of: node)
         let discardPileMembership = discardPileMembership(for: node)
 
-        return VStack(spacing: 0) {
-            Form {
-                InspectorSummarySection(
-                    node: node,
-                    availability: availability,
-                    allowsMoveToTrash: !actions.bulkFileActions.directTrashOverlapsProtectedNodes([node]),
-                    actions: actions.selectedFileActions
+        let actionBar = availability.canRevealInFinder
+            || availability.canMoveToTrash
+            || discardPileMembership != nil
+            ? InspectorActionBar(
+                canRevealInFinder: availability.canRevealInFinder,
+                discardPileAction: discardPileAction(
+                    membership: discardPileMembership,
+                    availability: availability
+                ),
+                revealInFinder: { actions.selectedFileActions.perform(.revealInFinder) },
+                performDiscardPileAction: performDiscardPileAction
+            )
+            : nil
+
+        return Form {
+            InspectorSummarySection(
+                node: node,
+                availability: availability,
+                allowsMoveToTrash: !actions.bulkFileActions.directTrashOverlapsProtectedNodes([node]),
+                actions: actions.selectedFileActions
+            )
+
+            InspectorStorageSection(
+                allocatedSize: node.allocatedSize,
+                percentOfParent: selectedNodePercentOfParentText,
+                percentOfScan: selectedNodePercentOfScanText ?? "—"
+            )
+
+            if node.cloneIdentity != nil || node.mayShareDataBlocks {
+                InspectorSharedStorageSection(node: node)
+            }
+
+            if !warnings.isEmpty {
+                InspectorWarningsSection(
+                    selectionName: node.displayName,
+                    warnings: warnings,
+                    fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
+                    openFullDiskAccessSettings: actions.openFullDiskAccessSettings
                 )
+            }
 
-                InspectorStorageSection(
-                    allocatedSize: node.allocatedSize,
-                    percentOfParent: selectedNodePercentOfParentText,
-                    percentOfScan: selectedNodePercentOfScanText ?? "—"
+            if let discardPileMembership {
+                InspectorDiscardPileSection(
+                    queuedRootName: discardPileMembership.isRoot
+                        ? nil
+                        : discardPileMembership.rootNode.name
                 )
+            }
 
-                if node.cloneIdentity != nil || node.mayShareDataBlocks {
-                    InspectorSharedStorageSection(node: node)
-                }
+            if let notice = singleSelectionAvailabilityNotice(for: node) {
+                InspectorAvailabilityNotice(kind: notice)
+            }
 
-                if !warnings.isEmpty {
-                    InspectorWarningsSection(
-                        selectionName: node.displayName,
-                        warnings: warnings,
-                        fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
-                        openFullDiskAccessSettings: actions.openFullDiskAccessSettings
-                    )
-                }
-
-                if let discardPileMembership {
-                    InspectorDiscardPileSection(
-                        queuedRootName: discardPileMembership.isRoot
-                            ? nil
-                            : discardPileMembership.rootNode.name
-                    )
-                }
-
-                if let notice = singleSelectionAvailabilityNotice(for: node) {
-                    InspectorAvailabilityNotice(kind: notice)
-                }
-
-                if canExpandSummarizedSelection(node) {
-                    InspectorSummarizedSection {
-                        actions.expandSummarizedNode(node)
-                    }
-                }
-
-                if !largestChildren.isEmpty {
-                    InspectorLargestChildrenSection(children: largestChildren) { child in
-                        selectLargestChild(child)
-                    }
-                }
-
-                if !node.isSynthetic {
-                    InspectorDetailsSection(
-                        node: node,
-                        activeTarget: scanState.selectedTarget
-                    )
+            if canExpandSummarizedSelection(node) {
+                InspectorSummarizedSection {
+                    actions.expandSummarizedNode(node)
                 }
             }
-            .formStyle(.grouped)
-            .contentMargins(.horizontal, 0, for: .scrollContent)
 
-            if availability.canRevealInFinder
-                || availability.canMoveToTrash
-                || discardPileMembership != nil {
-                InspectorActionBar(
-                    revealAction: availability.canRevealInFinder
-                        ? { actions.selectedFileActions.perform(.revealInFinder) }
-                        : nil,
-                    discardPileAction: discardPileAction(
-                        for: node,
-                        membership: discardPileMembership,
-                        availability: availability
-                    ),
-                    discardPileTitle: discardPileActionTitle(
-                        membership: discardPileMembership
-                    ),
-                    discardPileSystemImageName: discardPileMembership?.isRoot == true
-                        ? "minus.circle"
-                        : "checklist"
+            if !largestChildren.isEmpty {
+                InspectorLargestChildrenSection(children: largestChildren) { child in
+                    selectLargestChild(child)
+                }
+            }
+
+            if !node.isSynthetic {
+                InspectorDetailsSection(
+                    kind: node.itemKind(activeTarget: scanState.selectedTarget),
+                    modified: RadixFormatters.date(node.lastModified)
                 )
             }
         }
+        .formStyle(.grouped)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .inspectorActionBar(actionBar)
     }
 
     private func discardPileMembership(
@@ -189,59 +201,37 @@ struct SelectionInspectorView: View {
         )
     }
 
-    private func discardPileAction(
-        for node: FileNodeRecord,
-        membership: InspectorDiscardPileMembership?,
-        availability: FileNodeActionAvailability
-    ) -> (() -> Void)? {
-        if let membership {
-            if membership.isRoot {
-                return { actions.removeDiscardPileNode(node.id) }
-            }
-            return actions.presentDiscardPileReview
-        }
-
-        return availability.canMoveToTrash
-            ? { actions.bulkFileActions.addToDiscardPile([node]) }
-            : nil
+    private func areInDiscardPile(_ nodes: [FileNodeRecord]) -> Bool {
+        guard let first = nodes.first else { return true }
+        guard discardPileMembership(for: first) != nil,
+              let fileTreeStore = scanState.fileTreeStore else { return false }
+        let markedNodes = fileTreeStore.preparedNodeSet(for: discardPileRootNodeIDs)
+        return nodes.allSatisfy { fileTreeStore.isNodeOrDescendant($0.id, of: markedNodes) }
     }
 
-    private func discardPileActionTitle(
-        membership: InspectorDiscardPileMembership?
-    ) -> String {
-        guard let membership else {
-            return String(
-                localized: "Add to Discard Pile",
-                comment: "Action for marking the selected item for possible deletion."
-            )
+    private func discardPileAction(
+        membership: InspectorDiscardPileMembership?,
+        availability: FileNodeActionAvailability
+    ) -> InspectorDiscardPileAction? {
+        if let membership {
+            return membership.isRoot ? .remove : .review
         }
-        if membership.isRoot {
-            return String(
-                localized: "Remove from Discard Pile",
-                comment: "Inspector action for removing the selected item from the Discard Pile."
-            )
+        return availability.canMoveToTrash ? .add : nil
+    }
+
+    private func performDiscardPileAction(_ action: InspectorDiscardPileAction) {
+        switch action {
+        case .add:
+            if let node = navigation.selectedNode { actions.bulkFileActions.addToDiscardPile([node]) }
+        case .remove:
+            if let node = navigation.selectedNode { actions.removeDiscardPileNode(node.id) }
+        case .review:
+            actions.presentDiscardPileReview()
         }
-        return String(
-            localized: "Review Discard Pile",
-            comment: "Inspector action for reviewing the queued ancestor of the selected item."
-        )
     }
 
     private func relevantWarnings(for nodes: [FileNodeRecord]) -> [ScanWarning] {
-        guard let warnings = scanState.snapshot?.scanWarnings, !warnings.isEmpty else {
-            return []
-        }
-        let rootPaths = nodes
-            .filter { !$0.isSynthetic }
-            .map { $0.url.standardizedFileURL.path }
-        guard !rootPaths.isEmpty else { return [] }
-
-        return warnings.filter { warning in
-            let warningPath = URL(filePath: warning.path).standardizedFileURL.path
-            return rootPaths.contains { rootPath in
-                warningPath == rootPath || warningPath.hasPrefix(rootPath == "/" ? "/" : rootPath + "/")
-            }
-        }
+        scanState.snapshot?.warnings(inside: nodes) ?? []
     }
 
     private func fullDiskAccessAdvice(for warnings: [ScanWarning]) -> FullDiskAccessAdvice {
@@ -286,7 +276,7 @@ struct SelectionInspectorView: View {
            scanState.selectedTarget?.id == node.id {
             return .scanRoot
         }
-        if scanState.trashSafetyPolicy.blockReason(for: node.url) != nil {
+        if scanState.trashSafetyPolicy.protects(node) {
             return .protectedLocation
         }
         if isReadOnlyMode && node.supportsFileActions {
@@ -302,7 +292,7 @@ struct SelectionInspectorView: View {
         if scanState.snapshotSource.isImported {
             return .savedScan
         }
-        if summary.selectedNodes.contains(where: { !$0.supportsFileActions }) {
+        if summary.selectedStorageCategoryCount > 0 {
             return .limitedSelection
         }
         if summary.missingSelectedNodeCount > 0 {

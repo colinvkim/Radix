@@ -8,16 +8,6 @@ nonisolated enum TreemapColorAppearance: Equatable, Sendable {
 /// Treemaps devote much more area to color than the sunburst, so they use a
 /// calmer, appearance-aware palette with stronger variation between siblings.
 nonisolated enum TreemapColorResolver {
-    private nonisolated static let branchHues: [Double] = [
-        0.58, // blue
-        0.08, // orange
-        0.38, // green
-        0.76, // purple
-        0.49, // teal
-        0.94, // pink
-        0.14, // yellow
-        0.66  // indigo
-    ]
     nonisolated static func color(
         for token: SunburstColorToken,
         appearance: TreemapColorAppearance
@@ -38,7 +28,7 @@ nonisolated enum TreemapColorResolver {
             break
         }
 
-        let baseHue = branchHues[token.branchIndex % branchHues.count]
+        let baseHue = DiskMapPalette.hue(at: token.branchIndex)
         let localUnit = DiskMapColorMath.stableUnitInterval(for: token.localID)
         let localVariant = DiskMapColorMath.centered(localUnit)
         let isBranchRoot = token.branchID == token.localID

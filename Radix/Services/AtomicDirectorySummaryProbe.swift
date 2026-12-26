@@ -44,14 +44,13 @@ extension AtomicDirectorySummarizer {
         min(max(64, minFileCount / 4), 512)
     }
 
-    nonisolated static func isNodeDependencyLayoutDirectory(at url: URL) -> Bool {
-        let name = url.lastPathComponent
+    nonisolated static func isNodeDependencyLayoutDirectory(named name: String, at url: @autoclosure () -> URL) -> Bool {
         if name == "node_modules" || name == ".pnpm" {
             return true
         }
 
         guard name.hasPrefix("@") else { return false }
-        let parentName = url.deletingLastPathComponent().lastPathComponent
+        let parentName = url().deletingLastPathComponent().lastPathComponent
         return parentName == "node_modules" || parentName == ".pnpm"
     }
 
@@ -65,7 +64,7 @@ extension AtomicDirectorySummarizer {
         }
 
         guard childEntries.contains(where: { childEntry in
-            childEntry.metadata?.isDirectory ?? childEntry.url.hasDirectoryPath
+            childEntry.metadata?.isDirectory ?? childEntry.hasDirectoryPath
         }) else {
             return false
         }
@@ -245,7 +244,7 @@ extension AtomicDirectorySummarizer {
                     }
                 }
 
-                if Self.isNodeDependencyLayoutDirectory(at: childURL) {
+                if Self.isNodeDependencyLayoutDirectory(named: childURL.lastPathComponent, at: childURL) {
                     profile.observedNodeDependencyLayout = true
                 }
 
@@ -487,7 +486,7 @@ extension AtomicDirectorySummarizer {
             guard !metadata.isDataless else { continue }
             if hasActiveExclusions,
                exclusionMatcher.excludesKnownNormalizedPath(
-                   entry.url.path,
+                   entry.path,
                    isDirectory: metadata.isDirectory
                ) {
                 continue
@@ -504,7 +503,7 @@ extension AtomicDirectorySummarizer {
                 continue
             }
 
-            if Self.isNodeDependencyLayoutDirectory(at: entry.url) {
+            if Self.isNodeDependencyLayoutDirectory(named: entry.name, at: entry.url) {
                 profile.observedNodeDependencyLayout = true
             }
             partial.updateAccessibility(metadata.isReadable)
@@ -539,7 +538,7 @@ extension AtomicDirectorySummarizer {
                             url: entry.url,
                             treatPackagesAsDirectories: treatsPackagesAsDirectories,
                             ownerNodeID: frames[frameIndex].workItem.ownerNodeID,
-                            expectedIdentity: ScanEngine.verifiesDirectoryIdentity(at: entry.url)
+                            expectedIdentity: ScanEngine.verifiesDirectoryIdentity(at: entry.url, named: entry.name)
                                 ? metadata.fileIdentity : nil,
                             volumeBoundaryPolicy: frames[frameIndex].workItem
                                 .volumeBoundaryPolicy
@@ -551,7 +550,7 @@ extension AtomicDirectorySummarizer {
             }
             partial.accumulateFile(
                 metadata,
-                url: entry.url,
+                path: entry.path,
                 ownerNodeID: frames[frameIndex].workItem.ownerNodeID
             )
             guard !metadata.isSymbolicLink else { continue }

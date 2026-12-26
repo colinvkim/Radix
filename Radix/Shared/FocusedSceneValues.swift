@@ -5,6 +5,19 @@ enum WorkspaceFocusTarget: Hashable {
     case contents
 }
 
+/// Whether the file list is open below the map.
+enum WorkspaceContentsVisibility {
+    static func title(isShown: Bool) -> String {
+        isShown
+            ? String(localized: "Hide Contents", comment: "Action that closes the file list below the disk map.")
+            : String(localized: "Show Contents", comment: "Action that opens the file list below the disk map.")
+    }
+
+    static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: 0.28)
+    }
+}
+
 enum ChartViewportAction {
     case zoomIn
     case zoomOut
@@ -23,6 +36,7 @@ extension FocusedValues {
     @Entry var isDiscardPileUndoContext: Bool?
     @Entry var isWorkspaceWindowFocused: Bool?
     @Entry var isFileListSearchFieldFocused: Bool?
+    @Entry var showsContents: Binding<Bool>?
 
     var fileListFilterAction: ((FileBrowserFindTarget) -> Void)? {
         get { self[FileListFilterActionKey.self] }

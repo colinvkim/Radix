@@ -155,12 +155,42 @@ struct SunburstGeometryTests {
         let firstSegment = try #require(segments.first)
         let size = CGSize(width: 300, height: 300)
 
-        #expect(firstSegment.innerRadius == SunburstLayout.centerRadius)
-        #expect(SunburstCenterHitTester.contains(point: CGPoint(x: 150, y: 150), in: size))
-        #expect(SunburstCenterHitTester.contains(point: pointInRing(radius: 0.21, in: size), in: size))
-        #expect(!(SunburstCenterHitTester.contains(point: pointInRing(radius: 0.23, in: size), in: size)))
+        let hole = firstSegment.innerRadius
+
+        #expect(hole == SunburstRings(levelCount: 1).centerRadius)
+        #expect(SunburstCenterHitTester.contains(point: CGPoint(x: 150, y: 150), in: size, radius: hole))
+        #expect(SunburstCenterHitTester.contains(point: pointInRing(radius: hole - 0.01, in: size), in: size, radius: hole))
+        #expect(!SunburstCenterHitTester.contains(point: pointInRing(radius: hole + 0.01, in: size), in: size, radius: hole))
         let index = SunburstHitTestIndex(segmentIndex: SunburstSegmentIndex(segments: segments))
         #expect(index.segment(at: CGPoint(x: 150, y: 150), in: size) == nil)
+    }
+
+    @Test
+    func testRingsFillTheSameDiscAtEveryDepth() {
+        for levelCount in 1...10 {
+            let rings = SunburstRings(levelCount: levelCount)
+            #expect(rings.innerRadius(ofLevel: 0) == rings.centerRadius)
+            #expect(abs(rings.outerRadius(ofLevel: levelCount - 1) - SunburstRings.outerRadius) < 0.0001)
+            for level in 1..<max(levelCount, 2) where level < levelCount {
+                #expect(rings.innerRadius(ofLevel: level) == rings.outerRadius(ofLevel: level - 1))
+                let thickness = rings.outerRadius(ofLevel: level) - rings.innerRadius(ofLevel: level)
+                #expect(thickness > 0)
+            }
+        }
+    }
+
+    @Test
+    func testShallowFolderReachesTheOuterEdgeWhateverTheDepthLimit() throws {
+        let children = [
+            makeTestFileNode(id: "/root/a", name: "a", size: 3),
+            makeTestFileNode(id: "/root/b", name: "b", size: 1),
+        ]
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: children)
+        let store = makeStore(root: root, children: children)
+
+        let segments = SunburstLayout.segments(in: store, rootID: root.id, depthLimit: 6)
+
+        #expect(segments.allSatisfy { abs($0.outerRadius - SunburstRings.outerRadius) < 0.0001 })
     }
 
     @Test
@@ -257,7 +287,7 @@ struct SunburstGeometryTests {
     }
 
     @Test
-    func testFocusedSubtreeKeepsScanRootBranchFamily() {
+    func testEachItemOfTheFocusedFolderHasItsOwnColor() {
         let nestedChildren = [
             makeTestFileNode(id: "/root/a/child-1", name: "child-1", size: 2),
             makeTestFileNode(id: "/root/a/child-2", name: "child-2", size: 1),
@@ -274,7 +304,8 @@ struct SunburstGeometryTests {
 
         let focusedSegments = SunburstLayout.segments(in: store, rootID: branchA.id, depthLimit: 1)
 
-        #expect(focusedSegments.map(\.colorToken.branchID) == [branchA.id, branchA.id])
+        #expect(focusedSegments.map(\.colorToken.branchID) == nestedChildren.map(\.id))
+        #expect(Set(focusedSegments.map(\.colorToken.branchIndex)).count == nestedChildren.count)
     }
 
     @Test

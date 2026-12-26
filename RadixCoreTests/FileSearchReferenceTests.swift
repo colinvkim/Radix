@@ -73,6 +73,78 @@ struct FileSearchReferenceTests {
         }
     }
 
+    /// The same service searches a tree, its updates and then the tree itself again.
+    @Test(arguments: 0..<8)
+    func testUpdatedTreesMatchReference(seed: UInt64) async throws {
+        var random = SplitMix(state: 1_000 + seed)
+        for _ in 0..<4 {
+            let original = Self.randomStore(nodeCount: 80, unusualPieces: Self.unusualPieces, using: &random)
+            let service = FileSearchService()
+            var stores = [original]
+            for step in 0..<6 {
+                stores.append(try Self.randomUpdate(of: stores.last!, step: step, using: &random))
+            }
+            #expect(stores.contains { $0.sharedTree != nil })
+            for store in stores + [stores[2], original] {
+                for _ in 0..<8 {
+                    try await Self.expectReferenceResults(
+                        for: Self.randomQuery(in: store, using: &random),
+                        sortOrder: Self.randomSortOrder(using: &random),
+                        hiding: Self.randomHiddenIDs(in: store, using: &random),
+                        in: store,
+                        service: service,
+                        snapshotID: UUID()
+                    )
+                }
+                if Bool.random(using: &random) { await service.pruneIndexes(keeping: store) }
+            }
+        }
+    }
+
+    /// Removing something without a size leaves the folder around it as it was.
+    @Test
+    func testRemovedEmptyItemIsNotFound() async throws {
+        let items = ["a", "ab"].map { makeTestDirectoryNode(id: "/root/\($0)", name: $0, children: []) }
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: items)
+        let tree = try FileTreeStore(root: root, childrenByID: [root.id: items]).rebuilt(with: [:], cancellationCheck: {})
+        let service = FileSearchService()
+        for (tree, expected) in [
+            (tree, ["/root/a", "/root/ab"]),
+            (try tree.removingSubtrees(rootedAt: ["/root/a"], cancellationCheck: {}), ["/root/ab"]),
+        ] {
+            for query in [FileBrowserQuery(text: "a"), FileBrowserQuery(text: "root/a"), FileBrowserQuery(itemKind: .folder)] {
+                let results = try await service.search(snapshotID: UUID(), treeStore: tree, query: query, sortOrder: [])
+                #expect(results.map(\.id) == expected)
+            }
+        }
+    }
+
+    @Test
+    func testLargeUpdatedTreeMatchesReference() async throws {
+        var random = SplitMix(state: 98)
+        let original = Self.randomStore(
+            nodeCount: FileSearchIndex.chunkSize + 500, unusualPieces: ["é", "ö", "ß"], using: &random
+        )
+        let service = FileSearchService()
+        var store = original
+        for step in 0..<2 {
+            for text in ["", "b/a"] {
+                try await Self.expectReferenceResults(
+                    for: FileBrowserQuery(
+                        text: text, allocatedSize: text.isEmpty ? .init(relation: .atLeast, bytes: 1) : nil
+                    ),
+                    sortOrder: [FileNodeTableComparator(field: .allocatedSize, order: .reverse)],
+                    hiding: [],
+                    in: store,
+                    service: service,
+                    snapshotID: UUID()
+                )
+            }
+            store = try Self.randomUpdate(of: store, step: step, using: &random)
+        }
+        #expect(store.sharedTree?.tree.contentID == original.contentID)
+    }
+
     @Test
     func testCertainOrderMatchesLocalizedStandardCompare() {
         let order = ApproximateTextOrder()
@@ -319,6 +391,39 @@ struct FileSearchReferenceTests {
         }
         let root = node(id: rootID, url: nil, name: "root", isFolder: true, isPlain: true, using: &random)
         return FileTreeStore(root: root, childrenByID: childrenByID)
+    }
+
+    /// Removes, adds and changes items in a few folders, or removes some with all below them.
+    private static func randomUpdate(
+        of store: FileTreeStore, step: Int, using random: inout SplitMix
+    ) throws -> FileTreeStore {
+        let indices = store.indexedNodeIndices()
+        if Int.random(in: 0..<4, using: &random) == 0 {
+            let id = store.node(at: indices.dropFirst().randomElement(using: &random)!)!.id
+            return try store.removingSubtrees(rootedAt: [id], cancellationCheck: {})
+        }
+        var updates: [FileTreeNodeIndex: FileTreeFolderUpdate] = [:]
+        let folders = indices.filter { store.node(at: $0)!.isDirectory }
+        for number in 0..<3 {
+            let folder = folders.randomElement(using: &random)!
+            let record = store.node(at: folder)!
+            var children = store.childIndices(of: folder)
+                .filter { _ in Int.random(in: 0..<8, using: &random) != 0 }
+                .map { child -> FileTreeFolderUpdate.Child in
+                    let isFolder = store.node(at: child)!.isDirectory
+                    guard !isFolder, Bool.random(using: &random) else { return .existing(child) }
+                    return .node(store.node(at: child)!.replacingAllocatedSize(4_096))
+                }
+            for _ in 0..<Int.random(in: 0..<3, using: &random) {
+                let name = "\(step)-\(number)-\(children.count)" + randomText(maximumPieceCount: 3, using: &random)
+                children.append(.node(node(
+                    id: (record.id.hasSuffix("/") ? record.id : record.id + "/") + name,
+                    url: nil, name: name, isFolder: Bool.random(using: &random), using: &random
+                )))
+            }
+            updates[folder] = .listing(record, children: children)
+        }
+        return try store.applying(updates, cancellation: ParallelCancellation())
     }
 
     private static func node(

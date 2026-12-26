@@ -830,7 +830,7 @@ nonisolated enum PermissionAdvisor {
 
     static func isExpectedMacOSProtection(_ warning: ScanWarning) -> Bool {
         guard warning.category == .permissionDenied else { return false }
-        let warningPath = URL(filePath: warning.path).standardizedFileURL.path
+        let warningPath = StandardizedFilePath.path(for: warning.path)
         return expectedMacOSProtectedPaths.contains { protectedPath in
             warningPath == protectedPath || warningPath.hasPrefix(protectedPath + "/")
         }
@@ -841,11 +841,12 @@ nonisolated enum PermissionAdvisor {
         homeDirectory: URL
     ) -> Bool {
         let protectedPaths = fullDiskAccessProtectedPaths(homeDirectory: homeDirectory)
+            .map { (path: $0, folderPrefix: $0 + "/") }
         return warnings.contains { warning in
             guard warning.category == .permissionDenied else { return false }
-            let warningPath = URL(filePath: warning.path).standardizedFileURL.path
-            return protectedPaths.contains { protectedPath in
-                warningPath == protectedPath || warningPath.hasPrefix(protectedPath + "/")
+            let warningPath = StandardizedFilePath.path(for: warning.path)
+            return protectedPaths.contains {
+                warningPath == $0.path || warningPath.hasPrefix($0.folderPrefix)
             }
         }
     }

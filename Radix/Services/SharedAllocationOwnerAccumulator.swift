@@ -45,6 +45,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
         cancellationCheck: () throws -> Void
     ) rethrows -> [String: Int64] {
         var corrections = hardLinkDuplicateAllocatedSizeByOwner
+        corrections.reserveCapacity(corrections.count + standaloneCloneDuplicateAllocatedSizeByOwner.count)
         for (offset, correction) in standaloneCloneDuplicateAllocatedSizeByOwner.enumerated() {
             if offset.isMultiple(of: 256) {
                 try cancellationCheck()
@@ -85,6 +86,37 @@ nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
 
     nonisolated var isEmpty: Bool {
         hardLinkWinnerByIdentity.isEmpty && standaloneCloneWinnerByIdentity.isEmpty
+    }
+
+    /// The claims that still compete with those of other accumulators.
+    var competingClaims: [SharedAllocationClaim] {
+        Array(hardLinkWinnerByIdentity.values)
+            + standaloneCloneWinnerByIdentity.keys.compactMap(standaloneCloneClaim)
+    }
+
+    func hardLinkClaim(for identity: FileIdentity) -> SharedAllocationClaim? {
+        hardLinkWinnerByIdentity[identity]
+    }
+
+    func standaloneCloneClaim(for identity: CloneIdentity) -> SharedAllocationClaim? {
+        standaloneCloneWinnerByIdentity[identity].map { winner in
+            SharedAllocationClaim(
+                hardLinkIdentity: nil,
+                cloneIdentity: identity,
+                ownerNodeID: winner.ownerNodeID,
+                path: winner.path,
+                allocatedSize: winner.cloneAllocatedSize,
+                cloneAllocatedSize: winner.cloneAllocatedSize
+            )
+        }
+    }
+
+    /// What the claims in here already have in common with each other.
+    func internalDuplicateAllocatedSize(ofOwner ownerNodeID: String) -> Int64 {
+        ScanIntegerMath.addingClamped(
+            hardLinkDuplicateAllocatedSizeByOwner[ownerNodeID, default: 0],
+            standaloneCloneDuplicateAllocatedSizeByOwner[ownerNodeID, default: 0]
+        )
     }
 
     nonisolated var cloneIdentities: Set<CloneIdentity> {
@@ -163,7 +195,7 @@ nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
             return
         }
 
-        if Self.precedes(claim, currentWinner) {
+        if SharedAllocationClaim.precedes(claim, currentWinner) {
             addHardLinkDuplicate(currentWinner)
             hardLinkWinnerByIdentity[identity] = claim
         } else {
@@ -197,13 +229,6 @@ nonisolated struct SharedAllocationOwnerAccumulator: Equatable, Sendable {
     }
 
     private nonisolated static func precedes(_ lhs: CloneWinner, _ rhs: CloneWinner) -> Bool {
-        if lhs.path == rhs.path {
-            return lhs.ownerNodeID < rhs.ownerNodeID
-        }
-        return lhs.path < rhs.path
-    }
-
-    private nonisolated static func precedes(_ lhs: SharedAllocationClaim, _ rhs: SharedAllocationClaim) -> Bool {
         if lhs.path == rhs.path {
             return lhs.ownerNodeID < rhs.ownerNodeID
         }

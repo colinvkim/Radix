@@ -10,9 +10,46 @@ nonisolated protocol TreemapLayouting: Sendable {
         depthLimit: Int,
         size: CGSize
     ) async throws -> TreemapChartLayout
+
+    /// Returns nil when the layout would hold up the current frame.
+    func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout?
+}
+
+nonisolated extension TreemapLayouting {
+    func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        nil
+    }
 }
 
 actor TreemapLayoutService: TreemapLayouting {
+    nonisolated func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        ImmediateChartLayout.run { cancellationCheck in
+            let segments = try TreemapLayout.segments(
+                in: treeStore,
+                rootID: rootID,
+                depthLimit: depthLimit,
+                size: size,
+                cancellationCheck: cancellationCheck
+            )
+            return try TreemapChartLayout(segments: segments, cancellationCheck: cancellationCheck)
+        }
+    }
+
     func layout(
         in treeStore: DiskMapTreeStore,
         rootID: String,
@@ -35,13 +72,28 @@ final class TreemapChartModel: ObservableObject {
     @Published private var renderState = TreemapChartRenderState()
     @Published private(set) var layoutReadiness = ChartLayoutReadiness()
 
+    /// How long a new size has to hold before the tiles are laid out again.
+    private static let resizeSettleDelay: Duration = .milliseconds(120)
+    /// How long the tiles stretch at most while the size keeps changing.
+    private static let resizeRefreshInterval: Duration = .milliseconds(250)
+
     private let layoutService: any TreemapLayouting
+    private let sleep: (Duration) async throws -> Void
+    private let now: () -> ContinuousClock.Instant
+    /// When the tiles have to follow a resize that is still in progress.
+    private var resizeRefreshDeadline: ContinuousClock.Instant?
     private let layoutRequests = ChartLayoutRequestCoordinator<TreemapChartLayout>()
     private var spatialSelectionCache = TreemapSpatialSelectionCache()
     private var discardPileOverlayCache = DiscardPileVisualizationOverlayCache()
 
-    init(layoutService: any TreemapLayouting = TreemapLayoutService()) {
+    init(
+        layoutService: any TreemapLayouting = TreemapLayoutService(),
+        sleep: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: @escaping () -> ContinuousClock.Instant = { .now }
+    ) {
         self.layoutService = layoutService
+        self.sleep = sleep
+        self.now = now
     }
 
     var renderedLayout: TreemapChartLayout { renderState.layout }
@@ -67,6 +119,12 @@ final class TreemapChartModel: ObservableObject {
         var nextState = renderState
         nextState.hoveredSegmentID = segmentID
         renderState = nextState
+    }
+
+    /// Highlights what stands for an item of the list: its own tile, or the one that groups
+    /// the items of its folder that are too small to draw.
+    func setHoveredListItem(_ nodeID: String?, in treeStore: DiskMapTreeStore) {
+        setHoveredSegmentID(nodeID.flatMap { renderState.segment(forListItem: $0, in: treeStore)?.id })
     }
 
     func segment(at point: CGPoint, in size: CGSize) -> TreemapSegment? {
@@ -99,7 +157,7 @@ final class TreemapChartModel: ObservableObject {
     ) -> String? {
         prepareSpatialSelectionCache(for: size)
         let hasRenderedSelection = selectedNodeID.map {
-            !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0)
+            !DiskMapFreeSpaceVisualization.isCapacityNodeID($0)
                 && !excludingMovingToTrashNodeIDs.contains($0)
                 && renderState.segment(nodeID: $0) != nil
         } ?? false
@@ -116,25 +174,71 @@ final class TreemapChartModel: ObservableObject {
         )
     }
 
+    /// Reads `size` again after each wait and each layout. SwiftUI can lay the chart out several
+    /// times in one frame and leaves out the later changes, so the last size may not start a load.
     @discardableResult
     func loadLayout(
         treeStore: DiskMapTreeStore,
         rootID: String,
         depthLimit: Int,
-        size: CGSize,
+        size currentSize: @autoclosure () -> CGSize,
         layoutID: String
     ) async -> Bool {
-        let request = layoutRequests.start { [layoutService] in
-            try await layoutService.layout(
-                in: treeStore,
-                rootID: rootID,
-                depthLimit: depthLimit,
-                size: size
-            )
+        if layoutReadiness.renderedLayoutID != layoutID {
+            let size = currentSize()
+            if let layout = layoutService.immediateLayout(
+                in: treeStore, rootID: rootID, depthLimit: depthLimit, size: size
+            ) {
+                layoutRequests.cancel()
+                resizeRefreshDeadline = nil
+                layoutReadiness.start()
+                layoutReadiness.succeed(layoutID: layoutID)
+                apply(layout)
+                // The frame isn't over, so the size can still change.
+                try? await sleep(Self.resizeSettleDelay)
+                guard !Task.isCancelled, currentSize() != size else { return true }
+            }
         }
-        setHoveredSegmentID(nil)
-        layoutReadiness.start()
 
+        while true {
+            var finishesWhenCancelled = false
+            // Only the size changed. The current tiles stretch to fit meanwhile, so
+            // a resize in progress doesn't pay for a layout and a second redraw each time.
+            if layoutReadiness.renderedLayoutID == layoutID {
+                let start = now()
+                let deadline = resizeRefreshDeadline ?? start + Self.resizeRefreshInterval
+                resizeRefreshDeadline = deadline
+                let timeLeft = max(.zero, deadline - start)
+                try? await sleep(min(Self.resizeSettleDelay, timeLeft))
+                guard !Task.isCancelled else { return false }
+                // The next size cancels this call, probably before a large layout is done.
+                // Without an end, the tiles would never follow a fast resize.
+                finishesWhenCancelled = timeLeft < Self.resizeSettleDelay
+            }
+            resizeRefreshDeadline = nil
+
+            let size = currentSize()
+            let request = layoutRequests.start { [layoutService] in
+                try await layoutService.layout(
+                    in: treeStore,
+                    rootID: rootID,
+                    depthLimit: depthLimit,
+                    size: size
+                )
+            }
+            setHoveredSegmentID(nil)
+            layoutReadiness.start()
+
+            let isLoaded = if finishesWhenCancelled {
+                await Task { await finish(request, layoutID: layoutID) }.value
+            } else {
+                await finish(request, layoutID: layoutID)
+            }
+            guard isLoaded, !Task.isCancelled, currentSize() != size else { return isLoaded }
+        }
+    }
+
+    private func finish(_ request: ChartLayoutRequest<TreemapChartLayout>, layoutID: String) async -> Bool {
         guard let outcome = await layoutRequests.outcome(for: request),
               let layout = layoutReadiness.finish(outcome, layoutID: layoutID) else {
             return false
@@ -162,7 +266,7 @@ final class TreemapChartModel: ObservableObject {
 
         for segment in renderState.segments {
             guard let nodeID = segment.nodeID,
-                  !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) else {
+                  !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID) else {
                 continue
             }
             let candidate = ChartRectangleSelectionCandidate(
@@ -215,6 +319,13 @@ private struct TreemapChartRenderState {
 
     func segment(nodeID: String?) -> TreemapSegment? {
         layout.segment(nodeID: nodeID)
+    }
+
+    func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> TreemapSegment? {
+        if let segment = layout.segment(nodeID: nodeID) { return segment }
+        return treeStore.parentID(of: nodeID).flatMap {
+            layout.segment(id: TreemapSegment.groupID(inFolder: $0))
+        }
     }
 }
 

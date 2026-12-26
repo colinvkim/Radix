@@ -9,9 +9,41 @@ nonisolated protocol SunburstLayouting: Sendable {
         rootID: String,
         depthLimit: Int
     ) async throws -> [SunburstSegment]
+
+    /// Returns nil when the layout would hold up the current frame.
+    func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]?
+}
+
+nonisolated extension SunburstLayouting {
+    func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]? {
+        nil
+    }
 }
 
 actor SunburstLayoutService: SunburstLayouting {
+    nonisolated func immediateSegments(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int
+    ) -> [SunburstSegment]? {
+        ImmediateChartLayout.run { cancellationCheck in
+            try SunburstLayout.segments(
+                in: treeStore,
+                rootID: rootID,
+                depthLimit: depthLimit,
+                cancellationCheck: cancellationCheck
+            )
+        }
+    }
+
     func segments(
         in treeStore: DiskMapTreeStore,
         rootID: String,
@@ -49,6 +81,11 @@ final class SunburstChartModel: ObservableObject {
         renderState.segments
     }
 
+    /// Radius of the empty middle, as a fraction of the chart's radius.
+    var renderedCenterRadius: CGFloat {
+        renderState.centerRadius
+    }
+
     var hoveredSegmentID: SunburstSegment.ID? {
         renderState.hoveredSegmentID
     }
@@ -62,10 +99,30 @@ final class SunburstChartModel: ObservableObject {
     }
 
     func setHoveredSegmentID(_ segmentID: SunburstSegment.ID?) {
-        guard hoveredSegmentID != segmentID else { return }
+        guard hoveredSegmentID != segmentID || isHoveringListItem else { return }
         var nextState = renderState
         nextState.hoveredSegmentID = segmentID
+        nextState.isHoveringListItem = false
         renderState = nextState
+    }
+
+    /// Whether the pointer that hovers a segment is over the list, not over the map.
+    var isHoveringListItem: Bool { renderState.isHoveringListItem }
+
+    /// Highlights what stands for an item of the list: its own segment, or the one that
+    /// groups the items too small to draw.
+    func setHoveredListItem(_ nodeID: String?, in treeStore: DiskMapTreeStore) {
+        guard nodeID != nil || isHoveringListItem else { return }
+        let segmentID = nodeID.flatMap { renderState.segment(forListItem: $0, in: treeStore)?.id }
+        guard hoveredSegmentID != segmentID || isHoveringListItem != (segmentID != nil) else { return }
+        var nextState = renderState
+        nextState.hoveredSegmentID = segmentID
+        nextState.isHoveringListItem = segmentID != nil
+        renderState = nextState
+    }
+
+    func segment(nodeID: String?) -> SunburstSegment? {
+        nodeID.flatMap(renderState.segment(nodeID:))
     }
 
     func segment(at point: CGPoint, in size: CGSize) -> SunburstSegment? {
@@ -114,9 +171,12 @@ final class SunburstChartModel: ObservableObject {
 
     func selectionOverlaySegments(
         selectedNodeID: String?,
-        selectedAncestorIDs: Set<String>
+        selectedAncestorIDs: Set<String>,
+        selectedNodeIDs: Set<String> = [],
+        treeStore: DiskMapTreeStore? = nil
     ) -> [SunburstSelectionOverlaySegment] {
         let key = SunburstSelectionOverlayCacheKey(
+            selectedNodeIDs: selectedNodeIDs,
             selectedNodeID: selectedNodeID,
             selectedAncestorIDs: selectedAncestorIDs
         )
@@ -125,10 +185,17 @@ final class SunburstChartModel: ObservableObject {
             return selectionOverlayCache.segments
         }
 
-        let segments = selectionIndex.selectionOverlaySegments(
+        var segments = selectionIndex.selectionOverlaySegments(
             selectedNodeID: selectedNodeID,
             selectedAncestorIDs: selectedAncestorIDs
         )
+        var includedIDs = Set(segments.map(\.id))
+        for nodeID in selectedNodeIDs {
+            guard let treeStore,
+                  let segment = renderState.segment(forListItem: nodeID, in: treeStore),
+                  includedIDs.insert(segment.id).inserted else { continue }
+            segments.append(SunburstSelectionOverlaySegment(segment: segment, role: .selected))
+        }
         selectionOverlayCache = SunburstSelectionOverlayCacheEntry(
             key: key,
             segments: segments
@@ -143,6 +210,14 @@ final class SunburstChartModel: ObservableObject {
         depthLimit: Int,
         layoutID: String
     ) async -> Bool {
+        if let segments = layoutService.immediateSegments(in: treeStore, rootID: rootID, depthLimit: depthLimit) {
+            layoutRequests.cancel()
+            layoutReadiness.start()
+            layoutReadiness.succeed(layoutID: layoutID)
+            apply(segments)
+            return true
+        }
+
         let request = layoutRequests.start { [layoutService] in
             try await layoutService.segments(
                 in: treeStore,
@@ -178,6 +253,7 @@ final class SunburstChartModel: ObservableObject {
 }
 
 private struct SunburstSelectionOverlayCacheKey: Equatable {
+    let selectedNodeIDs: Set<String>
     let selectedNodeID: String?
     let selectedAncestorIDs: Set<String>
 }
@@ -204,8 +280,11 @@ struct SunburstSelectionOverlaySegment: Identifiable, Equatable, Sendable {
 private struct SunburstChartRenderState {
     let segments: [SunburstSegment]
     let colors: [Color]
+    let centerRadius: CGFloat
     var hoveredSegmentID: SunburstSegment.ID?
+    var isHoveringListItem = false
     let version: Int
+    private let groupedSegment: SunburstSegment?
 
     private let segmentIndex: SunburstSegmentIndex
     private let hitTestIndex: SunburstHitTestIndex
@@ -218,11 +297,24 @@ private struct SunburstChartRenderState {
     ) {
         self.segments = segments
         colors = segments.map { SunburstColorResolver.color(for: $0.colorToken) }
+        centerRadius = segments.first?.innerRadius ?? SunburstRings(levelCount: 1).centerRadius
         self.hoveredSegmentID = hoveredSegmentID
         self.version = version
         let segmentIndex = segmentIndex ?? SunburstSegmentIndex(segments: segments)
         self.segmentIndex = segmentIndex
         hitTestIndex = SunburstHitTestIndex(segmentIndex: segmentIndex)
+        groupedSegment = segmentIndex.segments(atDepth: 0).first(where: \.isAggregate)
+    }
+
+    func segment(nodeID: String) -> SunburstSegment? {
+        segmentIndex.segment(nodeID: nodeID)
+    }
+
+    func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> SunburstSegment? {
+        if let segment = segmentIndex.segment(nodeID: nodeID) { return segment }
+        guard let groupedSegment,
+              treeStore.isChild(nodeID, of: groupedSegment.containerNodeID) else { return nil }
+        return groupedSegment
     }
 
     var hoveredSegment: SunburstSegment? {
@@ -257,7 +349,7 @@ private struct SunburstSelectionIndex {
             let ring = segmentIndex.segments(atDepth: depth)
                 .filter { segment in
                     guard let nodeID = segment.nodeID else { return false }
-                    return !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID)
+                    return !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID)
                 }
                 .sorted(by: Self.precedes)
             ringsByDepth[depth] = ring

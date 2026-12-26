@@ -10,14 +10,14 @@ struct RadixCommands: Commands {
     @FocusedValue(\.fileListFilterAction) private var fileListFilterAction
     @FocusedValue(\.isFileListSearchFieldFocused) private var isFileListSearchFieldFocused
     @FocusedValue(\.chartViewportAction) private var chartViewportAction
+    @FocusedValue(\.showsContents) private var showsContents
 
     var body: some Commands {
         let selectionIsInDiscardPile = appModel.selectionIsInDiscardPile
         let discardPileSelectionTitle: LocalizedStringKey = selectionIsInDiscardPile
             ? "Review Discard Pile"
             : "Add to Discard Pile"
-        let selectedActionAvailability = FileNodeActionAvailability(
-            nodes: navigation.selectedNodes,
+        let selectedActionAvailability = navigation.selectionAvailability(
             activeTarget: scanState.selectedTarget,
             trashSafetyPolicy: scanState.trashSafetyPolicy,
             snapshotSource: scanState.snapshotSource,
@@ -61,6 +61,16 @@ struct RadixCommands: Commands {
                 workspaceTour.stop()
             }
             .disabled(isWorkspaceWindowFocused != true || !workspaceTour.isActive)
+        }
+
+        CommandGroup(after: .sidebar) {
+            Button {
+                showsContents?.wrappedValue.toggle()
+            } label: {
+                Text(verbatim: WorkspaceContentsVisibility.title(isShown: showsContents?.wrappedValue == true))
+            }
+            .keyboardShortcut("l", modifiers: [.command, .control])
+            .disabled(!canUseWorkspaceCommands || scanState.snapshot == nil)
         }
 
         CommandGroup(after: .toolbar) {

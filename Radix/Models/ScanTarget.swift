@@ -179,6 +179,61 @@ nonisolated enum CloudStorageLocation {
         "Library/Mobile Documents"
     ]
 
+    /// The impact of all items together. Items in one folder share most of the work.
+    static func impact(
+        ofPaths paths: some Sequence<String>,
+        cloudRootExists: (URL) -> Bool
+    ) -> Impact? {
+        var containsCloudStorage = false
+        var existenceByRoot: [URL: Bool] = [:]
+        var contentsByFolder: [Substring: FolderContents] = [:]
+        for path in paths {
+            let folder = path[..<(path.utf8.lastIndex(of: UInt8(ascii: "/")) ?? path.startIndex)]
+            let contents = contentsByFolder[folder] ?? {
+                let contents = folderContents(of: String(folder))
+                contentsByFolder[folder] = contents
+                return contents
+            }()
+            switch contents {
+            case .storedInCloud: return .storedInCloud
+            case .unrelated: continue
+            case .mixed: break
+            }
+            let impact = impact(of: URL(filePath: path)) { root in
+                if let exists = existenceByRoot[root] { return exists }
+                let exists = cloudRootExists(root)
+                existenceByRoot[root] = exists
+                return exists
+            }
+            switch impact {
+            case .storedInCloud: return .storedInCloud
+            case .containsCloudStorage: containsCloudStorage = true
+            case nil: break
+            }
+        }
+        return containsCloudStorage ? .containsCloudStorage : nil
+    }
+
+    private enum FolderContents {
+        case storedInCloud
+        case unrelated
+        /// Each item needs its own check.
+        case mixed
+    }
+
+    private static func folderContents(of folder: String) -> FolderContents {
+        guard !folder.isEmpty else { return .mixed }
+        let path = normalizedPath(for: URL(filePath: folder, directoryHint: .isDirectory))
+        // The home folders of other users, and other paths for the same ones, are only
+        // known further down.
+        guard path.utf8.count(where: { $0 == UInt8(ascii: "/") }) > 1, path != "/System/Volumes/Data" else {
+            return .mixed
+        }
+        let roots = managedRootsForCurrentUser + genericUserRoots(for: path)
+        if roots.contains(where: { isEqualOrDescendant(path, of: $0) }) { return .storedInCloud }
+        return roots.contains { isEqualOrDescendant($0, of: path) } ? .mixed : .unrelated
+    }
+
     static func impact(
         of url: URL,
         cloudRootExists: (URL) -> Bool

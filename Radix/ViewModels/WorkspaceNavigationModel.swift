@@ -185,7 +185,10 @@ private extension WorkspaceNavigationState {
             return selecting(nil)
         }
 
-        let validIDs = Set(nodeIDs.filter { fileTreeStore.node(id: $0) != nil })
+        // Filtering makes a new set even if all of the IDs stay.
+        let validIDs = fileTreeStore.containsAll(nodeIDs)
+            ? nodeIDs
+            : nodeIDs.filter { fileTreeStore.nodeIndex(id: $0) != nil }
         guard !validIDs.isEmpty else {
             return selecting(nil)
         }
@@ -451,14 +454,24 @@ private extension WorkspaceNavigationState {
     }
 
     func firstSelectedID(in nodeIDs: Set<FileNodeRecord.ID>) -> FileNodeRecord.ID? {
-        guard !nodeIDs.isEmpty else { return nil }
+        guard nodeIDs.count > 1 else { return nodeIDs.first }
         return tableNodes.first(where: { nodeIDs.contains($0.id) })?.id ?? nodeIDs.min()
     }
 }
 
 @MainActor
 final class WorkspaceNavigationModel: ObservableObject {
-    @Published private(set) var state = WorkspaceNavigationState.empty
+    @Published private(set) var state = WorkspaceNavigationState.empty {
+        didSet { derivedSelection = DerivedSelection() }
+    }
+
+    /// Answers about the selection that several views need. They take long for thousands of nodes.
+    private struct DerivedSelection {
+        var nodes: FileTreeNodeSelection?
+        var summary: (treeContentID: UUID?, summary: InspectorSelectionSummary)?
+        var supportsMoveToTrash: (target: ScanTarget?, policy: TrashSafetyPolicy, value: Bool)?
+    }
+    private var derivedSelection = DerivedSelection()
 
     typealias TableLoader = @Sendable (FileTreeStore, String) async throws -> [FileNodeRecord]
     private let tableLoader: TableLoader
@@ -507,30 +520,56 @@ final class WorkspaceNavigationModel: ObservableObject {
         state.fileTreeStore?.node(id: selectedNodeID)
     }
 
-    var selectedNodes: [FileNodeRecord] {
-        guard !state.selectedNodeIDs.isEmpty,
-              let fileTreeStore = state.fileTreeStore else { return [] }
+    var selectedNodes: [FileNodeRecord] { selection.nodes }
 
-        if state.selectedNodeIDs.count == 1 {
-            guard let node = fileTreeStore.node(id: state.selectedNodeIDs.first) else { return [] }
-            return [node]
+    private var selection: FileTreeNodeSelection {
+        if let selection = derivedSelection.nodes { return selection }
+        let selection = state.fileTreeStore?.selection(
+            of: state.selectedNodeIDs,
+            listing: state.tableNodes.isEmpty ? nil : state.tableMaterialization.source?.directoryID
+        ) ?? FileTreeNodeSelection(nodes: [])
+        derivedSelection.nodes = selection
+        return selection
+    }
+
+    /// Totals and counts of the selected nodes that `fileTreeStore` still has.
+    func selectionSummary(in fileTreeStore: FileTreeStore?) -> InspectorSelectionSummary {
+        if let cached = derivedSelection.summary, cached.treeContentID == fileTreeStore?.contentID {
+            return cached.summary
         }
+        let summary = InspectorSelectionSummary(selection: selection, fileTreeStore: fileTreeStore)
+        derivedSelection.summary = (fileTreeStore?.contentID, summary)
+        return summary
+    }
 
-        var emittedIDs = Set<FileNodeRecord.ID>()
-        var nodes: [FileNodeRecord] = []
+    /// The actions that apply to all selected nodes.
+    func selectionAvailability(
+        activeTarget: ScanTarget?,
+        trashSafetyPolicy: TrashSafetyPolicy,
+        snapshotSource: ScanSnapshotSource,
+        isReadOnlyMode: Bool
+    ) -> FileNodeActionAvailability {
+        FileNodeActionAvailability(
+            nodes: selectedNodes,
+            snapshotSource: snapshotSource,
+            supportsMoveToTrash: !isReadOnlyMode && selectionSupportsMoveToTrash(
+                activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy
+            )
+        )
+    }
 
-        for node in state.tableNodes where state.selectedNodeIDs.contains(node.id) {
-            nodes.append(node)
-            emittedIDs.insert(node.id)
+    private func selectionSupportsMoveToTrash(
+        activeTarget: ScanTarget?, trashSafetyPolicy: TrashSafetyPolicy
+    ) -> Bool {
+        if let cached = derivedSelection.supportsMoveToTrash,
+           cached.target == activeTarget, cached.policy == trashSafetyPolicy {
+            return cached.value
         }
-
-        for id in state.selectedNodeIDs.lazy.filter({ !emittedIDs.contains($0) }).sorted() {
-            if let node = fileTreeStore.node(id: id) {
-                nodes.append(node)
-            }
+        let value = selectedNodes.allSatisfy {
+            $0.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy)
         }
-
-        return nodes
+        derivedSelection.supportsMoveToTrash = (activeTarget, trashSafetyPolicy, value)
+        return value
     }
 
     var selectedNodeParent: FileNodeRecord? {

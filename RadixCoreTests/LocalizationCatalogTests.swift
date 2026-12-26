@@ -101,7 +101,9 @@ struct LocalizationCatalogTests {
         let literals = try sourceFiles.flatMap(localizedLiterals)
         #expect(!literals.isEmpty, "The localization audit must extract app source literals.")
 
-        let missing = literals.filter { catalogTemplates[$0.table]?.contains(localizationTemplate($0.value)) != true }
+        // Symbols such as "+" are the same in every language.
+        let missing = literals.filter { $0.value.contains(where: \.isLetter) }
+            .filter { catalogTemplates[$0.table]?.contains(localizationTemplate($0.value)) != true }
         #expect(
             missing.isEmpty,
             Comment(
@@ -259,6 +261,9 @@ struct LocalizationCatalogTests {
             #"\bContentUnavailableView\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.(?:navigationTitle|accessibilityLabel|accessibilityHint|help|confirmationDialog|alert)\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.searchable\s*\([^\n]*\bprompt\s*:\s*"((?:\\.|[^"\\])*)""#,
+            // Both texts of `Text(isShown ? "Hide" : "Show")`.
+            #"\b(?:Text|Label|Button|Toggle|help|accessibilityLabel|accessibilityHint)\s*\((?:[^"?(){}]|\([^"(){}]*\))*\?\s*"((?:\\.|[^"\\])*)"(?=\s*:)"#,
+            #"\b(?:Text|Label|Button|Toggle|help|accessibilityLabel|accessibilityHint)\s*\((?:[^"?(){}]|\([^"(){}]*\))*\?\s*"(?:\\.|[^"\\])*"\s*:\s*"((?:\\.|[^"\\])*)""#,
         ]
 
         return try patterns.flatMap { pattern -> [LocalizedSourceLiteral] in

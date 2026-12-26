@@ -29,7 +29,8 @@ extension ScanArchiveService {
         cancellation: ParallelCancellation,
         progressReporter: ScanArchiveProgressReporter?
     ) throws -> String {
-        let order = try Self.preorderNodeIndices(of: treeStore, cancellation: cancellation)
+        let tree = try Preorder(of: treeStore, cancellation: cancellation)
+        let order = tree.nodeIndices
         let nodeCountPerFrame = ScanArchiveTreeLayout.nodeCountPerFrame
         let frameCount = (order.count + nodeCountPerFrame - 1) / nodeCountPerFrame
         // Write in batches so a large export never holds every frame in memory.
@@ -53,20 +54,22 @@ extension ScanArchiveService {
 
         reportProgress(0)
         try write(ScanArchiveTreeLayout.magic)
-        for batchStart in stride(from: 0, to: frameCount, by: batchSize) {
-            let batchCount = min(batchSize, frameCount - batchStart)
-            let frames = try ParallelWork.map(count: batchCount, cancellation: cancellation) { offset in
-                let start = (batchStart + offset) * nodeCountPerFrame
-                let nodeIndices = order[start..<min(start + nodeCountPerFrame, order.count)]
-                return (nodeCount: nodeIndices.count, encoded: try Self.encodedFrame(treeStore, nodeIndices: nodeIndices))
+        try treeStore.withRecords(at: order) { records in
+            for batchStart in stride(from: 0, to: frameCount, by: batchSize) {
+                let batchCount = min(batchSize, frameCount - batchStart)
+                let frames = try ParallelWork.map(count: batchCount, cancellation: cancellation) { offset in
+                    let start = (batchStart + offset) * nodeCountPerFrame
+                    let nodes = start..<min(start + nodeCountPerFrame, order.count)
+                    return (nodeCount: nodes.count, encoded: try Self.encodedFrame(tree, nodes: nodes, records: records))
+                }
+                for (nodeCount, frame) in frames {
+                    try expansion.addFrame(
+                        nodeCount: nodeCount, columnByteCount: frame.columnByteCount, pathByteCount: frame.pathByteCount
+                    )
+                    try write(frame.data)
+                }
+                reportProgress(min((batchStart + batchCount) * nodeCountPerFrame, order.count))
             }
-            for (nodeCount, frame) in frames {
-                try expansion.addFrame(
-                    nodeCount: nodeCount, columnByteCount: frame.columnByteCount, pathByteCount: frame.pathByteCount
-                )
-                try write(frame.data)
-            }
-            reportProgress(min((batchStart + batchCount) * nodeCountPerFrame, order.count))
         }
         try cancellation.check()
         return Data(hasher.finalize()).base64EncodedString()
@@ -74,55 +77,65 @@ extension ScanArchiveService {
 
     /// The format relies on this exact order, so it is derived from the child
     /// lists instead of trusting the store's cached traversal.
-    private static func preorderNodeIndices(
-        of treeStore: FileTreeStore,
-        cancellation: ParallelCancellation
-    ) throws -> [FileTreeNodeIndex] {
-        guard let rootIndex = treeStore.nodeIndex(id: treeStore.rootID) else {
-            throw ScanArchiveError.topology(localized: "root node is missing from node order")
-        }
-        var order: [FileTreeNodeIndex] = []
-        order.reserveCapacity(treeStore.nodeCount)
-        var stack = [rootIndex]
-        while let nodeIndex = stack.popLast() {
-            if order.count.isMultiple(of: 4_096) {
-                try cancellation.check()
+    ///
+    /// Threads that asked the store for the children and parent of every node would mostly
+    /// wait for each other, since each answer changes reference counts that all of them share.
+    private struct Preorder: Sendable {
+        private(set) var nodeIndices: [FileTreeNodeIndex] = []
+        private(set) var childCounts: [UInt32] = []
+        /// Positions in `nodeIndices`. The root is its own parent.
+        private(set) var parents: [UInt32] = []
+
+        init(of treeStore: FileTreeStore, cancellation: ParallelCancellation) throws {
+            guard let rootIndex = treeStore.nodeIndex(id: treeStore.rootID) else {
+                throw ScanArchiveError.topology(localized: "root node is missing from node order")
             }
-            order.append(nodeIndex)
-            stack.append(contentsOf: treeStore.childIndices(of: nodeIndex).reversed())
+            nodeIndices.reserveCapacity(treeStore.nodeCount)
+            childCounts.reserveCapacity(treeStore.nodeCount)
+            parents.reserveCapacity(treeStore.nodeCount)
+            var stack: [(node: FileTreeNodeIndex, parent: UInt32)] = [(rootIndex, 0)]
+            while let (nodeIndex, parent) = stack.popLast() {
+                if nodeIndices.count.isMultiple(of: 4_096) {
+                    try cancellation.check()
+                }
+                let children = treeStore.childIndices(of: nodeIndex)
+                let position = UInt32(nodeIndices.count)
+                nodeIndices.append(nodeIndex)
+                childCounts.append(UInt32(children.count))
+                parents.append(parent)
+                for child in children.reversed() { stack.append((child, position)) }
+            }
+            guard nodeIndices.count == treeStore.nodeCount else {
+                throw ScanArchiveError.topology(localized:
+                    "\(treeStore.nodeCount - nodeIndices.count) node(s) are not reachable from root"
+                )
+            }
         }
-        guard order.count == treeStore.nodeCount else {
-            throw ScanArchiveError.topology(localized:
-                "\(treeStore.nodeCount - order.count) node(s) are not reachable from root"
-            )
-        }
-        return order
     }
 
     private static func encodedFrame(
-        _ treeStore: FileTreeStore,
-        nodeIndices: ArraySlice<FileTreeNodeIndex>
+        _ tree: Preorder,
+        nodes: Range<Int>,
+        records: FileNodeRecords
     ) throws -> (data: Data, columnByteCount: Int, pathByteCount: Int) {
         var encoder = ScanArchiveFrameEncoder()
         var pathByteCount = 0
-        var prefixParentIndex: FileTreeNodeIndex?
+        var prefixParent: Int?
         var parentPrefix: [UInt8]?
-        for nodeIndex in nodeIndices {
-            guard let node = treeStore.node(at: nodeIndex) else {
-                throw ScanArchiveError.nodes(localized: "node index disappeared while exporting")
-            }
-            let parentIndex = treeStore.parentIndex(of: nodeIndex)
-            if let parentIndex, parentIndex != prefixParentIndex {
-                let parent = treeStore.node(at: parentIndex)
+        for offset in nodes {
+            let node = records[offset]
+            let isRoot = offset == 0
+            let parent = Int(tree.parents[offset])
+            if !isRoot, parent != prefixParent {
                 // Synthetic IDs are not paths, so nothing can be located below them.
-                parentPrefix = parent.flatMap { $0.isSynthetic ? nil : pathPrefix(forParentID: $0.id) }
-                prefixParentIndex = parentIndex
+                parentPrefix = records[parent].pointee.isSynthetic ? nil : pathPrefix(forParentID: records[parent].id)
+                prefixParent = parent
             }
-            pathByteCount += node.id.utf8.count
+            pathByteCount += node.withPathParts { parent, name in parent.map { $0.count + 1 + name.count } ?? name.count }
             encoder.append(
                 node,
-                childCount: treeStore.childIndices(of: nodeIndex).count,
-                isRoot: parentIndex == nil,
+                childCount: Int(tree.childCounts[offset]),
+                isRoot: isRoot,
                 parentPrefix: parentPrefix
             )
         }
@@ -245,7 +258,7 @@ extension ScanArchiveService {
         let store = FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
-            nodeIDIndex: .table(table),
+            nodeIDIndex: table,
             parentRawIndices: topology.parentRawIndices,
             childSpans: topology.childSpans,
             childIndices: topology.childIndices,
@@ -624,11 +637,10 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         var previousDate: UInt64 = 0
         var previousInode: UInt64 = 0
         var volume: ScanArchiveVolume?
-        var openParents: [(offset: Int, prefix: [UInt8])] = []
+        var openParents: [OpenParent] = []
 
         for offset in frame.nodes {
             let flags = storage.flags[offset]
-            let isDirectory = flags.contains(.isDirectory)
 
             let allocatedSize = storage.allocatedSizes[offset]
             let unduplicatedSize: Int64 = flags.contains(.hasUnduplicatedSize)
@@ -637,25 +649,21 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
             let dataSize: Int64 = flags.contains(.hasDataSize) ? try sharedSizes.readInteger() : unduplicatedSize
             guard dataSize <= unduplicatedSize else { throw ScanArchiveSectionStreamError.corrupted }
 
-            var lastModified: Date?
             if flags.contains(.hasDate) {
                 previousDate = try dates.readDelta(from: previousDate)
-                lastModified = Date(timeIntervalSinceReferenceDate: Double(bitPattern: previousDate))
             }
 
-            var fileIdentity: FileIdentity?
+            var resourceIdentifier: Data?
             if flags.contains(.hasFileSystemIdentity) {
                 if flags.contains(.changesVolume) {
                     let device = try identities.readUnsigned()
                     let hasToken = try identities.readByte() != 0
                     volume = ScanArchiveVolume(device: device, token: hasToken ? try identities.readUnsigned() : nil)
                 }
-                guard let volume else { throw ScanArchiveSectionStreamError.corrupted }
+                guard volume != nil else { throw ScanArchiveSectionStreamError.corrupted }
                 previousInode = try inodes.readDelta(from: previousInode)
-                fileIdentity = FileIdentity(device: volume.device, inode: previousInode, volumeToken: volume.token)
             } else if flags.contains(.hasResourceIdentity) {
-                let bytes = try identities.readBytes(count: identities.readInteger())
-                fileIdentity = FileIdentity(resourceIdentifier: Data(bytes))
+                resourceIdentifier = Data(try identities.readBytes(count: identities.readInteger()))
             }
             let linkCount = flags.contains(.hasLinkCount) ? max(try identities.readUnsigned(), 1) : 1
             var cloneIdentity: CloneIdentity?
@@ -665,39 +673,83 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
                 cloneIdentity = CloneIdentity(device: device, cloneID: try identities.readDelta(from: previousInode))
             }
 
-            let location = try location(
-                of: offset, in: frame, flags: flags, rootID: rootID, topology: topology,
-                records: records, openParents: &openParents
-            )
-            pathByteCount += location.id.utf8.count
+            let isLocatedByName = offset > 0 && !flags.contains(.hasExplicitLocation)
+            if isLocatedByName {
+                try openParent(of: offset, in: frame, rootID: rootID, topology: topology, records: records, &openParents)
+            }
+            let hasChildren = storage.childCounts[offset] > 0
+            let nameBytes = nameBytes(of: offset, in: frame)
+            let hasFileSystemIdentity = flags.contains(.hasFileSystemIdentity)
+            if isLocatedByName, resourceIdentifier == nil, !flags.contains(.hasExplicitName),
+               let device = hasFileSystemIdentity ? volume?.recordedDevice : 0 {
+                let parent = openParents[openParents.count - 1]
+                pathByteCount += parent.pathByteCount(ofChild: nameBytes)
+                storage.idHashes[offset] = parent.hash.appending(path: nameBytes).value
+                (records + offset).initialize(to: FileNodeRecord(
+                    // A folder with children keeps its own path, for them to share.
+                    archivedID: hasChildren ? parent.path(ofChild: nameBytes) : parent.id,
+                    sharesParentID: !hasChildren,
+                    name: String(decoding: nameBytes, as: UTF8.self),
+                    flags: flags,
+                    allocatedSize: allocatedSize,
+                    logicalSize: storage.logicalSizes[offset],
+                    descendantFileCount: storage.descendantFileCounts[offset],
+                    modificationTime: flags.contains(.hasDate) ? Double(bitPattern: previousDate) : 0,
+                    device: device,
+                    inode: hasFileSystemIdentity ? previousInode : 0,
+                    sharedStorage: flags.isDisjoint(with: .sharedStorage) ? nil : FileNodeRecord.SharedStorage(
+                        unduplicatedAllocatedSize: unduplicatedSize,
+                        dataAllocatedSize: dataSize,
+                        linkCount: linkCount,
+                        cloneIdentity: cloneIdentity
+                    )
+                ))
+            } else {
+                var url: URL?
+                let location = isLocatedByName
+                    ? (
+                        id: openParents[openParents.count - 1].path(ofChild: nameBytes),
+                        name: flags.contains(.hasExplicitName)
+                            ? frame.explicitLocations[offset]?.name ?? ""
+                            : String(decoding: nameBytes, as: UTF8.self)
+                    )
+                    : try explicitLocation(of: offset, in: frame, flags: flags, rootID: rootID, explicitURL: &url)
+                pathByteCount += location.id.utf8.count
+                storage.idHashes[offset] = FileTreeNodeIDTable.hash(location.id)
+                let node = FileNodeRecord(
+                    id: location.id,
+                    url: url,
+                    name: location.name,
+                    isDirectory: flags.contains(.isDirectory),
+                    isSymbolicLink: flags.contains(.isSymbolicLink),
+                    allocatedSize: allocatedSize,
+                    unduplicatedAllocatedSize: unduplicatedSize,
+                    dataAllocatedSize: dataSize,
+                    logicalSize: storage.logicalSizes[offset],
+                    descendantFileCount: storage.descendantFileCounts[offset],
+                    lastModified: flags.contains(.hasDate)
+                        ? Date(timeIntervalSinceReferenceDate: Double(bitPattern: previousDate))
+                        : nil,
+                    fileIdentity: hasFileSystemIdentity
+                        ? volume.map { FileIdentity(device: $0.device, inode: previousInode, volumeToken: $0.token) }
+                        : resourceIdentifier.map { FileIdentity(resourceIdentifier: $0) },
+                    linkCount: linkCount,
+                    cloneIdentity: cloneIdentity,
+                    mayShareDataBlocks: flags.contains(.mayShareDataBlocks),
+                    isPackage: flags.contains(.isPackage),
+                    isAccessible: flags.contains(.isAccessible),
+                    isSelfAccessible: flags.contains(.isSelfAccessible),
+                    isSynthetic: flags.contains(.isSynthetic),
+                    isAutoSummarized: flags.contains(.isAutoSummarized)
+                )
+                let sharedParent = hasChildren ? nil : openParents.last
+                (records + offset).initialize(to: sharedParent.map { node.sharingPath(ofParent: $0.id) } ?? node)
+            }
+            initializedCount += 1
             if pathByteCount >= PathBudget.reservationByteCount {
                 try pathBudget.reserve(pathByteCount, upTo: offset)
                 pathByteCount = 0
             }
-            storage.idHashes[offset] = FileTreeNodeIDTable.hash(location.id)
-            (records + offset).initialize(to: FileNodeRecord(
-                id: location.id,
-                url: location.url,
-                name: location.name,
-                isDirectory: isDirectory,
-                isSymbolicLink: flags.contains(.isSymbolicLink),
-                allocatedSize: allocatedSize,
-                unduplicatedAllocatedSize: unduplicatedSize,
-                dataAllocatedSize: dataSize,
-                logicalSize: storage.logicalSizes[offset],
-                descendantFileCount: storage.descendantFileCounts[offset],
-                lastModified: lastModified,
-                fileIdentity: fileIdentity,
-                linkCount: linkCount,
-                cloneIdentity: cloneIdentity,
-                mayShareDataBlocks: flags.contains(.mayShareDataBlocks),
-                isPackage: flags.contains(.isPackage),
-                isAccessible: flags.contains(.isAccessible),
-                isSelfAccessible: flags.contains(.isSelfAccessible),
-                isSynthetic: flags.contains(.isSynthetic),
-                isAutoSummarized: flags.contains(.isAutoSummarized)
-            ))
-            initializedCount += 1
         }
         try pathBudget.reserve(pathByteCount, upTo: frame.nodes.upperBound - 1)
         guard sharedSizes.isAtEnd, dates.isAtEnd, inodes.isAtEnd, identities.isAtEnd else {
@@ -705,61 +757,94 @@ nonisolated private final class ScanArchiveTreeColumns: @unchecked Sendable {
         }
     }
 
-    private func location(
+    /// A folder whose children are being read.
+    private struct OpenParent {
+        let offset: Int
+        let id: String
+        let hash: FileTreeNodeIDHash
+        private let hasFinalSlash: Bool
+
+        init(offset: Int, id: String) {
+            var path = id
+            self.offset = offset
+            self.id = id
+            hasFinalSlash = id.utf8.last == UInt8(ascii: "/")
+            hash = path.withUTF8 { [hasFinalSlash] path in
+                FileTreeNodeIDHash().appending(path: hasFinalSlash ? UnsafeBufferPointer(rebasing: path.dropLast()) : path)
+            }
+        }
+
+        func pathByteCount(ofChild name: UnsafeBufferPointer<UInt8>) -> Int {
+            id.utf8.count + (hasFinalSlash ? 0 : 1) + name.count
+        }
+
+        func path(ofChild name: UnsafeBufferPointer<UInt8>) -> String {
+            var id = id
+            return id.withUTF8 { id in
+                let byteCount = pathByteCount(ofChild: name)
+                return String(unsafeUninitializedCapacity: byteCount) { path in
+                    _ = path.initialize(from: id)
+                    path[byteCount - name.count - 1] = UInt8(ascii: "/")
+                    _ = UnsafeMutableBufferPointer(rebasing: path[(byteCount - name.count)...]).initialize(from: name)
+                    return byteCount
+                }
+            }
+        }
+    }
+
+    /// The location of the root, or of a node with an explicit one.
+    private func explicitLocation(
         of offset: Int,
         in frame: Frame,
         flags: ScanArchiveNodeFlags,
         rootID: String,
+        explicitURL: inout URL?
+    ) throws -> (id: String, name: String) {
+        let name = String(decoding: nameBytes(of: offset, in: frame), as: UTF8.self)
+        guard offset > 0 else { return (rootID, name) }
+        guard let (id, path) = frame.explicitLocations[offset]?.idAndPath, !id.isEmpty, !path.isEmpty else {
+            throw ScanArchiveError.nodes(localized: "node has empty ID")
+        }
+        let isDirectoryURL = flags.contains(.isDirectory) != flags.contains(.invertsURLDirectoryHint)
+        let url = URL(filePath: path, directoryHint: isDirectoryURL ? .isDirectory : .notDirectory)
+        if !flags.contains(.isSynthetic) {
+            guard id == url.path else {
+                throw ScanArchiveError.nodes(localized: "node \(id) path does not match ID")
+            }
+            guard FilePathContainment.isSafeSubpath(id, of: rootID) else {
+                throw ScanArchiveError.topology(localized: "node \(id) path is outside target")
+            }
+        }
+        explicitURL = url
+        return (id, name)
+    }
+
+    /// Makes the parent of a node that is located by its name the last of `openParents`.
+    private func openParent(
+        of offset: Int,
+        in frame: Frame,
+        rootID: String,
         topology: ScanArchivePreorderTopology,
         records: UnsafeMutablePointer<FileNodeRecord>,
-        openParents: inout [(offset: Int, prefix: [UInt8])]
-    ) throws -> (id: String, url: URL?, name: String) {
-        let nameBytes = nameBytes(of: offset, in: frame)
-        guard offset > 0 else {
-            return (rootID, nil, String(decoding: nameBytes, as: UTF8.self))
-        }
-        if flags.contains(.hasExplicitLocation) {
-            guard let (id, path) = frame.explicitLocations[offset]?.idAndPath, !id.isEmpty, !path.isEmpty else {
-                throw ScanArchiveError.nodes(localized: "node has empty ID")
-            }
-            let isDirectoryURL = flags.contains(.isDirectory) != flags.contains(.invertsURLDirectoryHint)
-            let url = URL(filePath: path, directoryHint: isDirectoryURL ? .isDirectory : .notDirectory)
-            if !flags.contains(.isSynthetic) {
-                guard id == url.path else {
-                    throw ScanArchiveError.nodes(localized: "node \(id) path does not match ID")
-                }
-                guard FilePathContainment.isSafeSubpath(id, of: rootID) else {
-                    throw ScanArchiveError.topology(localized: "node \(id) path is outside target")
-                }
-            }
-            return (id, url, String(decoding: nameBytes, as: UTF8.self))
-        }
-
+        _ openParents: inout [OpenParent]
+    ) throws {
         // The parent is a path inside the target, so a safe component below it is too.
         let parent = Int(topology.parentRawIndices[offset])
         guard !storage.flags[parent].contains(.isSynthetic),
-              ScanArchiveFrameEncoder.isSafeComponent(nameBytes) else {
+              ScanArchiveFrameEncoder.isSafeComponent(nameBytes(of: offset, in: frame)) else {
             throw ScanArchiveError.nodes(localized: "node ordinal \(offset) has an invalid relative path")
         }
         while let last = openParents.last, last.offset > parent {
             openParents.removeLast()
         }
-        if openParents.last?.offset != parent {
-            let prefix = parent >= frame.nodes.lowerBound
-                ? ScanArchiveService.pathPrefix(forParentID: records[parent].id)
-                : pathPrefix(forEarlierParent: parent, rootID: rootID, topology: topology)
-            openParents.append((parent, prefix))
+        guard openParents.last?.offset != parent else { return }
+        if parent >= frame.nodes.lowerBound {
+            openParents.append(OpenParent(offset: parent, id: records[parent].id))
+        } else {
+            let prefix = pathPrefix(forEarlierParent: parent, rootID: rootID, topology: topology)
+            let id = String(decoding: prefix.count > 1 ? prefix.dropLast() : prefix[...], as: UTF8.self)
+            openParents.append(OpenParent(offset: parent, id: id))
         }
-        let prefix = openParents[openParents.count - 1].prefix
-        let id = String(unsafeUninitializedCapacity: prefix.count + nameBytes.count) { destination in
-            _ = destination.initialize(from: prefix)
-            _ = UnsafeMutableBufferPointer(rebasing: destination[prefix.count...]).initialize(from: nameBytes)
-            return prefix.count + nameBytes.count
-        }
-        let name = flags.contains(.hasExplicitName)
-            ? frame.explicitLocations[offset]?.name ?? ""
-            : String(decoding: nameBytes, as: UTF8.self)
-        return (id, nil, name)
     }
 
     /// Records in other frames may not exist yet, so this walks the name columns.
