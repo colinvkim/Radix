@@ -24,6 +24,20 @@ struct ScanExclusionMatcherTests {
         }
     }
 
+    /// A dot followed by a combining mark forms one `Character`.
+    @Test(arguments: [".git", ".\u{301}a", ".\u{200D}a"])
+    func testNameAfterDotDoesNotRevealHiddenFiles(name: String) {
+        let matcher = ScanExclusionMatcher(patterns: [], rootPath: "/project", volumeSupportsCaseSensitiveNames: true)
+        for path in ["/project/\(name)", "/project/\(name)/file"] {
+            for includeHiddenFiles in [true, false] {
+                #expect(
+                    matcher.excludesKnownNormalizedPathOrAncestor(
+                        path, below: "/project", isDirectory: nil, includeHiddenFiles: includeHiddenFiles
+                    ) == !includeHiddenFiles)
+            }
+        }
+    }
+
     @Test
     func testPatternNormalizationDropsEmptyAndDuplicatePatternsInFirstSeenOrder() {
         let emptyPatterns = ["", " \t\n ", "./", "/", "///"]

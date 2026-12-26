@@ -678,7 +678,8 @@ nonisolated enum BulkDirectoryEnumerator {
 
         let isDirectory = objectType == VDIR.rawValue
         let isSymbolicLink = objectType == VLNK.rawValue
-        let isHidden = name.first == "." || (flags & UInt32(UF_HIDDEN)) != 0
+        // The first `Character` can be the dot along with a combining mark.
+        let isHidden = name.utf8.first == UInt8(ascii: ".") || (flags & UInt32(UF_HIDDEN)) != 0
         let isDataless = ScanMetadataLoader.isDataless(fileFlags: flags)
         let hasFinderPackageFlag: Bool?
         if returned.commonattr & attrgroup_t(ATTR_CMN_FNDRINFO) != 0 {
