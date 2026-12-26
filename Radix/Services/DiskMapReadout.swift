@@ -24,13 +24,12 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
         _ folder: FileNodeRecord,
         in treeStore: DiskMapTreeStore
     ) -> DiskMapReadout {
-        if let freeSpace = treeStore.freeSpace(inVisualRoot: folder.id) {
-            let capacity = folder.allocatedSize
+        if let capacity = treeStore.capacity(ofVisualRoot: folder.id) {
             return DiskMapReadout(
                 title: folder.displayName,
-                size: RadixFormatters.size(max(capacity - freeSpace, 0)),
+                size: RadixFormatters.size(capacity.usedCapacity),
                 detail: String(
-                    localized: "\(RadixFormatters.size(freeSpace)) free of \(RadixFormatters.size(capacity))",
+                    localized: "\(RadixFormatters.size(capacity.availableCapacity)) free of \(RadixFormatters.size(capacity.totalCapacity))",
                     comment: "Available and total capacity of a disk."
                 ),
                 coverage: coverageStatus(for: folder)
@@ -56,7 +55,7 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
             title: node.displayName,
             size: RadixFormatters.size(node.allocatedSize),
             detail: treeStore.freeSpaceDetail(for: node.id)
-                ?? share(of: node.allocatedSize, inFolder: folder),
+                ?? share(of: node.allocatedSize, inFolder: folder, treeStore: treeStore),
             status: discardPileRole?.statusText,
             coverage: coverageStatus(for: node)
         )
@@ -92,8 +91,11 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
         return names.isEmpty ? nil : names.reversed().joined(separator: " › ")
     }
 
-    private static func share(of size: Int64, inFolder folder: FileNodeRecord) -> String? {
-        guard let percentage = RadixFormatters.percentage(part: size, total: folder.allocatedSize) else {
+    private static func share(
+        of size: Int64, inFolder folder: FileNodeRecord, treeStore: DiskMapTreeStore
+    ) -> String? {
+        let total = treeStore.capacity(ofVisualRoot: folder.id)?.totalCapacity ?? folder.allocatedSize
+        guard let percentage = RadixFormatters.percentage(part: size, total: total) else {
             return nil
         }
         return String(

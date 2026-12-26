@@ -106,6 +106,33 @@ struct DiskMapReadoutTests {
         #expect(readout.detail == "\(RadixFormatters.size(400)) free of \(RadixFormatters.size(1_000))")
     }
 
+    /// The items that were found can add up to less than the disk holds, for one after a cleanup.
+    @Test
+    func testDiskKeepsItsCapacityWhenItemsAreMissing() {
+        let root = makeTestDirectoryNode(id: "/disk", name: "Disk", children: [other])
+        let snapshot = ScanSnapshot(
+            target: ScanTarget(id: root.id, url: root.url, displayName: "Disk", kind: .volume),
+            treeStore: FileTreeStore(root: root, childrenByID: [root.id: [other]]),
+            startedAt: .now,
+            finishedAt: .now,
+            scanWarnings: [],
+            isComplete: true,
+            volumeCapacity: VolumeCapacitySnapshot(
+                totalCapacity: other.allocatedSize * 10, availableCapacity: other.allocatedSize * 4)
+        )
+        let input = DiskMapFreeSpaceVisualization.input(snapshot: snapshot, focusNode: root, showFreeSpace: true)
+
+        let readout = DiskMapReadout.folder(input.rootNode, in: input.treeStore)
+        let item = DiskMapReadout.item(other, inFolder: input.rootNode, treeStore: input.treeStore)
+
+        #expect(readout.size == RadixFormatters.size(other.allocatedSize * 6))
+        #expect(
+            readout.detail
+                == "\(RadixFormatters.size(other.allocatedSize * 4)) free of \(RadixFormatters.size(other.allocatedSize * 10))"
+        )
+        #expect(item.detail?.hasPrefix("10") == true)
+    }
+
     private func treeStore(root: FileNodeRecord, children: [FileNodeRecord]? = nil) -> DiskMapTreeStore {
         DiskMapTreeStore(FileTreeStore(root: root, childrenByID: [root.id: children ?? [documents, other]]))
     }

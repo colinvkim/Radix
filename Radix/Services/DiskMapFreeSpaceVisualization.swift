@@ -39,7 +39,7 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
     private struct VolumeCapacityOverlay: Sendable {
         let visualRootID: String
         let freeSpaceNode: FileNodeRecord
-        let estimatedReclaimableCapacity: Int64?
+        let capacity: VolumeCapacitySnapshot
     }
 
     private let base: FileTreeStore
@@ -54,13 +54,13 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
         base: FileTreeStore,
         visualRootID: String,
         freeSpaceNode: FileNodeRecord,
-        estimatedReclaimableCapacity: Int64?
+        capacity: VolumeCapacitySnapshot
     ) {
         self.base = base
         volumeCapacityOverlay = VolumeCapacityOverlay(
             visualRootID: visualRootID,
             freeSpaceNode: freeSpaceNode,
-            estimatedReclaimableCapacity: estimatedReclaimableCapacity
+            capacity: capacity
         )
     }
 
@@ -70,15 +70,16 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
     func freeSpaceDetail(for nodeID: String) -> String? {
         guard let overlay = volumeCapacityOverlay, nodeID == overlay.freeSpaceNode.id else { return nil }
         let detail = String(localized: "Free space at scan time", comment: "Disk map detail for free space recorded in a volume scan.")
-        guard let bytes = overlay.estimatedReclaimableCapacity else { return detail }
+        guard let bytes = overlay.capacity.estimatedReclaimableCapacity else { return detail }
         let estimate = String(localized: "About \(RadixFormatters.size(bytes)) reclaimable", comment: "Estimated additional disk space macOS could reclaim at scan time.")
         return detail + "\n" + estimate
     }
 
-    /// Free space drawn next to the volume's contents, if `nodeID` is the root that holds both.
-    func freeSpace(inVisualRoot nodeID: String) -> Int64? {
+    /// The volume's capacity, if `nodeID` is the root that holds its contents and the free space.
+    /// That root can be smaller: it only has the items that were found and are still there.
+    func capacity(ofVisualRoot nodeID: String) -> VolumeCapacitySnapshot? {
         guard let overlay = volumeCapacityOverlay, nodeID == overlay.visualRootID else { return nil }
-        return overlay.freeSpaceNode.allocatedSize
+        return overlay.capacity
     }
 
     var contentID: UUID { base.contentID }
@@ -204,8 +205,8 @@ enum DiskMapFreeSpaceVisualization {
         guard showFreeSpace,
               snapshot.target.kind == .volume,
               focusNode.id == snapshot.root.id,
-              let freeSpace = snapshot.volumeCapacity?.availableCapacity,
-              freeSpace > 0,
+              let capacity = snapshot.volumeCapacity,
+              capacity.availableCapacity > 0,
               snapshot.overlappingAllocatedBytes == nil else {
             return DiskMapVisualizationInput(
                 rootNode: focusNode,
@@ -216,6 +217,7 @@ enum DiskMapFreeSpaceVisualization {
         }
 
         let root = snapshot.root
+        let freeSpace = capacity.availableCapacity
         let visualRootID = visualRootID(for: root.id)
         let freeSpaceID = freeSpaceNodeID(for: root.id)
         let freeSpaceNode = FileNodeRecord(
@@ -238,7 +240,7 @@ enum DiskMapFreeSpaceVisualization {
             base: snapshot.treeStore,
             visualRootID: visualRootID,
             freeSpaceNode: freeSpaceNode,
-            estimatedReclaimableCapacity: snapshot.volumeCapacity?.estimatedReclaimableCapacity
+            capacity: capacity
         )
 
         return DiskMapVisualizationInput(
