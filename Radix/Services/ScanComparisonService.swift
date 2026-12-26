@@ -938,17 +938,32 @@ nonisolated struct ScanComparisonService: Sendable {
 
         /// The path must have neither empty components nor a "/" at an end.
         mutating func index(of path: String) -> Int {
-            if let index = indices[path] { return index }
-            let slash = path.utf8.lastIndex(of: UInt8(ascii: "/"))
-            let parent = slash.map { index(of: String(path[..<$0])) } ?? 0
-            let index = paths.count
-            let path = if let slash { paths[parent] + path[slash...] } else { path }
-            paths.append(path)
-            parents.append(parent)
-            children.append([])
-            children[parent].append(index)
-            indices[path] = index
-            return index
+            // A loop, because a deep folder would need too much of a worker thread's stack.
+            var missing: [String] = []
+            var parent = 0
+            var next = path
+            while true {
+                if let index = indices[next] {
+                    parent = index
+                    break
+                }
+                missing.append(next)
+                guard let slash = next.utf8.lastIndex(of: UInt8(ascii: "/")) else { break }
+                next = String(next[..<slash])
+            }
+            for path in missing.reversed() {
+                let index = paths.count
+                // Spelled like its parent, which can use another Unicode form of the same name.
+                let slash = path.utf8.lastIndex(of: UInt8(ascii: "/"))
+                let path = if let slash { paths[parent] + path[slash...] } else { path }
+                paths.append(path)
+                parents.append(parent)
+                children.append([])
+                children[parent].append(index)
+                indices[path] = index
+                parent = index
+            }
+            return parent
         }
     }
 

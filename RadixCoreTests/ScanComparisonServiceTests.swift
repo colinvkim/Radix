@@ -20,6 +20,26 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows.map(\.relativePath) == ["\u{301}a"])
     }
 
+    /// Comparisons run on worker threads, whose stacks are small.
+    @Test
+    func testComparesFileInVeryDeepFolder() async throws {
+        func snapshot(size: Int64) -> ScanSnapshot {
+            let folderIDs = (0...500).map { "/root" + String(repeating: "/d", count: $0) }
+            var node = makeTestFileNode(id: folderIDs[500] + "/file", name: "file", size: size)
+            var childrenByID: [String: [FileNodeRecord]] = [:]
+            for id in folderIDs.reversed() {
+                childrenByID[id] = [node]
+                node = makeTestDirectoryNode(id: id, name: id == "/root" ? "root" : "d", children: [node])
+            }
+            return makeTestSnapshot(root: node, store: FileTreeStore(root: node, childrenByID: childrenByID))
+        }
+
+        let comparison = try await ScanComparisonService().compare(before: snapshot(size: 1), after: snapshot(size: 3))
+
+        #expect(comparison.rows.map(\.allocatedDelta) == [2])
+        #expect(comparison.changeTree.rootPaths == ["d"])
+    }
+
     /// Listing a folder that was summarized before is not a storage change.
     @Test(arguments: ["folder", "\u{301}folder"], ["file", "\u{301}file"])
     func testExpandedFolderIsNotCountedTwice(folderName: String, fileName: String) async throws {
