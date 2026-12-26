@@ -261,7 +261,7 @@ struct TreemapChartView: View {
                 link.setMapHover(nil)
             }
             .onReceive(link.listHover) { nodeID in
-                chartModel.setHoveredSegmentID(chartModel.selectedSegment(nodeID: nodeID)?.id)
+                chartModel.setHoveredListItem(nodeID, in: treeStore)
             }
             .onChange(of: chartModel.renderedLayoutVersion, initial: true) { _, _ in
                 guard !chartModel.renderedSegments.isEmpty else { return }

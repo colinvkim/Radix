@@ -80,6 +80,41 @@ struct DiskMapLinkTests {
         #expect(model.hoveredSegment == nil)
     }
 
+    /// Search results can be inside a folder whose own small items are grouped.
+    @Test
+    func testListItemTooSmallForATileHighlightsTheGroupOfItsFolder() async throws {
+        let folderChildren = [
+            makeTestFileNode(id: "/root/folder/large", name: "large", size: 9_000),
+            makeTestFileNode(id: "/root/folder/small", name: "small", size: 1),
+            makeTestFileNode(id: "/root/folder/tiny", name: "tiny", size: 1)
+        ]
+        let folder = makeTestDirectoryNode(id: "/root/folder", name: "folder", children: folderChildren)
+        let rootChildren = [large, folder, small, tiny]
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: rootChildren)
+        let treeStore = DiskMapTreeStore(FileTreeStore(
+            root: root, childrenByID: [root.id: rootChildren, folder.id: folderChildren]
+        ))
+        let model = TreemapChartModel()
+        _ = await model.loadLayout(
+            treeStore: treeStore, rootID: root.id, depthLimit: 2,
+            size: CGSize(width: 600, height: 400), layoutID: "layout"
+        )
+
+        model.setHoveredListItem(small.id, in: treeStore)
+        #expect(model.hoveredSegment?.isAggregate == true)
+        #expect(model.hoveredSegment?.containerNodeID == root.id)
+
+        model.setHoveredListItem("/root/folder/small", in: treeStore)
+        #expect(model.hoveredSegment?.isAggregate == true)
+        #expect(model.hoveredSegment?.containerNodeID == folder.id)
+
+        model.setHoveredListItem(large.id, in: treeStore)
+        #expect(model.hoveredSegment?.nodeID == large.id)
+
+        model.setHoveredListItem("/elsewhere/file", in: treeStore)
+        #expect(model.hoveredSegment == nil)
+    }
+
     @Test
     func testLeavingTheListKeepsAHoverThatBelongsToTheMap() async throws {
         let model = SunburstChartModel()

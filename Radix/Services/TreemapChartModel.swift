@@ -121,6 +121,12 @@ final class TreemapChartModel: ObservableObject {
         renderState = nextState
     }
 
+    /// Highlights what stands for an item of the list: its own tile, or the one that groups
+    /// the items of its folder that are too small to draw.
+    func setHoveredListItem(_ nodeID: String?, in treeStore: DiskMapTreeStore) {
+        setHoveredSegmentID(nodeID.flatMap { renderState.segment(forListItem: $0, in: treeStore)?.id })
+    }
+
     func segment(at point: CGPoint, in size: CGSize) -> TreemapSegment? {
         renderState.segment(at: point, in: size)
     }
@@ -313,6 +319,13 @@ private struct TreemapChartRenderState {
 
     func segment(nodeID: String?) -> TreemapSegment? {
         layout.segment(nodeID: nodeID)
+    }
+
+    func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> TreemapSegment? {
+        if let segment = layout.segment(nodeID: nodeID) { return segment }
+        return treeStore.parentID(of: nodeID).flatMap {
+            layout.segment(id: TreemapSegment.groupID(inFolder: $0))
+        }
     }
 }
 
