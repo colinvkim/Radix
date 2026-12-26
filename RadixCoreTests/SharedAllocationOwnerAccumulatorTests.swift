@@ -36,6 +36,31 @@ struct SharedAllocationOwnerAccumulatorTests {
         }
     }
 
+    /// Updating shared storage looks up every claim of each entry, so repeated ones multiply.
+    @Test
+    func testFolderWithManyLinkedClonesHasOneEntryPerIdentity() throws {
+        let clone = CloneIdentity(device: 1, cloneID: 7)
+        var claims = SharedAllocationOwnerAccumulator()
+        for inode in 1...UInt64(50) {
+            claims.recordSummarizedMember(
+                SharedAllocationClaim(
+                    hardLinkIdentity: FileIdentity(device: 1, inode: inode), cloneIdentity: clone,
+                    ownerNodeID: "/root/App.app", path: "/root/App.app/\(inode)",
+                    allocatedSize: 100, cloneAllocatedSize: 100, linkCount: 2
+                ))
+        }
+        let summary = SharedAllocationDeduplicator.Summary(claims: claims, minimumAllocatedSize: 0)
+        let folder = makeTestDirectoryNode(id: "/root/App.app", name: "App.app", children: [])
+        let tree = FileTreeStore(root: folder)
+        let index = try #require(tree.nodeIndex(id: folder.id))
+        var entries: [SharedAllocationIndex.Entry] = []
+
+        tree.withNode(at: index) { SharedAllocationIndex.append($0, at: index, summary: summary, to: &entries) }
+
+        #expect(entries.count == 51)
+        #expect(Set(entries).count == entries.count)
+    }
+
     @Test
     func testMergingLocalAccumulatorsAssignsCorrectionsInEitherOrder() {
         let firstIdentity = FileIdentity(device: 3, inode: 10)

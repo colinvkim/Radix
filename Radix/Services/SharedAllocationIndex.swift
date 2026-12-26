@@ -25,10 +25,14 @@ nonisolated final class SharedAllocationIndex: Sendable {
     ) {
         func append(_ key: UInt32) { entries.append(Entry(key) << 32 | Entry(index.rawValue)) }
         if node.isDirectory {
+            // Many files in the folder can be clones of the same one. Finding the folder once
+            // finds all of them.
+            var keys = Set<UInt32>()
             for claim in summary()?.claims.competingClaims ?? [] {
-                if let hardLink = claim.hardLinkIdentity { append(key(of: hardLink)) }
-                if let clone = claim.cloneIdentity { append(key(of: clone)) }
+                if let hardLink = claim.hardLinkIdentity { keys.insert(key(of: hardLink)) }
+                if let clone = claim.cloneIdentity { keys.insert(key(of: clone)) }
             }
+            keys.forEach(append)
         } else {
             if node.pointee.linkCount > 1, let hardLink = node.fileIdentity { append(key(of: hardLink)) }
             if let clone = node.cloneIdentity { append(key(of: clone)) }
