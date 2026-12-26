@@ -158,7 +158,7 @@ struct ChartViewportControls: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
-        .floatingSurface(in: Capsule())
+        .floatingSurface(in: Capsule(), isInteractive: true)
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(
