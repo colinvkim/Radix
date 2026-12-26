@@ -107,82 +107,81 @@ struct SelectionInspectorView: View {
         let largestChildren = largestChildren(of: node)
         let discardPileMembership = discardPileMembership(for: node)
 
-        return VStack(spacing: 0) {
-            Form {
-                InspectorSummarySection(
-                    node: node,
-                    availability: availability,
-                    allowsMoveToTrash: !actions.bulkFileActions.directTrashOverlapsProtectedNodes([node]),
-                    actions: actions.selectedFileActions
+        let actionBar = availability.canRevealInFinder
+            || availability.canMoveToTrash
+            || discardPileMembership != nil
+            ? InspectorActionBar(
+                canRevealInFinder: availability.canRevealInFinder,
+                discardPileAction: discardPileAction(
+                    membership: discardPileMembership,
+                    availability: availability
+                ),
+                revealInFinder: { actions.selectedFileActions.perform(.revealInFinder) },
+                performDiscardPileAction: performDiscardPileAction
+            )
+            : nil
+
+        return Form {
+            InspectorSummarySection(
+                node: node,
+                availability: availability,
+                allowsMoveToTrash: !actions.bulkFileActions.directTrashOverlapsProtectedNodes([node]),
+                actions: actions.selectedFileActions
+            )
+
+            InspectorStorageSection(
+                allocatedSize: node.allocatedSize,
+                percentOfParent: selectedNodePercentOfParentText,
+                percentOfScan: selectedNodePercentOfScanText ?? "—"
+            )
+
+            if node.cloneIdentity != nil || node.mayShareDataBlocks {
+                InspectorSharedStorageSection(node: node)
+            }
+
+            if !warnings.isEmpty {
+                InspectorWarningsSection(
+                    selectionName: node.displayName,
+                    warnings: warnings,
+                    fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
+                    openFullDiskAccessSettings: actions.openFullDiskAccessSettings
                 )
+            }
 
-                InspectorStorageSection(
-                    allocatedSize: node.allocatedSize,
-                    percentOfParent: selectedNodePercentOfParentText,
-                    percentOfScan: selectedNodePercentOfScanText ?? "—"
+            if let discardPileMembership {
+                InspectorDiscardPileSection(
+                    queuedRootName: discardPileMembership.isRoot
+                        ? nil
+                        : discardPileMembership.rootNode.name
                 )
+            }
 
-                if node.cloneIdentity != nil || node.mayShareDataBlocks {
-                    InspectorSharedStorageSection(node: node)
-                }
+            if let notice = singleSelectionAvailabilityNotice(for: node) {
+                InspectorAvailabilityNotice(kind: notice)
+            }
 
-                if !warnings.isEmpty {
-                    InspectorWarningsSection(
-                        selectionName: node.displayName,
-                        warnings: warnings,
-                        fullDiskAccessAdvice: fullDiskAccessAdvice(for: warnings),
-                        openFullDiskAccessSettings: actions.openFullDiskAccessSettings
-                    )
-                }
-
-                if let discardPileMembership {
-                    InspectorDiscardPileSection(
-                        queuedRootName: discardPileMembership.isRoot
-                            ? nil
-                            : discardPileMembership.rootNode.name
-                    )
-                }
-
-                if let notice = singleSelectionAvailabilityNotice(for: node) {
-                    InspectorAvailabilityNotice(kind: notice)
-                }
-
-                if canExpandSummarizedSelection(node) {
-                    InspectorSummarizedSection {
-                        actions.expandSummarizedNode(node)
-                    }
-                }
-
-                if !largestChildren.isEmpty {
-                    InspectorLargestChildrenSection(children: largestChildren) { child in
-                        selectLargestChild(child)
-                    }
-                }
-
-                if !node.isSynthetic {
-                    InspectorDetailsSection(
-                        kind: node.itemKind(activeTarget: scanState.selectedTarget),
-                        modified: RadixFormatters.date(node.lastModified)
-                    )
+            if canExpandSummarizedSelection(node) {
+                InspectorSummarizedSection {
+                    actions.expandSummarizedNode(node)
                 }
             }
-            .formStyle(.grouped)
-            .contentMargins(.horizontal, 0, for: .scrollContent)
 
-            if availability.canRevealInFinder
-                || availability.canMoveToTrash
-                || discardPileMembership != nil {
-                InspectorActionBar(
-                    canRevealInFinder: availability.canRevealInFinder,
-                    discardPileAction: discardPileAction(
-                        membership: discardPileMembership,
-                        availability: availability
-                    ),
-                    revealInFinder: { actions.selectedFileActions.perform(.revealInFinder) },
-                    performDiscardPileAction: performDiscardPileAction
+            if !largestChildren.isEmpty {
+                InspectorLargestChildrenSection(children: largestChildren) { child in
+                    selectLargestChild(child)
+                }
+            }
+
+            if !node.isSynthetic {
+                InspectorDetailsSection(
+                    kind: node.itemKind(activeTarget: scanState.selectedTarget),
+                    modified: RadixFormatters.date(node.lastModified)
                 )
             }
         }
+        .formStyle(.grouped)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .inspectorActionBar(actionBar)
     }
 
     private func discardPileMembership(

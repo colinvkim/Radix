@@ -21,56 +21,56 @@ struct InspectorMultiSelectionView: View {
     let openFullDiskAccessSettings: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                Section {
-                    header
-                }
+        Form {
+            Section {
+                header
+            }
 
-                InspectorStorageSection(
-                    allocatedSize: summary.allocatedSize,
-                    percentOfParent: nil,
-                    percentOfScan: percentOfScan,
-                    notes: storageNotes
-                )
+            InspectorStorageSection(
+                allocatedSize: summary.allocatedSize,
+                percentOfParent: nil,
+                percentOfScan: percentOfScan,
+                notes: storageNotes
+            )
 
-                if summary.containsSharedStorageItems {
-                    InspectorMultiSharedStorageSection(
-                        containsKnownClones: summary.containsKnownClones
-                    )
-                }
-
-                if !warnings.isEmpty {
-                    InspectorWarningsSection(
-                        selectionName: selectionTitle,
-                        warnings: warnings,
-                        fullDiskAccessAdvice: fullDiskAccessAdvice,
-                        openFullDiskAccessSettings: openFullDiskAccessSettings
-                    )
-                }
-
-                if let availabilityNotice {
-                    InspectorAvailabilityNotice(kind: availabilityNotice)
-                }
-
-                InspectorSelectedItemsSection(
-                    summary: summary,
-                    selectedNodeIDs: selectedNodeIDs,
-                    selectionTitle: selectionTitle
+            if summary.containsSharedStorageItems {
+                InspectorMultiSharedStorageSection(
+                    containsKnownClones: summary.containsKnownClones
                 )
             }
-            .formStyle(.grouped)
-            .contentMargins(.horizontal, 0, for: .scrollContent)
 
-            if availability.canRevealInFinder || canAddSelectionToDiscardPile {
-                InspectorActionBar(
-                    canRevealInFinder: availability.canRevealInFinder,
-                    discardPileAction: canAddSelectionToDiscardPile ? .add : nil,
-                    revealInFinder: actions.revealInFinder,
-                    performDiscardPileAction: { _ in actions.addToDiscardPile() }
+            if !warnings.isEmpty {
+                InspectorWarningsSection(
+                    selectionName: selectionTitle,
+                    warnings: warnings,
+                    fullDiskAccessAdvice: fullDiskAccessAdvice,
+                    openFullDiskAccessSettings: openFullDiskAccessSettings
                 )
             }
+
+            if let availabilityNotice {
+                InspectorAvailabilityNotice(kind: availabilityNotice)
+            }
+
+            InspectorSelectedItemsSection(
+                summary: summary,
+                selectedNodeIDs: selectedNodeIDs,
+                selectionTitle: selectionTitle
+            )
         }
+        .formStyle(.grouped)
+        .contentMargins(.horizontal, 0, for: .scrollContent)
+        .inspectorActionBar(actionBar)
+    }
+
+    private var actionBar: InspectorActionBar? {
+        guard availability.canRevealInFinder || canAddSelectionToDiscardPile else { return nil }
+        return InspectorActionBar(
+            canRevealInFinder: availability.canRevealInFinder,
+            discardPileAction: canAddSelectionToDiscardPile ? .add : nil,
+            revealInFinder: actions.revealInFinder,
+            performDiscardPileAction: { _ in actions.addToDiscardPile() }
+        )
     }
 
     private var header: some View {
