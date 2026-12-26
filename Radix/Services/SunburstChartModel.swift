@@ -349,7 +349,7 @@ private struct SunburstSelectionIndex {
             let ring = segmentIndex.segments(atDepth: depth)
                 .filter { segment in
                     guard let nodeID = segment.nodeID else { return false }
-                    return !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID)
+                    return !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID)
                 }
                 .sorted(by: Self.precedes)
             ringsByDepth[depth] = ring

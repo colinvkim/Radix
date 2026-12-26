@@ -108,7 +108,7 @@ struct DiskMapReadoutTests {
 
     /// The items that were found can add up to less than the disk holds, for one after a cleanup.
     @Test
-    func testDiskKeepsItsCapacityWhenItemsAreMissing() {
+    func testDiskKeepsItsCapacityWhenItemsAreMissing() throws {
         let root = makeTestDirectoryNode(id: "/disk", name: "Disk", children: [other])
         let snapshot = ScanSnapshot(
             target: ScanTarget(id: root.id, url: root.url, displayName: "Disk", kind: .volume),
@@ -130,7 +130,7 @@ struct DiskMapReadoutTests {
             readout.detail
                 == "\(RadixFormatters.size(other.allocatedSize * 4)) free of \(RadixFormatters.size(other.allocatedSize * 10))"
         )
-        #expect(item.detail?.hasPrefix("10") == true)
+        #expect(item.detail == "\(try #require(RadixFormatters.percentage(part: 1, total: 10))) of Disk")
     }
 
     private func treeStore(root: FileNodeRecord, children: [FileNodeRecord]? = nil) -> DiskMapTreeStore {

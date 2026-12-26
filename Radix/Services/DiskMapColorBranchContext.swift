@@ -37,7 +37,7 @@ nonisolated struct DiskMapColorBranchContext {
         var ids: [String] = []
         for id in visibleNodeIDs {
             try cancellationCheck()
-            if !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(id) { ids.append(id) }
+            if !DiskMapFreeSpaceVisualization.isCapacityNodeID(id) { ids.append(id) }
         }
         for id in ids.prefix(colorCount).sorted() {
             assignColor(to: id, besides: nil)

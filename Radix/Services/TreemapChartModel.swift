@@ -151,7 +151,7 @@ final class TreemapChartModel: ObservableObject {
     ) -> String? {
         prepareSpatialSelectionCache(for: size)
         let hasRenderedSelection = selectedNodeID.map {
-            !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID($0)
+            !DiskMapFreeSpaceVisualization.isCapacityNodeID($0)
                 && !excludingMovingToTrashNodeIDs.contains($0)
                 && renderState.segment(nodeID: $0) != nil
         } ?? false
@@ -260,7 +260,7 @@ final class TreemapChartModel: ObservableObject {
 
         for segment in renderState.segments {
             guard let nodeID = segment.nodeID,
-                  !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) else {
+                  !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID) else {
                 continue
             }
             let candidate = ChartRectangleSelectionCandidate(

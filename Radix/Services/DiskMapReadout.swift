@@ -55,7 +55,7 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
             title: node.displayName,
             size: RadixFormatters.size(node.allocatedSize),
             detail: treeStore.freeSpaceDetail(for: node.id)
-                ?? share(of: node.allocatedSize, inFolder: folder, treeStore: treeStore),
+                ?? share(of: node.allocatedSize, inFolder: folder),
             status: discardPileRole?.statusText,
             coverage: coverageStatus(for: node)
         )
@@ -91,11 +91,8 @@ nonisolated struct DiskMapReadout: Equatable, Sendable {
         return names.isEmpty ? nil : names.reversed().joined(separator: " › ")
     }
 
-    private static func share(
-        of size: Int64, inFolder folder: FileNodeRecord, treeStore: DiskMapTreeStore
-    ) -> String? {
-        let total = treeStore.capacity(ofVisualRoot: folder.id)?.totalCapacity ?? folder.allocatedSize
-        guard let percentage = RadixFormatters.percentage(part: size, total: total) else {
+    private static func share(of size: Int64, inFolder folder: FileNodeRecord) -> String? {
+        guard let percentage = RadixFormatters.percentage(part: size, total: folder.allocatedSize) else {
             return nil
         }
         return String(

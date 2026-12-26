@@ -460,7 +460,7 @@ struct TreemapChartView: View {
         guard let segment = hitTest(at: location, in: frame),
               let nodeID = segment.nodeID,
               discardPileOverlay.allowsChartNodeAction(for: nodeID),
-              !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID),
+              !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID),
               fileDragController.canAttemptDrag(nodeID: nodeID) else { return nil }
         return segment
     }

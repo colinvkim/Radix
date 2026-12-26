@@ -6,7 +6,8 @@ nonisolated enum SunburstColorRole: Hashable, Sendable {
     case freeSpace
 
     init(nodeID: String?, isAggregate: Bool) {
-        if isAggregate {
+        // Neither is one item, so neither has a color of its own.
+        if isAggregate || DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID(nodeID) {
             self = .aggregate
         } else if DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID) {
             self = .freeSpace

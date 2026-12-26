@@ -493,7 +493,7 @@ struct SunburstChartView: View {
         guard let segment = hitTest(at: location, in: frame),
               let nodeID = segment.nodeID,
               discardPileOverlay.allowsChartNodeAction(for: nodeID),
-              !DiskMapFreeSpaceVisualization.isFreeSpaceNodeID(nodeID),
+              !DiskMapFreeSpaceVisualization.isCapacityNodeID(nodeID),
               let node = treeStore.node(id: nodeID),
               let session = fileDragController.prepare(nodeIDs: [node.id]) else {
             return nil
