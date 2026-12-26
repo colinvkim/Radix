@@ -20,7 +20,8 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows.map(\.relativePath) == ["\u{301}a"])
     }
 
-    /// Comparisons run on worker threads, whose stacks are small.
+    /// Comparisons run on worker threads, whose stacks are small. So does preparing them for the
+    /// comparison window.
     @Test
     func testComparesFileInVeryDeepFolder() async throws {
         func snapshot(size: Int64) -> ScanSnapshot {
@@ -38,6 +39,15 @@ struct ScanComparisonServiceTests {
 
         #expect(comparison.rows.map(\.allocatedDelta) == [2])
         #expect(comparison.changeTree.rootPaths == ["d"])
+
+        let output = try await ScanComparisonBrowserModel.process(
+            .init(
+                rows: comparison.rows, changeTree: comparison.changeTree, query: ScanComparisonRowQuery(searchText: "", sortOrder: []),
+                searchIndex: nil, projection: nil, isSortOnly: false
+            ))
+        let filePath = String(repeating: "d/", count: 500) + "file"
+        #expect(output.projection.node(withID: .path(filePath))?.allocatedDelta == 2)
+        #expect(output.projection.node(withID: .path("missing")) == nil)
     }
 
     /// Listing a folder that was summarized before is not a storage change.

@@ -25,9 +25,7 @@ nonisolated struct ScanComparisonChangeTree: Equatable, Sendable {
             cancellationCheck: cancellationCheck
         )
         let roots = try projectedNodes(
-            selectedPaths: rootSelection.selected,
-            hiddenPaths: rootSelection.hidden,
-            parentPath: nil,
+            from: rootSelection,
             changeKinds: changeKinds,
             coverageTarget: target,
             maximumNamedChildren: maximum,
@@ -47,50 +45,59 @@ nonisolated struct ScanComparisonChangeTree: Equatable, Sendable {
         )
     }
 
+    /// A folder whose children are being projected, or the roots when it has no path.
+    private struct PendingFolder {
+        var path: String?
+        var aggregate: ScanComparisonAggregateChange?
+        let selection: SignificantSelection
+        var nextChild = 0
+        var children: [ScanComparisonChangeTreeNode] = []
+    }
+
+    /// A loop, because a deep folder would need too much of a worker thread's stack.
     private func projectedNodes(
-        selectedPaths: [String],
-        hiddenPaths: [String],
-        parentPath: String?,
+        from rootSelection: SignificantSelection,
         changeKinds: Set<ScanComparisonChangeKind>,
         coverageTarget: Double,
         maximumNamedChildren: Int,
         cancellationCheck: () throws -> Void
     ) rethrows -> [ScanComparisonChangeTreeNode] {
-        var projected = try selectedPaths.compactMap { path -> ScanComparisonChangeTreeNode? in
-            try cancellationCheck()
-            guard let aggregate = nodesByPath[path] else { return nil }
-            let selection = try significantSelection(
-                from: aggregate.childPaths,
-                changeKinds: changeKinds,
-                coverageTarget: coverageTarget,
-                maximumNamedChildren: maximumNamedChildren,
-                cancellationCheck: cancellationCheck
-            )
-            let children = try projectedNodes(
-                selectedPaths: selection.selected,
-                hiddenPaths: selection.hidden,
-                parentPath: path,
-                changeKinds: changeKinds,
-                coverageTarget: coverageTarget,
-                maximumNamedChildren: maximumNamedChildren,
-                cancellationCheck: cancellationCheck
-            )
-            return ScanComparisonChangeTreeNode(
+        var folder = PendingFolder(selection: rootSelection)
+        var parents: [PendingFolder] = []
+        while true {
+            if folder.nextChild < folder.selection.selected.count {
+                try cancellationCheck()
+                let path = folder.selection.selected[folder.nextChild]
+                folder.nextChild += 1
+                guard let aggregate = nodesByPath[path] else { continue }
+                let selection = try significantSelection(
+                    from: aggregate.childPaths,
+                    changeKinds: changeKinds,
+                    coverageTarget: coverageTarget,
+                    maximumNamedChildren: maximumNamedChildren,
+                    cancellationCheck: cancellationCheck
+                )
+                parents.append(folder)
+                folder = PendingFolder(path: path, aggregate: aggregate, selection: selection)
+                continue
+            }
+
+            if !folder.selection.hidden.isEmpty {
+                folder.children.append(try ScanComparisonChangeTreeNode.remainder(
+                    parentPath: folder.path,
+                    changeKinds: changeKinds,
+                    hiddenNodes: folder.selection.hidden.lazy.compactMap { nodesByPath[$0] },
+                    cancellationCheck: cancellationCheck
+                ))
+            }
+            guard let aggregate = folder.aggregate, var parent = parents.popLast() else { return folder.children }
+            parent.children.append(ScanComparisonChangeTreeNode(
                 aggregate: aggregate,
                 changeKinds: changeKinds,
-                children: children
-            )
-        }
-
-        if !hiddenPaths.isEmpty {
-            projected.append(try ScanComparisonChangeTreeNode.remainder(
-                parentPath: parentPath,
-                changeKinds: changeKinds,
-                hiddenNodes: hiddenPaths.lazy.compactMap { nodesByPath[$0] },
-                cancellationCheck: cancellationCheck
+                children: folder.children
             ))
+            folder = parent
         }
-        return projected
     }
 
     private func significantSelection(
@@ -377,14 +384,6 @@ nonisolated struct ScanComparisonChangeTreeNode: Identifiable, Equatable, Sendab
     var fileURL: URL? {
         (afterNode ?? beforeNode)?.url
     }
-
-    func node(withID id: ScanComparisonChangeTreeNode.ID) -> ScanComparisonChangeTreeNode? {
-        if self.id == id { return self }
-        for child in children ?? [] {
-            if let match = child.node(withID: id) { return match }
-        }
-        return nil
-    }
 }
 
 nonisolated struct ScanComparisonChangeTreeProjection: Equatable, Sendable {
@@ -402,8 +401,12 @@ nonisolated struct ScanComparisonChangeTreeProjection: Equatable, Sendable {
     }
 
     func node(withID id: ScanComparisonChangeTreeNode.ID) -> ScanComparisonChangeTreeNode? {
-        for root in roots {
-            if let match = root.node(withID: id) { return match }
+        var levels = [roots[...]]
+        while let node = levels.last?.first {
+            if node.id == id { return node }
+            levels[levels.count - 1].removeFirst()
+            if let children = node.children { levels.append(children[...]) }
+            while levels.last?.isEmpty == true { levels.removeLast() }
         }
         return nil
     }
