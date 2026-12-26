@@ -29,8 +29,8 @@ struct WorkspaceWarningsButton: View {
                 Image(systemName: isExpected ? "lock.shield" : "exclamationmark.triangle.fill")
                     .imageScale(.small)
                 Text(isExpected
-                    ? "^[\(presentation.warnings.count) protected location](inflect: true)"
-                    : "^[\(presentation.warnings.count) warning](inflect: true)")
+                    ? "\(presentation.warnings.count) protected locations"
+                    : "\(presentation.warnings.count) warnings")
             }
             .foregroundStyle(isExpected ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
             .contentShape(Rectangle())
