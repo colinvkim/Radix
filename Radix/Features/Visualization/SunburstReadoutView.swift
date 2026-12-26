@@ -15,16 +15,16 @@ struct SunburstReadoutView: View, Equatable {
     var body: some View {
         let metrics = Metrics(diameter: diameter)
 
-        ZStack {
-            Circle()
-                .fill(.quaternary)
-                .opacity(showsUpArrow ? 0.7 : 0)
+        MapUpArrowSwap(showsUpArrow: showsUpArrow) {
+            lines(metrics)
+        } arrow: {
+            ZStack {
+                Circle()
+                    .fill(.quaternary)
+                    .opacity(0.7)
 
-            if showsUpArrow {
                 Image(systemName: "chevron.up")
                     .font(.system(size: diameter * 0.2, weight: .semibold))
-            } else {
-                lines(metrics)
             }
         }
         .frame(width: diameter, height: diameter)

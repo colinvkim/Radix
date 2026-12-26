@@ -16,12 +16,10 @@ struct TreemapFolderTile: View, Equatable {
                 .frame(width: layout.tile.width, height: layout.tile.height)
                 .position(x: layout.tile.midX, y: layout.tile.midY)
 
-            Group {
-                if showsUpArrow {
-                    upArrow
-                } else {
-                    words
-                }
+            MapUpArrowSwap(showsUpArrow: showsUpArrow) {
+                words
+            } arrow: {
+                upArrow
             }
             .frame(width: layout.header.width, height: layout.header.height)
             .position(x: layout.header.midX, y: layout.header.midY)
