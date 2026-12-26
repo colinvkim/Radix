@@ -93,55 +93,49 @@
         }
       }
     },
-    "%@ · %@ of %@" : {
-      "comment" : "Tooltip text showing an item's size and percentage of its parent.",
+    "%@ of %@" : {
+      "comment" : "Disk map readout: an item's share of the open folder. First value is a percentage, second is the folder name.",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ · %@ von %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%1$@ · %2$@ of %3$@"
+            "value" : "%1$@ von %2$@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ · %@ de %@"
+            "value" : "%1$@ de %2$@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ · %@ de %@"
+            "value" : "%1$@ de %2$@"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ · %@ di %@"
+            "value" : "%1$@ di %2$@"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@（%3$@の%2$@）"
+            "value" : "%2$@の%1$@"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · %2$@ из %3$@"
+            "value" : "%1$@ от %2$@"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ · 占 %3$@ 的 %2$@"
+            "value" : "占 %2$@ 的 %1$@"
           }
         }
       }
@@ -594,53 +588,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "逻辑大小为 %@。Radix 对克隆间共享的字节只计算一次，因此删除此文件释放的空间可能小于其显示大小。"
-          }
-        }
-      }
-    },
-    "%@ of current focus" : {
-      "comment" : "Chart detail showing an item's percentage of the current focus.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ des aktuellen Fokus"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ del foco actual"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ de l’emplacement actuel"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ del focus attuale"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "現在の表示範囲の%@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ от текущей области"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "占当前查看范围的 %@"
           }
         }
       }
@@ -7581,48 +7528,96 @@
         }
       }
     },
-    "Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Use the breadcrumb or press Command-Up Arrow to go up." : {
+    "Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in." : {
+      "comment" : "Accessibility hint for the treemap.",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Klicken Sie auf eine Kachel oder verwenden Sie die Pfeiltasten, um sie auszuwählen. Doppelklicken Sie auf einen Ordner oder drücken Sie Befehl–Abwärtspfeil, um ihn zu vergrößern. Verwenden Sie die Breadcrumb-Navigation oder drücken Sie Befehl–Aufwärtspfeil, um nach oben zu navigieren."
+            "value" : "Klicken Sie auf eine Kachel oder verwenden Sie die Pfeiltasten, um sie auszuwählen. Doppelklicken Sie auf einen Ordner oder drücken Sie Befehl–Abwärtspfeil, um ihn zu vergrößern."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Haz clic en un mosaico o usa las teclas de flecha para seleccionarlo. Haz doble clic en una carpeta o pulsa Comando–Flecha abajo para acercarte. Usa la ruta de navegación o pulsa Comando–Flecha arriba para subir."
+            "value" : "Haz clic en un mosaico o usa las teclas de flecha para seleccionarlo. Haz doble clic en una carpeta o pulsa Comando–Flecha abajo para acercarte."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Cliquez sur une tuile ou utilisez les touches fléchées pour la sélectionner. Double-cliquez sur un dossier ou appuyez sur Commande–Flèche vers le bas pour zoomer. Utilisez le fil d’Ariane ou appuyez sur Commande–Flèche vers le haut pour remonter."
+            "value" : "Cliquez sur une tuile ou utilisez les touches fléchées pour la sélectionner. Double-cliquez sur un dossier ou appuyez sur Commande–Flèche vers le bas pour zoomer."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fai clic su un riquadro o usa i tasti freccia per selezionarlo. Fai doppio clic su una cartella o premi Comando–Freccia giù per ingrandire. Usa il percorso di navigazione o premi Comando–Freccia su per salire."
+            "value" : "Fai clic su un riquadro o usa i tasti freccia per selezionarlo. Fai doppio clic su una cartella o premi Comando–Freccia giù per ingrandire."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "タイルをクリックするか、矢印キーで選択します。フォルダをダブルクリックするか、Command＋下矢印キーを押すと拡大します。パスバーを使うか、Command＋上矢印キーを押すと上の階層に戻ります。"
+            "value" : "タイルをクリックするか、矢印キーで選択します。フォルダをダブルクリックするか、Command＋下矢印キーを押すと拡大します。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Щёлкните плитку или используйте клавиши со стрелками, чтобы выбрать её. Дважды щёлкните папку или нажмите Command–стрелка вниз, чтобы приблизить её. Чтобы перейти выше, используйте строку пути или нажмите Command–стрелка вверх."
+            "value" : "Щёлкните плитку или используйте клавиши со стрелками, чтобы выбрать её. Дважды щёлкните папку или нажмите Command–стрелка вниз, чтобы приблизить её."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "点按磁贴或使用箭头键进行选择。双击文件夹或按下 Command–下箭头键以放大查看。使用面包屑路径或按下 Command–上箭头键以上移。"
+            "value" : "点按磁贴或使用箭头键进行选择。双击文件夹或按下 Command–下箭头键以放大查看。"
+          }
+        }
+      }
+    },
+    "Click a tile or use the arrow keys to select it. Double-click a folder or press Command-Down Arrow to zoom in. Click the header or press Command-Up Arrow to go up." : {
+      "comment" : "Accessibility hint for the treemap when navigating upward is available.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klicken Sie auf eine Kachel oder verwenden Sie die Pfeiltasten, um sie auszuwählen. Doppelklicken Sie auf einen Ordner oder drücken Sie Befehl–Abwärtspfeil, um ihn zu vergrößern. Klicken Sie auf die Kopfzeile oder drücken Sie Befehl–Aufwärtspfeil, um nach oben zu navigieren."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Haz clic en un mosaico o usa las teclas de flecha para seleccionarlo. Haz doble clic en una carpeta o pulsa Comando–Flecha abajo para acercarte. Haz clic en el encabezado o pulsa Comando–Flecha arriba para subir."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cliquez sur une tuile ou utilisez les touches fléchées pour la sélectionner. Double-cliquez sur un dossier ou appuyez sur Commande–Flèche vers le bas pour zoomer. Cliquez sur l’en-tête ou appuyez sur Commande–Flèche vers le haut pour remonter."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fai clic su un riquadro o usa i tasti freccia per selezionarlo. Fai doppio clic su una cartella o premi Comando–Freccia giù per ingrandire. Fai clic sull’intestazione o premi Comando–Freccia su per salire."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "タイルをクリックするか、矢印キーで選択します。フォルダをダブルクリックするか、Command＋下矢印キーを押すと拡大します。ヘッダをクリックするか、Command＋上矢印キーを押すと1つ上の階層に戻ります。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Щёлкните плитку или используйте клавиши со стрелками, чтобы выбрать её. Дважды щёлкните папку или нажмите Command–стрелка вниз, чтобы приблизить её. Щёлкните заголовок или нажмите Command–стрелка вверх, чтобы перейти выше."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点按磁贴或使用箭头键进行选择。双击文件夹或按下 Command–下箭头键以放大查看。点按标题栏或按下 Command–上箭头键以上移。"
           }
         }
       }
@@ -8807,53 +8802,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "当前内容"
-          }
-        }
-      }
-    },
-    "Current focus in the filesystem hierarchy." : {
-      "comment" : "Accessibility hint for the breadcrumb button of the current location.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktueller Fokus in der Dateisystemhierarchie."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Foco actual en la jerarquía del sistema de archivos."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Emplacement actuel dans la hiérarchie du système de fichiers."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Focus corrente nella gerarchia del file system."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ファイルシステムの階層内で現在表示している場所です。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Текущая область в иерархии файловой системы."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "文件系统层次结构中的当前焦点。"
           }
         }
       }
@@ -14412,53 +14360,6 @@
         }
       }
     },
-    "Grouped Items" : {
-      "comment" : "Chart status for several small items grouped into one segment.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gruppierte Elemente"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Elementos agrupados"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Éléments regroupés"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Elementi raggruppati"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "集約した項目"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сгруппированные объекты"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分组项目"
-          }
-        }
-      }
-    },
     "Grouped smaller changes" : {
       "localizations" : {
         "de" : {
@@ -14501,6 +14402,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已分组的较小变化"
+          }
+        }
+      }
+    },
+    "Hide Contents" : {
+      "comment" : "Action that closes the file list below the disk map.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inhalt ausblenden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar contenido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer le contenu"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nascondi contenuto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容の一覧を非表示"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скрыть содержимое"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏内容"
           }
         }
       }
@@ -14834,52 +14782,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "导入快照…"
-          }
-        }
-      }
-    },
-    "Imported Snapshot" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Importierter Snapshot"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Instantánea importada"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Instantané importé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Istantanea importata"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "読み込んだスナップショット"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Импортированный снимок"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已导入快照"
           }
         }
       }
@@ -16092,52 +15994,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上次检查：%@"
-          }
-        }
-      }
-    },
-    "Last Updated" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zuletzt aktualisiert"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Última actualización"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dernière mise à jour"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ultimo aggiornamento"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "最終更新"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Последнее обновление"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上次更新"
           }
         }
       }
@@ -17455,53 +17311,6 @@
         }
       }
     },
-    "Modification date unavailable" : {
-      "comment" : "Tooltip metadata shown when a file's modification date is unavailable.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Änderungsdatum nicht verfügbar"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fecha de modificación no disponible"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Date de modification indisponible"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Data di modifica non disponibile"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更日を取得できません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Дата изменения недоступна"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "修改日期不可用"
-          }
-        }
-      }
-    },
     "Modified" : {
       "localizations" : {
         "de" : {
@@ -17548,53 +17357,6 @@
         }
       },
       "comment" : "Date when a file or folder was last modified."
-    },
-    "Modified %@" : {
-      "comment" : "Tooltip metadata showing when a file was modified.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Geändert %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modificado %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modifié %@"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Modificato %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更日：%@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Изменено %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "修改时间 %@"
-          }
-        }
-      }
     },
     "More Actions" : {
       "comment" : "Accessibility label and help text for the Inspector action menu.",
@@ -23042,6 +22804,53 @@
         }
       }
     },
+    "Read-only snapshot" : {
+      "comment" : "Label for an imported snapshot under the path in the title bar.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Schreibgeschützter Snapshot"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instantánea de solo lectura"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Instantané en lecture seule"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Istantanea di sola lettura"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み取り専用スナップショット"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Снимок только для чтения"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只读快照"
+          }
+        }
+      }
+    },
     "Reading archive" : {
       "comment" : "Progress banner message while reading an imported archive.",
       "localizations" : {
@@ -26300,53 +26109,6 @@
         }
       }
     },
-    "Scanned" : {
-      "comment" : "Workspace metric label for allocated storage scanned.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gescannt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Analizado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Analysé"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Scansionato"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スキャンした容量"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Просканировано"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已扫描"
-          }
-        }
-      }
-    },
     "Scanned %@" : {
       "comment" : "Label showing when a scan was completed.",
       "localizations" : {
@@ -27900,6 +27662,53 @@
         }
       }
     },
+    "Show Contents" : {
+      "comment" : "Action that opens the file list below the disk map.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inhalt einblenden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar contenido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher le contenu"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra contenuto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内容の一覧を表示"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать содержимое"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示内容"
+          }
+        }
+      }
+    },
     "Show free space in volume scans" : {
       "localizations" : {
         "de" : {
@@ -28134,6 +27943,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "收起"
+          }
+        }
+      }
+    },
+    "Show More Folders" : {
+      "comment" : "Label for the menu that lists the folders left out of a long path.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere Ordner anzeigen"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar más carpetas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher plus de dossiers"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostra altre cartelle"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのフォルダを表示"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Показать другие папки"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示更多文件夹"
           }
         }
       }
@@ -29746,6 +29602,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "软件更新"
+          }
+        }
+      }
+    },
+    "Some contents couldn’t be read" : {
+      "comment" : "Disk map readout for a folder whose size is incomplete because part of it was unreadable during the scan.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einige Inhalte konnten nicht gelesen werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer parte del contenido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une partie du contenu n’a pas pu être lue"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile leggere parte del contenuto"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一部の内容を読み取れませんでした"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Часть содержимого не удалось прочитать"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分内容无法读取"
           }
         }
       }
@@ -33570,53 +33473,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更改过多，无法快速重新扫描。"
-          }
-        }
-      }
-    },
-    "Too small to show individually" : {
-      "comment" : "Chart detail explaining why grouped items are combined.",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zu klein für eine einzelne Anzeige"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Demasiado pequeño para mostrarlo individualmente"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Trop petit pour être affiché individuellement"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Troppo piccolo per essere mostrato singolarmente"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "小さいため個別に表示できません"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Слишком мало для отдельного отображения"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "太小，无法单独显示"
           }
         }
       }

@@ -60,7 +60,7 @@ struct TreemapFolderTile: View, Equatable {
     private func line(_ readout: DiskMapReadout, font: Font, nameWeight: Font.Weight, detail: String?) -> some View {
         let name = Text(readout.title).font(font.weight(nameWeight))
         let size = Text(readout.size).font(font).monospacedDigit()
-        let location = readout.location.map { Text("\($0) ›").font(font).foregroundStyle(.secondary) }
+        let location = readout.location.map { Text(verbatim: "\($0) ›").font(font).foregroundStyle(.secondary) }
         return ViewThatFits(in: .horizontal) {
             if let detail {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
