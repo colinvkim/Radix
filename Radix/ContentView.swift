@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 struct ContentView: View {
-    @State private var windowWidth: CGFloat = 0
+    /// Kept out of this view's own state, so resizing the window only updates the title.
+    @State private var titleSpace = WorkspaceTitleSpace()
     @State private var scanPanelSource = WindowAnchor.Source()
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,7 +52,7 @@ struct ContentView: View {
                 movingToTrashRootNodeIDs: appModel.movingToTrashRootNodeIDs,
                 startupDiskTarget: appModel.startupDiskTarget,
                 fullDiskAccessStatus: appModel.fullDiskAccessStatus,
-                windowWidth: windowWidth,
+                titleSpace: titleSpace,
                 closeScanComparison: {
                     appModel.closeScanComparison()
                 },
@@ -99,7 +100,7 @@ struct ContentView: View {
             )
                 .inspectorColumnWidth(min: 300, ideal: 330, max: 380)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { titleSpace.windowWidth = $0 }
         .onChange(of: appModel.workspaceTourSessionID) { _, sessionID in
             if sessionID != nil {
                 inspectorPreferenceBeforeTour = prefersInspectorPresented
@@ -670,7 +671,7 @@ private struct WorkspaceDetailView: View {
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
-    let windowWidth: CGFloat
+    let titleSpace: WorkspaceTitleSpace
     let closeScanComparison: () -> Void
     let comparisonRowActions: ScanComparisonRowActions
     let actions: WorkspaceActions
@@ -696,7 +697,7 @@ private struct WorkspaceDetailView: View {
                 movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
                 startupDiskTarget: startupDiskTarget,
                 fullDiskAccessStatus: fullDiskAccessStatus,
-                windowWidth: windowWidth,
+                titleSpace: titleSpace,
                 actions: actions
             )
         }

@@ -89,10 +89,8 @@ struct WorkspaceView: View {
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
-    let windowWidth: CGFloat
+    let titleSpace: WorkspaceTitleSpace
     let actions: WorkspaceActions
-
-    @State private var contentFrame = CGRect.zero
 
     var body: some View {
         Group {
@@ -136,7 +134,7 @@ struct WorkspaceView: View {
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { contentFrame = $0 }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { titleSpace.contentFrame = $0 }
         .overlay(alignment: .top) {
             if let folderRescanState = scanState.folderRescanState, !folderRescanState.isBackground {
                 FolderRescanProgressBanner(
@@ -314,21 +312,9 @@ private extension WorkspaceView {
             snapshot: snapshot,
             focusNode: focusNode,
             fullDiskAccessStatus: fullDiskAccessStatus,
-            maxWidth: titleMaxWidth,
+            space: titleSpace,
             actions: actions
         )
-    }
-
-    /// The toolbar gives its items as much room as they ask for, so the title has to know
-    /// where the map ends.
-    var titleMaxWidth: CGFloat {
-        let windowButtonsWidth: CGFloat = 130
-        let historyButtonsWidth: CGFloat = 96
-        // They sit above the inspector once it is open, but it takes up no room yet when it starts to.
-        let trailingButtonsWidth: CGFloat = 200
-        let start = max(contentFrame.minX, windowButtonsWidth) + historyButtonsWidth
-        let end = min(contentFrame.maxX - 12, windowWidth - trailingButtonsWidth)
-        return max(end - start, 160)
     }
 
     var visualizationModePicker: some View {

@@ -141,7 +141,11 @@ struct SunburstChartView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
+        // These don't depend on the size, so a resize doesn't format them again.
+        let folderReadout = self.folderReadout
+        let accessibilityValue = (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription
+
+        return GeometryReader { geometry in
             let baseChartFrame = chartFrame(in: geometry.size)
             let chartFrame = viewport.transform.frame(for: baseChartFrame)
             let layoutTaskID = SunburstLayoutTaskID(
@@ -432,10 +436,6 @@ struct SunburstChartView: View {
         case nil:
             break
         }
-    }
-
-    private var accessibilityValue: String {
-        (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription
     }
 
     private var accessibilityHint: String {

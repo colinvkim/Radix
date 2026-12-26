@@ -1,4 +1,38 @@
+import Combine
 import SwiftUI
+
+/// How much room the title has. The toolbar gives its items as much as they ask for, so the
+/// title has to know where the map ends.
+@MainActor
+final class WorkspaceTitleSpace: ObservableObject {
+    @Published private(set) var maxWidth: CGFloat = 160
+
+    var windowWidth: CGFloat = 0 {
+        didSet { update() }
+    }
+    var contentFrame = CGRect.zero {
+        didSet { update() }
+    }
+
+    private func update() {
+        let windowButtonsWidth: CGFloat = 130
+        let historyButtonsWidth: CGFloat = 96
+        // They sit above the inspector once it is open, but it takes up no room yet when it starts to.
+        let trailingButtonsWidth: CGFloat = 200
+        let start = max(contentFrame.minX, windowButtonsWidth) + historyButtonsWidth
+        let end = min(contentFrame.maxX - 12, windowWidth - trailingButtonsWidth)
+        let width = max(end - start, 160)
+        if width != maxWidth { maxWidth = width }
+    }
+}
+
+private struct WorkspaceTitleWidth: ViewModifier {
+    @ObservedObject var space: WorkspaceTitleSpace
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: space.maxWidth, alignment: .leading)
+    }
+}
 
 /// The window's title: the path from the scanned folder to the open one, and what to know about this scan.
 struct WorkspaceTitleView: View {
@@ -8,7 +42,7 @@ struct WorkspaceTitleView: View {
     let focusNode: FileNodeRecord
     let fullDiskAccessStatus: FullDiskAccessStatus
     /// Up to the edge of the map, so the path never runs into the inspector or the buttons.
-    let maxWidth: CGFloat
+    let space: WorkspaceTitleSpace
     let actions: WorkspaceActions
 
     var body: some View {
@@ -21,7 +55,7 @@ struct WorkspaceTitleView: View {
             )
         }
         .lineLimit(1)
-        .frame(maxWidth: maxWidth, alignment: .leading)
+        .modifier(WorkspaceTitleWidth(space: space))
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, 4)
     }

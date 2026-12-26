@@ -118,7 +118,11 @@ struct TreemapChartView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
+        // These don't depend on the size, so a resize doesn't format them again.
+        let folderReadout = self.folderReadout
+        let accessibilityValue = (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription
+
+        return GeometryReader { geometry in
             let tileLayout = TreemapFolderTileLayout(size: geometry.size)
             let baseChartFrame = tileLayout.content
             let _ = latestSize.value = baseChartFrame.size
@@ -241,7 +245,7 @@ struct TreemapChartView: View {
             }
             .chartViewportChrome(
                 accessibilityLabel: Text("Treemap disk usage chart"),
-                accessibilityValue: (hoveredItemReadout ?? selectedItemReadout ?? folderReadout).accessibilityDescription,
+                accessibilityValue: accessibilityValue,
                 accessibilityHint: Text(accessibilityHint),
                 transform: viewport.transform,
                 canAdjustViewport: canAdjustViewport,
