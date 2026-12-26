@@ -26,10 +26,10 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
     func updateNSView(_ view: AttachmentView, context: Context) {
         let previousSelectionID = context.coordinator.adapter.mapSelectionID
         context.coordinator.adapter = self
-        let revealsSelection = mapSelectionID != nil && mapSelectionID != previousSelectionID
+        if mapSelectionID != previousSelectionID { context.coordinator.unrevealedSelectionID = mapSelectionID }
         DispatchQueue.main.async { [weak coordinator = context.coordinator] in
             view.attach?()
-            coordinator?.updateLinkedRow(revealing: revealsSelection)
+            coordinator?.updateLinkedRow()
         }
     }
 
@@ -49,6 +49,9 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
 
     final class Coordinator: NSObject, NSGestureRecognizerDelegate, NSDraggingSource {
         var adapter: FileBrowserTableAdapter
+        /// A selection to scroll to once the table has its row. One that was made before the
+        /// table appeared counts too, such as with Show in File Browser.
+        var unrevealedSelectionID: FileNodeRecord.ID?
         private var laidOutContentContext: FileBrowserDisplayContext?
         private weak var table: NSTableView?
         private lazy var pan: NSPanGestureRecognizer = {
@@ -65,6 +68,7 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
 
         init(adapter: FileBrowserTableAdapter) {
             self.adapter = adapter
+            unrevealedSelectionID = adapter.mapSelectionID
             super.init()
         }
 
@@ -157,9 +161,10 @@ struct FileBrowserTableAdapter: NSViewRepresentable {
 
         /// Marks the row that holds what the map points at. This moves one view behind the
         /// rows, so pointing around the map never updates the table itself.
-        func updateLinkedRow(revealing: Bool = false) {
+        func updateLinkedRow() {
             guard let table else { return }
-            if revealing, let id = adapter.mapSelectionID, let row = adapter.presentation.row(for: id) {
+            if let id = unrevealedSelectionID, let row = adapter.presentation.row(for: id), row < table.numberOfRows {
+                unrevealedSelectionID = nil
                 table.scrollRowToVisible(row)
             }
 
