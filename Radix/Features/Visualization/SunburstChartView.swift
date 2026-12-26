@@ -320,10 +320,7 @@ struct SunburstChartView: View {
             }
             .onChange(of: chartModel.renderedLayoutVersion, initial: true) { _, _ in
                 guard !chartModel.renderedSegments.isEmpty else { return }
-                link.updateLegend(.sunburst(
-                    chartModel.renderedSegments,
-                    layoutID: chartModel.layoutReadiness.renderedLayoutID
-                ))
+                link.updateLegend(.sunburst(chartModel.renderedSegments))
             }
             .onChange(of: baseChartFrame) { _, nextFrame in
                 viewport.setTransform(viewport.transform.constrained(to: nextFrame))

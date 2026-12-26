@@ -19,7 +19,7 @@ struct DiskMapLinkTests {
     @Test
     func testLegendHasTheTokensOfTheDrawnSegments() throws {
         let segments = SunburstLayout.segments(in: store, rootID: "/root", depthLimit: 1)
-        let legend = DiskMapLegend.sunburst(segments, layoutID: "layout")
+        let legend = DiskMapLegend.sunburst(segments)
 
         #expect(legend.token(for: large.id) == segments.first { $0.nodeID == large.id }?.colorToken)
         // It is part of "Smaller Items", which has no color of its own.
@@ -34,14 +34,33 @@ struct DiskMapLinkTests {
         defer { observation.cancel() }
         let segments = SunburstLayout.segments(in: store, rootID: "/root", depthLimit: 1)
 
-        link.updateLegend(.sunburst(segments, layoutID: "layout"))
-        link.updateLegend(.sunburst(segments, layoutID: "layout"))
+        link.updateLegend(.sunburst(segments))
+        link.updateLegend(.sunburst(segments))
         link.setMapHover(large.id)
         link.setListHover(large.id)
 
         #expect(updates == 1)
         #expect(link.mapHover.value == large.id)
         #expect(link.listHover.value == large.id)
+    }
+
+    /// A larger treemap has room for items that were part of "Smaller Items".
+    @Test
+    func testResizingTheTreemapUpdatesTheLegend() throws {
+        let names = [("a", 9_000), ("b", 10), ("c", 8)]
+        let files = names.map { makeTestFileNode(id: "/root/\($0.0)", name: $0.0, size: Int64($0.1)) }
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: files)
+        let store = FileTreeStore(root: root, childrenByID: [root.id: files])
+        func segments(_ size: CGSize) throws -> [TreemapSegment] {
+            try TreemapLayout.segments(in: store, rootID: root.id, depthLimit: 1, size: size, cancellationCheck: {})
+        }
+        let link = DiskMapLink()
+
+        link.updateLegend(.treemap(try segments(CGSize(width: 300, height: 200))))
+        #expect(link.legend.token(for: "/root/b") == nil)
+
+        link.updateLegend(.treemap(try segments(CGSize(width: 3_000, height: 2_000))))
+        #expect(link.legend.token(for: "/root/b") != nil)
     }
 
     @Test

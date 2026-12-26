@@ -265,10 +265,7 @@ struct TreemapChartView: View {
             }
             .onChange(of: chartModel.renderedLayoutVersion, initial: true) { _, _ in
                 guard !chartModel.renderedSegments.isEmpty else { return }
-                link.updateLegend(.treemap(
-                    chartModel.renderedSegments,
-                    layoutID: chartModel.layoutReadiness.renderedLayoutID
-                ))
+                link.updateLegend(.treemap(chartModel.renderedSegments))
             }
             .onChange(of: baseChartFrame) { _, nextFrame in
                 viewport.setTransform(
