@@ -50,9 +50,10 @@ struct FileSystemChangeWatcherTests {
         let alias = root.appending(path: "alias", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let physicalPath = try #require(directory.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
         let buffer = FSEventChangeBuffer(targetURL: alias, sinceEventID: 10)
         let event = buffer.record(
-            path: directory.resolvingSymlinksInPath().appending(path: "new.dat").path,
+            path: physicalPath + "/new.dat",
             rawFlags: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile),
             eventID: 11
         )
