@@ -57,8 +57,11 @@ struct SharedAllocationOwnerAccumulatorTests {
 
         tree.withNode(at: index) { SharedAllocationIndex.append($0, at: index, summary: summary, to: &entries) }
 
-        #expect(entries.count == 51)
-        #expect(Set(entries).count == entries.count)
+        // Two identities can have the same key, so this compares keys instead of counting.
+        let keys = Set((1...UInt64(50)).map { SharedAllocationIndex.key(of: FileIdentity(device: 1, inode: $0)) })
+            .union([SharedAllocationIndex.key(of: clone)])
+        #expect(Set(entries.map { UInt32($0 >> 32) }) == keys)
+        #expect(entries.count == keys.count)
     }
 
     @Test
