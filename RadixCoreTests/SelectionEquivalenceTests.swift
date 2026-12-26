@@ -75,6 +75,19 @@ struct SelectionEquivalenceTests {
     }
 
     @Test
+    func testOneNodeIsSelectedWithOrWithoutItsFolderListed() {
+        let files = (0..<3).map { makeTestFileNode(id: "/root/\($0)", name: "\($0)", size: 1) }
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: files)
+        let tree = FileTreeStore(root: root, childrenByID: [root.id: files])
+
+        for listing in ["/root", nil] {
+            #expect(tree.selection(of: ["/root/1"], listing: listing).nodes.map(\.id) == ["/root/1"])
+            #expect(tree.selection(of: ["/missing"], listing: listing).nodes.isEmpty)
+            #expect(tree.selection(of: [], listing: listing).nodes.isEmpty)
+        }
+    }
+
+    @Test
     func testOverlapAndContainersMatchTheirDefinitions() {
         var generator = SplitMix(state: 5)
         for _ in 0..<300 {

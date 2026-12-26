@@ -1565,6 +1565,14 @@ nonisolated struct FileTreeStore: Sendable {
     nonisolated func selection(
         of nodeIDs: Set<String>, listing directoryID: String?
     ) -> FileTreeNodeSelection {
+        // One node has no order to look up among what can be a million others.
+        if nodeIDs.count <= 1 {
+            let index = nodeIDs.first.flatMap { nodeIndex(id: $0) }
+            return FileTreeNodeSelection(
+                nodes: index.flatMap { node(at: $0) }.map { [$0] } ?? [], isInDisplayOrder: true,
+                indices: index.map { [$0] } ?? [], treeContentID: contentID
+            )
+        }
         let selected = preparedNodeSet(for: nodeIDs).indices
         let directory = directoryID.flatMap { nodeIndex(id: $0) }
         var indices: [FileTreeNodeIndex] = []
