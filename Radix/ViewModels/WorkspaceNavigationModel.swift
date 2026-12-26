@@ -454,7 +454,7 @@ private extension WorkspaceNavigationState {
     }
 
     func firstSelectedID(in nodeIDs: Set<FileNodeRecord.ID>) -> FileNodeRecord.ID? {
-        guard !nodeIDs.isEmpty else { return nil }
+        guard nodeIDs.count > 1 else { return nodeIDs.first }
         return tableNodes.first(where: { nodeIDs.contains($0.id) })?.id ?? nodeIDs.min()
     }
 }
