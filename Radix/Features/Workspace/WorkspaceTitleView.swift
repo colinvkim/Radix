@@ -66,15 +66,12 @@ struct WorkspaceTitleView: View {
         return ViewThatFits(in: .horizontal) {
             ForEach(WorkspacePathLayout.collapsedAncestors(count: ancestors.count), id: \.self) { collapsed in
                 HStack(spacing: 5) {
-                    ForEach(Array(ancestors.enumerated()), id: \.element.id) { index, node in
-                        if !collapsed.contains(index) {
-                            WorkspacePathFolderButton(node: node) { actions.focusNode(node.id) }
-                            separator
-                        } else if index == collapsed.lowerBound {
-                            collapsedFoldersMenu(ancestors[collapsed])
-                            separator
-                        }
+                    folderButtons(ancestors[..<collapsed.lowerBound])
+                    if !collapsed.isEmpty {
+                        collapsedFoldersMenu(ancestors[collapsed])
+                        separator
                     }
+                    folderButtons(ancestors[collapsed.upperBound...])
 
                     currentFolderMenu
                 }
@@ -82,6 +79,13 @@ struct WorkspaceTitleView: View {
         }
         .font(.title3)
         .workspaceTourAnchor(.folderPath)
+    }
+
+    private func folderButtons(_ folders: ArraySlice<FileNodeRecord>) -> some View {
+        ForEach(folders) { node in
+            WorkspacePathFolderButton(node: node) { actions.focusNode(node.id) }
+            separator
+        }
     }
 
     private var separator: some View {
