@@ -323,7 +323,7 @@ private struct TreemapChartRenderState {
 
     func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> TreemapSegment? {
         if let segment = layout.segment(nodeID: nodeID) { return segment }
-        return treeStore.parentID(of: nodeID).flatMap {
+        return treeStore.displayedParentID(of: nodeID).flatMap {
             layout.segment(id: TreemapSegment.groupID(inFolder: $0))
         }
     }

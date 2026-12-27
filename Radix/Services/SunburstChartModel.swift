@@ -284,7 +284,6 @@ private struct SunburstChartRenderState {
     var hoveredSegmentID: SunburstSegment.ID?
     var isHoveringListItem = false
     let version: Int
-    private let groupedSegment: SunburstSegment?
 
     private let segmentIndex: SunburstSegmentIndex
     private let hitTestIndex: SunburstHitTestIndex
@@ -303,7 +302,6 @@ private struct SunburstChartRenderState {
         let segmentIndex = segmentIndex ?? SunburstSegmentIndex(segments: segments)
         self.segmentIndex = segmentIndex
         hitTestIndex = SunburstHitTestIndex(segmentIndex: segmentIndex)
-        groupedSegment = segmentIndex.segments(atDepth: 0).first(where: \.isAggregate)
     }
 
     func segment(nodeID: String) -> SunburstSegment? {
@@ -312,9 +310,7 @@ private struct SunburstChartRenderState {
 
     func segment(forListItem nodeID: String, in treeStore: DiskMapTreeStore) -> SunburstSegment? {
         if let segment = segmentIndex.segment(nodeID: nodeID) { return segment }
-        guard let groupedSegment,
-              treeStore.isChild(nodeID, of: groupedSegment.containerNodeID) else { return nil }
-        return groupedSegment
+        return treeStore.displayedParentID(of: nodeID).flatMap(segmentIndex.group(inFolder:))
     }
 
     var hoveredSegment: SunburstSegment? {

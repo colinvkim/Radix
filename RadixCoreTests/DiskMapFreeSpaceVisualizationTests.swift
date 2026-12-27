@@ -97,6 +97,56 @@ struct DiskMapFreeSpaceVisualizationTests {
         }
     }
 
+    /// Contents that add up to more than the space in use would shrink the free space.
+    @Test(arguments: [(100_000_000, false), (1_000_000_000_000, true)] as [(Int64, Bool)])
+    func testFreeSpaceIsLeftOutWhenTheContentsWouldDistortIt(totalCapacity: Int64, showsFreeSpace: Bool) {
+        let available = totalCapacity * 4 / 10
+        let overlap: Int64 = 20_000_000
+        let file = makeTestFileNode(id: "/volume/a.bin", name: "a.bin", size: totalCapacity - available + overlap)
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [file])
+        let snapshot = makeSnapshot(
+            store: FileTreeStore(root: root, childrenByID: [root.id: [file]]),
+            capacity: VolumeCapacitySnapshot(totalCapacity: totalCapacity, availableCapacity: available)
+        )
+        let input = DiskMapFreeSpaceVisualization.input(snapshot: snapshot, focusNode: root, showFreeSpace: true)
+
+        #expect((input.treeStore.freeSpaceNode != nil) == showsFreeSpace)
+    }
+
+    /// Space that no item accounts for is not one of the "Smaller Items", which highlight for
+    /// the volume's own small items.
+    @Test
+    func testSmallerItemsOfAVolumeAreItsOwn() async throws {
+        let large = makeTestFileNode(id: "/volume/large", name: "large", size: 499_950_000_000)
+        let small = (0..<1_000).map {
+            makeTestFileNode(id: "/volume/small\($0)", name: "small\($0)", size: 100_000_000)
+        }
+        let root = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [large] + small)
+        let snapshot = makeSnapshot(
+            store: FileTreeStore(root: root, childrenByID: [root.id: [large] + small]),
+            capacity: VolumeCapacitySnapshot(totalCapacity: 1_000_000_000_000, availableCapacity: 400_000_000_000)
+        )
+        let input = DiskMapFreeSpaceVisualization.input(snapshot: snapshot, focusNode: root, showFreeSpace: true)
+        let rootID = input.rootNode.id
+        let sunburst = SunburstChartModel()
+        _ = await sunburst.loadLayout(treeStore: input.treeStore, rootID: rootID, depthLimit: 1, layoutID: "layout")
+        let treemap = TreemapChartModel()
+        _ = await treemap.loadLayout(
+            treeStore: input.treeStore, rootID: rootID, depthLimit: 1,
+            size: CGSize(width: 600, height: 400), layoutID: "layout"
+        )
+
+        sunburst.setHoveredListItem(small[0].id, in: input.treeStore)
+        treemap.setHoveredListItem(small[0].id, in: input.treeStore)
+        let ring = try #require(sunburst.hoveredSegment)
+        let tile = try #require(treemap.hoveredSegment)
+        #expect(ring.isAggregate && tile.isAggregate)
+        #expect([ring.groupedItemCount, tile.groupedItemCount] == [1_000, 1_000])
+        #expect([ring.totalSize, tile.totalSize] == [100_000_000_000, 100_000_000_000])
+        #expect(sunburst.renderedSegments.contains { DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID($0.nodeID) })
+        #expect(treemap.renderedSegments.contains { DiskMapFreeSpaceVisualization.isUnlistedSpaceNodeID($0.nodeID) })
+    }
+
     @Test
     func testUnlistedSpaceHasNoColorAndCannotBeSelected() throws {
         let used = makeTestFileNode(id: "/volume/used.bin", name: "used.bin", size: 10)

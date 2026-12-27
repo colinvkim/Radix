@@ -237,7 +237,7 @@ nonisolated enum SunburstLayout {
             cancellationCheck: cancellationCheck
         ) { child in
             totalAngle * (Double(max(child.allocatedSize, 1)) / max(denominator, 1)) < minimumAngle
-                && !DiskMapFreeSpaceVisualization.isFreeSpace(child)
+                && !DiskMapFreeSpaceVisualization.isCapacity(child)
         }
         var entries = visible.map(entry(for:))
         if let grouped {
@@ -368,6 +368,7 @@ nonisolated final class SunburstSegmentIndex: Sendable {
     private let segmentsByDepth: [Int: [SunburstSegment]]
     private let segmentByID: [SunburstSegment.ID: SunburstSegment]
     private let nodeEntryByID: [String: NodeEntry]
+    private let groupByFolderID: [String: SunburstSegment]
 
     nonisolated init(segments: [SunburstSegment]) {
         var segmentsByDepth: [Int: [SunburstSegment]] = [:]
@@ -375,9 +376,11 @@ nonisolated final class SunburstSegmentIndex: Sendable {
         segmentByID.reserveCapacity(segments.count)
         var nodeEntryByID: [String: NodeEntry] = [:]
         nodeEntryByID.reserveCapacity(segments.count)
+        var groupByFolderID: [String: SunburstSegment] = [:]
         for (index, segment) in segments.enumerated() {
             segmentsByDepth[segment.depth, default: []].append(segment)
             segmentByID[segment.id] = segment
+            if segment.isAggregate { groupByFolderID[segment.containerNodeID] = segment }
             if let nodeID = segment.nodeID {
                 nodeEntryByID[nodeID] = NodeEntry(
                     segment: segment,
@@ -391,6 +394,12 @@ nonisolated final class SunburstSegmentIndex: Sendable {
         self.segmentsByDepth = segmentsByDepth
         self.segmentByID = segmentByID
         self.nodeEntryByID = nodeEntryByID
+        self.groupByFolderID = groupByFolderID
+    }
+
+    /// The folder's items that are too small to draw on their own.
+    nonisolated func group(inFolder folderID: String) -> SunburstSegment? {
+        groupByFolderID[folderID]
     }
 
     nonisolated func segments(atDepth depth: Int) -> [SunburstSegment] {

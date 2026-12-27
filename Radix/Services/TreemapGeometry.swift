@@ -207,7 +207,7 @@ nonisolated enum TreemapLayout {
             cancellationCheck: cancellationCheck
         ) { child in
             availableArea * CGFloat(Double(max(child.allocatedSize, 1)) / max(totalWeight, 1)) < minimumTileArea
-                && !DiskMapFreeSpaceVisualization.isFreeSpace(child)
+                && !DiskMapFreeSpaceVisualization.isCapacity(child)
         }
         var entries = visible.map(Entry.init(node:))
         if let grouped {

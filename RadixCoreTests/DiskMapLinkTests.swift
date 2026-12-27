@@ -82,7 +82,7 @@ struct DiskMapLinkTests {
 
     /// Search results can be inside a folder whose own small items are grouped.
     @Test
-    func testListItemTooSmallForATileHighlightsTheGroupOfItsFolder() async throws {
+    func testListItemInAFolderHighlightsTheGroupOfItsFolder() async throws {
         let folderChildren = [
             makeTestFileNode(id: "/root/folder/large", name: "large", size: 9_000),
             makeTestFileNode(id: "/root/folder/small", name: "small", size: 1),
@@ -107,6 +107,12 @@ struct DiskMapLinkTests {
         model.setHoveredListItem("/root/folder/small", in: treeStore)
         #expect(model.hoveredSegment?.isAggregate == true)
         #expect(model.hoveredSegment?.containerNodeID == folder.id)
+
+        let sunburst = SunburstChartModel()
+        _ = await sunburst.loadLayout(treeStore: treeStore, rootID: root.id, depthLimit: 2, layoutID: "layout")
+        sunburst.setHoveredListItem("/root/folder/small", in: treeStore)
+        #expect(sunburst.hoveredSegment?.isAggregate == true)
+        #expect(sunburst.hoveredSegment?.containerNodeID == folder.id)
 
         model.setHoveredListItem(large.id, in: treeStore)
         #expect(model.hoveredSegment?.nodeID == large.id)

@@ -120,6 +120,13 @@ nonisolated struct DiskMapTreeStore: DiskMapTreeReading {
         return base.parentID(of: id)
     }
 
+    /// The parent that `children(of:)` lists the item under.
+    func displayedParentID(of id: String) -> String? {
+        guard let parentID = base.parentID(of: id) else { return nil }
+        guard let volumeCapacityOverlay, parentID == base.rootID else { return parentID }
+        return volumeCapacityOverlay.visualRootID
+    }
+
     /// Whether `children(of:)` lists the item under this parent.
     func isChild(_ id: String, of parentID: String) -> Bool {
         guard let actualParentID = base.parentID(of: id) else { return false }
@@ -210,7 +217,8 @@ enum DiskMapFreeSpaceVisualization {
               focusNode.id == snapshot.root.id,
               let capacity = snapshot.volumeCapacity,
               capacity.availableCapacity > 0,
-              snapshot.overlappingAllocatedBytes == nil else {
+              snapshot.overlappingAllocatedBytes == nil,
+              hasRoomForContents(of: snapshot.root, in: capacity) else {
             return DiskMapVisualizationInput(
                 rootNode: focusNode,
                 treeStore: DiskMapTreeStore(snapshot.treeStore),
@@ -257,6 +265,14 @@ enum DiskMapFreeSpaceVisualization {
         )
     }
 
+    /// The contents can add up to slightly more than the volume says is in use. Nobody sees that on
+    /// a large volume, but on a small one it would shrink the free space.
+    private nonisolated static func hasRoomForContents(
+        of root: FileNodeRecord, in capacity: VolumeCapacitySnapshot
+    ) -> Bool {
+        root.allocatedSize - capacity.usedCapacity <= capacity.totalCapacity / 100
+    }
+
     nonisolated static func isFreeSpaceNodeID(_ nodeID: String?) -> Bool {
         nodeID?.hasSuffix(freeSpaceSuffix) == true
     }
@@ -272,6 +288,11 @@ enum DiskMapFreeSpaceVisualization {
 
     nonisolated static func isFreeSpace(_ node: FileNodeRecord) -> Bool {
         node.isSynthetic && isFreeSpaceNodeID(node.id)
+    }
+
+    /// Whether this is space of the volume beside its contents, which never counts as an item.
+    nonisolated static func isCapacity(_ node: FileNodeRecord) -> Bool {
+        node.isSynthetic && isCapacityNodeID(node.id)
     }
 
     private nonisolated static func visualRootID(for rootID: String) -> String {
