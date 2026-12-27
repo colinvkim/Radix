@@ -8,6 +8,26 @@ extension View {
     }
 }
 
+/// Holds a floating surface that comes and goes. From macOS 26 its glass forms and dissolves,
+/// which takes a glass container and no other transition: a fade would hide it.
+struct FloatingSurfacePresence<Content: View>: View {
+    static var duration: Double {
+        if #available(macOS 26.0, *) { 0.2 } else { 0.12 }
+    }
+
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer {
+                content.glassEffectTransition(.materialize)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 private struct FloatingSurfaceModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     let isInteractive: Bool

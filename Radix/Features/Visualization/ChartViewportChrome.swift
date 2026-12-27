@@ -33,10 +33,11 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
                 hoverCard
             }
             .overlay(alignment: .bottomTrailing) {
-                if canAdjustViewport, transform.isZoomed || isPointerInside {
-                    ChartViewportControls(transform: transform, onAction: performViewportAction)
-                        .padding(14)
-                        .transition(.opacity)
+                FloatingSurfacePresence {
+                    if canAdjustViewport, transform.isZoomed || isPointerInside {
+                        ChartViewportControls(transform: transform, onAction: performViewportAction)
+                            .padding(14)
+                    }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -47,7 +48,7 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
                 }
             }
             .onHover { isInside in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isPointerInside = isInside }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: FloatingSurfacePresence<EmptyView>.duration)) { isPointerInside = isInside }
             }
             .focusedSceneValue(\.chartViewportAction, performViewportAction)
     }
