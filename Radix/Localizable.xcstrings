@@ -35660,6 +35660,53 @@
         }
       }
     },
+    "Zoom In (or pinch, or Command-scroll)" : {
+      "comment" : "Tooltip of the button that zooms into the disk map. It also names the trackpad gesture and the mouse shortcut.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vergrößern (oder Finger auseinanderziehen oder bei gedrückter Befehlstaste scrollen)"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acercar (o separa los dedos, o desplázate con Comando pulsado)"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom avant (ou écartez les doigts, ou faites défiler avec Commande)"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ingrandisci (o allontana le dita, o scorri tenendo premuto Comando)"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拡大（ピンチアウト、またはCommandキーを押しながらスクロールでも可）"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приблизить (или разведите пальцы, или прокрутите, удерживая Command)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大（也可双指张开，或按住 Command 键滚动）"
+          }
+        }
+      }
+    },
     "Zoom into a directory with contents to populate this table." : {
       "localizations" : {
         "de" : {

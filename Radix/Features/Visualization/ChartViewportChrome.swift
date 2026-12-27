@@ -10,6 +10,8 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
     let retryLayout: () -> Void
     let performViewportAction: (ChartViewportAction) -> Void
     let hoverCard: HoverCard
+    @State private var isPointerInside = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content
@@ -31,7 +33,7 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
                 hoverCard
             }
             .overlay(alignment: .bottomTrailing) {
-                if canAdjustViewport, transform.isZoomed {
+                if canAdjustViewport, transform.isZoomed || isPointerInside {
                     ChartViewportControls(transform: transform, onAction: performViewportAction)
                         .padding(14)
                         .transition(.opacity)
@@ -43,6 +45,9 @@ struct ChartViewportChrome<HoverCard: View>: ViewModifier {
                         .padding(18)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
+            }
+            .onHover { isInside in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { isPointerInside = isInside }
             }
             .focusedSceneValue(\.chartViewportAction, performViewportAction)
     }
