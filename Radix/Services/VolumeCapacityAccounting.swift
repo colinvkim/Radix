@@ -86,7 +86,7 @@ nonisolated enum VolumeCapacityAccounting {
         let unattributedNode = FileNodeRecord(
             id: existingRemainder?.id ?? root.id + "\0" + unattributedSuffix,
             url: target.url,
-            name: hasActiveExclusions ? excludedRemainderName : "System & Unattributed",
+            name: remainderName(hasActiveExclusions: hasActiveExclusions),
             isDirectory: false,
             isSymbolicLink: false,
             allocatedSize: missingBytes,
@@ -133,6 +133,10 @@ nonisolated enum VolumeCapacityAccounting {
             removing: existingRemainder,
             adding: unattributedNode
         )
+    }
+
+    static func remainderName(hasActiveExclusions: Bool) -> String {
+        hasActiveExclusions ? excludedRemainderName : "System & Unattributed"
     }
 
     static func hasActiveExclusions(in treeStore: FileTreeStore) -> Bool {
@@ -212,7 +216,7 @@ nonisolated enum VolumeCapacityAccounting {
     ) -> FileNodeRecord {
         FileNodeRecord.directory(
             id: root.id,
-            url: root.url,
+            url: root.explicitURL,
             name: root.name,
             children: children,
             lastModified: root.lastModified,

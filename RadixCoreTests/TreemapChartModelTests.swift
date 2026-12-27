@@ -535,7 +535,7 @@ struct TreemapChartModelTests {
     @Test
     func testSameSemanticLayoutCancellationPreservesResolvedRender() async {
         let service = ControllableTreemapLayoutService(resumesOnCancellation: true)
-        let model = TreemapChartModel(layoutService: service)
+        let model = TreemapChartModel(layoutService: service, sleep: { _ in })
         let store = makeTreemapStore()
 
         let initialTask = Task {
@@ -573,6 +573,240 @@ struct TreemapChartModelTests {
         #expect(model.layoutReadiness.failure == nil)
         #expect(!(model.layoutReadiness.isPending))
     }
+
+    @Test
+    func testResizeSupersededBeforeSettlingNeverStartsALayout() async {
+        let service = ControllableTreemapLayoutService()
+        let (sleeps, sleepStarted) = AsyncStream.makeStream(of: Void.self)
+        let model = TreemapChartModel(layoutService: service, sleep: { _ in
+            sleepStarted.yield()
+            try await Task.sleep(for: .seconds(3600))
+        })
+        let store = makeTreemapStore()
+        func load(width: CGFloat) -> Task<Bool, Never> {
+            Task {
+                await model.loadLayout(
+                    treeStore: store,
+                    rootID: store.rootID,
+                    depthLimit: 1,
+                    size: CGSize(width: width, height: 300),
+                    layoutID: "layout"
+                )
+            }
+        }
+
+        let initial = load(width: 600)
+        await service.waitForIssuedRequestCount(1)
+        #expect(await service.completeRequest(id: 0, with: [makeTreemapSegment(id: "initial")]))
+        #expect(await initial.value)
+
+        let resize = load(width: 800)
+        for await _ in sleeps { break }
+        #expect(!model.layoutReadiness.isPending)
+        resize.cancel()
+
+        #expect(await !resize.value)
+        #expect(await service.issuedRequestCount == 1)
+        #expect(model.renderedSegments.map(\.id) == ["initial"])
+        #expect(model.layoutReadiness.renderedLayoutID == "layout")
+    }
+
+    @Test
+    func testOnlyResizesWaitToSettle() async {
+        var sleepCount = 0
+        let model = TreemapChartModel(
+            layoutService: ImmediateTreemapLayoutService(segments: [makeTreemapSegment(id: "node")]),
+            sleep: { _ in sleepCount += 1 }
+        )
+        let store = makeTreemapStore()
+        for (layoutID, width, expectedSleepCount) in [("root", 600.0, 0), ("folder", 600, 0), ("folder", 800, 1)] {
+            #expect(await model.loadLayout(
+                treeStore: store,
+                rootID: store.rootID,
+                depthLimit: 1,
+                size: CGSize(width: width, height: 300),
+                layoutID: layoutID
+            ))
+            #expect(sleepCount == expectedSleepCount)
+        }
+    }
+
+    @Test
+    func testQuickLayoutIsReadyBeforeTheFrameEnds() async {
+        var size = CGSize(width: 600, height: 300)
+        let service = ImmediateSizeTreemapLayoutService()
+        var versionDuringWait: Int?
+        var model: TreemapChartModel!
+        model = TreemapChartModel(layoutService: service, sleep: { _ in
+            // Nothing waited for the background, and the chart still grows in this frame.
+            versionDuringWait = versionDuringWait ?? model.renderedLayoutVersion
+            size.height = 400
+        })
+        let store = makeTreemapStore()
+
+        #expect(await model.loadLayout(
+            treeStore: store, rootID: store.rootID, depthLimit: 1, size: size, layoutID: "layout"
+        ))
+        #expect(versionDuringWait == 1)
+        #expect(await service.backgroundSizes == [CGSize(width: 600, height: 400)])
+        #expect(model.layoutReadiness.renderedLayoutID == "layout")
+        #expect(!model.layoutReadiness.isPending)
+    }
+
+    @Test
+    func testImmediateLayoutGivesUpAtItsTimeLimit() {
+        let quick = ImmediateChartLayout.run(timeLimit: .seconds(60)) { check in
+            try check()
+            return 1
+        }
+        let slow = ImmediateChartLayout.run(timeLimit: .zero) { check in
+            try check()
+            return 1
+        }
+        #expect(quick == 1)
+        #expect(slow == nil)
+    }
+
+    @Test
+    func testLayoutEndsAtTheLastSizeWithoutAnotherLoad() async {
+        let service = SizeRecordingTreemapLayoutService()
+        var size = CGSize(width: 600, height: 300)
+        // The chart grows during the wait, then again once the first layout is under way.
+        var sizesDuringWaits = [CGSize(width: 800, height: 300), CGSize(width: 800, height: 400)]
+        let model = TreemapChartModel(layoutService: service, sleep: { _ in
+            if !sizesDuringWaits.isEmpty { size = sizesDuringWaits.removeFirst() }
+        })
+        let store = makeTreemapStore()
+        func load() async -> Bool {
+            await model.loadLayout(
+                treeStore: store,
+                rootID: store.rootID,
+                depthLimit: 1,
+                size: size,
+                layoutID: "layout"
+            )
+        }
+
+        #expect(await load())
+        await service.setOnLayout { @MainActor in
+            if size.height == 300 { size.height = 350 }
+        }
+        #expect(await load())
+        #expect(await service.sizes == [
+            CGSize(width: 600, height: 300),
+            CGSize(width: 800, height: 300),
+            CGSize(width: 800, height: 400)
+        ])
+    }
+
+    @Test
+    func testTilesFollowAResizeThatKeepsGoing() async {
+        let service = ControllableTreemapLayoutService(resumesOnCancellation: true)
+        let start = ContinuousClock.now
+        var time = start
+        var delays: [Duration] = []
+        let (sleeps, sleepStarted) = AsyncStream.makeStream(of: Void.self)
+        var sleepIterator = sleeps.makeAsyncIterator()
+        var waitsUntilCancelled = true
+        let model = TreemapChartModel(
+            layoutService: service,
+            sleep: { delay in
+                delays.append(delay)
+                sleepStarted.yield()
+                if waitsUntilCancelled { try await Task.sleep(for: .seconds(3600)) }
+            },
+            now: { time }
+        )
+        let store = makeTreemapStore()
+        func load(width: CGFloat) -> Task<Bool, Never> {
+            Task {
+                await model.loadLayout(
+                    treeStore: store,
+                    rootID: store.rootID,
+                    depthLimit: 1,
+                    size: CGSize(width: width, height: 300),
+                    layoutID: "layout"
+                )
+            }
+        }
+
+        let initial = load(width: 600)
+        await service.waitForIssuedRequestCount(1)
+        #expect(await service.completeRequest(id: 0, with: [makeTreemapSegment(id: "initial")]))
+        #expect(await initial.value)
+
+        // Each size replaces the one before it until the tiles have stretched long enough.
+        for (milliseconds, width) in [(0, 624.0), (100, 648), (200, 672)] {
+            time = start + .milliseconds(milliseconds)
+            let resize = load(width: width)
+            _ = await sleepIterator.next()
+            resize.cancel()
+            #expect(await !resize.value)
+        }
+        #expect(await service.issuedRequestCount == 1)
+
+        waitsUntilCancelled = false
+        time = start + .milliseconds(240)
+        let refresh = load(width: 696)
+        await service.waitForIssuedRequestCount(2)
+        #expect(delays == [.milliseconds(120), .milliseconds(120), .milliseconds(50), .milliseconds(10)])
+
+        // The next size doesn't stop the layout, and the wait starts over.
+        refresh.cancel()
+        waitsUntilCancelled = true
+        time = start + .milliseconds(260)
+        let next = load(width: 720)
+        while delays.count < 5 { _ = await sleepIterator.next() }
+        #expect(await service.completeRequest(id: 1, with: [makeTreemapSegment(id: "refreshed")]))
+        #expect(await refresh.value)
+        #expect(model.renderedSegments.map(\.id) == ["refreshed"])
+        #expect(delays.last == .milliseconds(120))
+        next.cancel()
+        #expect(await !next.value)
+    }
+}
+
+private actor SizeRecordingTreemapLayoutService: TreemapLayouting {
+    private(set) var sizes: [CGSize] = []
+    private var onLayout: @Sendable () async -> Void = {}
+
+    func setOnLayout(_ action: @escaping @Sendable () async -> Void) {
+        onLayout = action
+    }
+
+    func layout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) async throws -> TreemapChartLayout {
+        sizes.append(size)
+        await onLayout()
+        return try TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
+    }
+}
+
+private actor ImmediateSizeTreemapLayoutService: TreemapLayouting {
+    private(set) var backgroundSizes: [CGSize] = []
+
+    nonisolated func immediateLayout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) -> TreemapChartLayout? {
+        try? TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
+    }
+
+    func layout(
+        in treeStore: DiskMapTreeStore,
+        rootID: String,
+        depthLimit: Int,
+        size: CGSize
+    ) async throws -> TreemapChartLayout {
+        backgroundSizes.append(size)
+        return try TreemapChartLayout(segments: [makeTreemapSegment(id: "node")])
+    }
 }
 
 private actor ImmediateTreemapLayoutService: TreemapLayouting {
@@ -604,7 +838,7 @@ private actor ControllableTreemapLayoutService: TreemapLayouting {
     }
 
     private let resumesOnCancellation: Bool
-    private var issuedRequestCount = 0
+    private(set) var issuedRequestCount = 0
     private var continuations: [Int: CheckedContinuation<[TreemapSegment], Error>] = [:]
     private var cancelledRequestIDs: Set<Int> = []
     private var waiters: [Waiter] = []

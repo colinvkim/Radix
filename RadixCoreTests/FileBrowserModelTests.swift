@@ -1154,11 +1154,11 @@ struct FileBrowserModelTests {
         let repeated = try await resultIDs()
         #expect(repeated == baseline)
 
-        await service.pruneIndexes(keeping: snapshotID)
+        await service.pruneIndexes(keeping: store)
         let retained = try await resultIDs()
         #expect(retained == baseline)
 
-        await service.pruneIndexes(keeping: UUID())
+        await service.pruneIndexes(keeping: FileTreeStore(root: root))
         let rebuiltAfterSnapshotPrune = try await resultIDs()
         #expect(rebuiltAfterSnapshotPrune == baseline)
 
@@ -1865,7 +1865,7 @@ private actor DelayedFileSearchService: FileSearching {
         ))
     }
 
-    func pruneIndexes(keeping snapshotID: UUID?) async {}
+    func pruneIndexes(keeping treeStore: FileTreeStore?) async {}
 
     func releaseDelayedResults() async throws {
         let expected = completedCancellationStates.count + delayedContinuations.count

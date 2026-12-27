@@ -995,3 +995,11 @@ private enum GoldenArchives {
         ],
     ]
 }
+
+private extension ScanArchiveFrameEncoder {
+    mutating func append(_ node: FileNodeRecord, childCount: Int, isRoot: Bool, parentPrefix: [UInt8]?) {
+        withUnsafePointer(to: node) {
+            append($0, childCount: childCount, isRoot: isRoot, parentPrefix: parentPrefix)
+        }
+    }
+}

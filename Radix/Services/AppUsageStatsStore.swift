@@ -129,8 +129,7 @@ nonisolated struct AppUsageStats: Codable, Equatable, Sendable {
         var count = 0
         var stack = [rootIndex]
         while let index = stack.popLast() {
-            guard let currentNode = fileTreeStore.node(at: index) else { continue }
-            if currentNode.isDirectory {
+            if fileTreeStore.withNode(at: index, { $0.pointee.isDirectory }) == true {
                 count = ScanIntegerMath.addingClamped(count, 1)
             }
             stack.append(contentsOf: fileTreeStore.childIndices(of: index))

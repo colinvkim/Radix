@@ -4,14 +4,14 @@ nonisolated enum CancellableSort {
     static func sort<Element>(
         _ elements: inout [Element],
         cancellationCheck: () throws -> Void,
-        by areInIncreasingOrder: (Element, Element) -> Bool
+        by areInIncreasingOrder: (Element, Element) throws -> Bool
     ) rethrows {
         try cancellationCheck()
         var comparisons = 0
         try elements.sort { lhs, rhs in
             if comparisons.isMultiple(of: 256) { try cancellationCheck() }
             comparisons += 1
-            return areInIncreasingOrder(lhs, rhs)
+            return try areInIncreasingOrder(lhs, rhs)
         }
         try cancellationCheck()
     }

@@ -12,8 +12,8 @@ Steps run in background mode unless labeled **[foreground]**, which needs the us
 
 ## Features
 
-- [Scan a folder](./scan-folder.md): open panel, toolbar, File menu, sidebar Smart Locations, Recent Scans; header totals.
-- [Disk map and navigation](./disk-map-navigation.md): sunburst/treemap, table and chart selection, inspector, opening folders, breadcrumb, Back/Forward, Go to Path.
+- [Scan a folder](./scan-folder.md): open panel, toolbar, File menu, sidebar Smart Locations, Recent Scans; totals.
+- [Disk map and navigation](./disk-map-navigation.md): sunburst/treemap, table and chart selection, inspector, opening folders, path in the title, Back/Forward, Go to Path.
 - [Search and filters](./search-and-filter.md): current-contents and entire-scan search, kind/size filters, clear.
 - [Discard Pile and Move to Trash](./discard-pile-trash.md): mark, review, unmark, trash with confirmation, disk side effect.
 - [Snapshot export and import](./snapshot-export-import.md): export `.radixscan`, open from Finder or the File menu, read-only mode.

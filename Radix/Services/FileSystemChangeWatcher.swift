@@ -28,7 +28,6 @@ nonisolated struct DarwinFileSystemChangeWatcher: FileSystemChangeWatching {
         since checkpoint: ScanIncrementalCheckpoint?
     ) -> AsyncThrowingStream<[FileSystemEventRecord], Error> {
         do {
-            let targetURL = targetURL.standardizedFileURL
             let volume = try DarwinFileSystemEventHistoryProvider.volumeContext(for: targetURL)
             let currentEventID = FSEventsGetCurrentEventId()
             guard currentEventID > 0 else {
@@ -138,8 +137,17 @@ nonisolated final class FSEventChangeBuffer: @unchecked Sendable {
     private var continuation: CheckedContinuation<[FileSystemEventRecord]?, Never>?
 
     init(targetURL: URL, sinceEventID: UInt64, eventLimit: Int = defaultEventLimit) {
-        self.targetPath = targetURL.standardizedFileURL.path
-        self.resolvedTargetPath = targetURL.resolvingSymlinksInPath().path
+        // Events have to use the paths of the scan, and those of a folder in it can start with
+        // `/private`, which standardizing removes. So does resolving symbolic links with
+        // Foundation, but `/private/tmp` is what events call `/tmp`.
+        let targetPath = targetURL.path
+        self.targetPath = targetPath
+        if let resolvedPath = realpath(targetPath, nil) {
+            self.resolvedTargetPath = String(cString: resolvedPath)
+            free(resolvedPath)
+        } else {
+            self.resolvedTargetPath = targetPath
+        }
         self.sinceEventID = sinceEventID
         self.eventLimit = max(eventLimit, 1)
     }
@@ -159,8 +167,12 @@ nonisolated final class FSEventChangeBuffer: @unchecked Sendable {
                 path = visiblePath
             }
         }
-        if targetPath != resolvedTargetPath, Self.contains(path, under: resolvedTargetPath) {
-            path = targetPath + path.dropFirst(resolvedTargetPath.count)
+        if targetPath != resolvedTargetPath {
+            if path == resolvedTargetPath {
+                path = targetPath
+            } else if let remainder = FilePathContainment.remainder(of: path, below: resolvedTargetPath) {
+                path = targetPath + "/" + remainder
+            }
         }
         guard Self.contains(path, under: targetPath) else {
             // Dropped-event notifications can name a broader ancestor than the
@@ -228,6 +240,6 @@ nonisolated final class FSEventChangeBuffer: @unchecked Sendable {
     }
 
     private static func contains(_ path: String, under root: String) -> Bool {
-        root == "/" || path == root || path.hasPrefix(root + "/")
+        root == "/" || path == root || FilePathContainment.remainder(of: path, below: root) != nil
     }
 }

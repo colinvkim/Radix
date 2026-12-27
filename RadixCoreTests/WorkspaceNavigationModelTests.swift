@@ -592,6 +592,19 @@ struct WorkspaceNavigationModelTests {
     }
 
     @Test
+    func testOtherSelectedItemRemainsWhenTheMainOneDisappears() throws {
+        let fixture = makeNavigationFixture()
+        let model = makeConfiguredNavigationModel(fixture: fixture)
+        model.select(nodeIDs: [fixture.docs.id, fixture.rootFile.id], primaryNodeID: fixture.docs.id)
+
+        model.updateScanContext(
+            snapshot: try #require(try fixture.snapshot.removingNodes(ids: [fixture.docs.id], cancellationCheck: {})))
+
+        #expect(model.selectedNodeID == fixture.rootFile.id)
+        #expect(model.selectedNodeIDs == [fixture.rootFile.id])
+    }
+
+    @Test
     func testUnchangedScanContextDoesNotRepublish() {
         let fixture = makeNavigationFixture()
         let model = makeConfiguredNavigationModel(fixture: fixture)

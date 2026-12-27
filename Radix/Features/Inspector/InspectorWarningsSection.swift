@@ -1,10 +1,15 @@
 import SwiftUI
 
-struct InspectorWarningsSection: View {
+struct InspectorWarningsSection: View, Equatable {
     let selectionName: String
     let warnings: [ScanWarning]
     let fullDiskAccessAdvice: FullDiskAccessAdvice
     let openFullDiskAccessSettings: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.selectionName == rhs.selectionName && lhs.warnings == rhs.warnings
+            && lhs.fullDiskAccessAdvice == rhs.fullDiskAccessAdvice
+    }
 
     @State private var showsWarnings = false
 

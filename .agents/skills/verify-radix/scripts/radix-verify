@@ -170,7 +170,7 @@ EOF
 
   # Ready = the main window is up and its empty state (or onboarding) is rendered.
   local ready_query=(role=AXStaticText "name=Choose a Folder or Disk")
-  if [[ $onboarding -eq 1 ]]; then ready_query=(role=AXWindow name=Radix); fi
+  if [[ $onboarding -eq 1 ]]; then ready_query=(role=AXWindow id=main); fi
   if ! RADIX_PID="$pid" "$AX_BIN" wait "${ready_query[@]}" --timeout 30 >/dev/null; then
     tail -20 "$run_dir/app.log" >&2 || true
     die "run $run_id did not become ready; run: radix-verify cleanup --run-id $run_id"
@@ -193,8 +193,8 @@ cmd_doctor() {
     '[[ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist")" == "$BUNDLE_ID" ]]'
   check "copy matches the latest Debug build binary" 'cmp -s "$APP/Contents/MacOS/Radix.debug.dylib" "$BUILT_APP/Contents/MacOS/Radix.debug.dylib" 2>/dev/null || cmp -s "$APP/Contents/MacOS/Radix" "$BUILT_APP/Contents/MacOS/Radix"'
   check "Accessibility trusted for this terminal" 'run_ax trusted >/dev/null 2>&1'
-  check "main window \"Radix\" is exposed to AX" 'run_ax find role=AXWindow name=Radix >/dev/null 2>&1'
-  check "main window is on screen and Screen Recording is granted" 'run_ax window-ids 2>/dev/null | grep -q " Radix$"'
+  check "main window is exposed to AX" 'run_ax find role=AXWindow id=main >/dev/null 2>&1'
+  check "main window is on screen and Screen Recording is granted" 'run_ax window-ids 2>/dev/null | grep -q " main$"'
   check "defaults domain $BUNDLE_ID exists (isolated from com.colinkim.Radix)" 'defaults read "$BUNDLE_ID" >/dev/null 2>&1'
   check "fixture present at $FIXTURE" '[[ -f "$FIXTURE/Media/clip-a.mov" ]]'
   echo "info  $(run_ax frontmost 2>&1)"
@@ -239,7 +239,7 @@ cmd_shot() {
   local id layer title n=0
   while read -r id layer title; do
     [[ -n "$id" ]] || continue
-    if [[ "$title" == "Radix" ]]; then
+    if [[ "$title" == "main" ]]; then
       screencapture -x -o -l "$id" "$EVIDENCE/$name.png"
       echo "$EVIDENCE/$name.png"
     else

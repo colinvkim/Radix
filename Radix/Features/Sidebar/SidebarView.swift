@@ -30,53 +30,78 @@ struct SidebarView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            List(selection: selection) {
-                if !model.smartTargetRows.isEmpty {
-                    Section("Smart Locations") {
-                        ForEach(model.smartTargetRows) { row in
-                            SidebarTargetRow(
-                                target: row.target,
-                                subtitle: row.subtitle,
-                                revealInFinder: { actions.revealInFinder(row.target) }
-                            )
-                                .tag(row.id)
-                        }
-                    }
-                }
+        locationsAndDiscardPile
+            .navigationTitle("Locations")
+            .focusSection()
+    }
 
-                if !model.recentScanTargetRows.isEmpty {
-                    Section("Recent Scans") {
-                        ForEach(model.recentScanTargetRows) { row in
-                            SidebarTargetRow(
-                                target: row.target,
-                                subtitle: row.subtitle,
-                                revealInFinder: { actions.revealInFinder(row.target) },
-                                removeFromRecentScans: { actions.removeRecentTarget(row.target) }
-                            )
-                                .tag(row.id)
-                        }
-                    }
+    private var showsDiscardPile: Bool {
+        scanState.snapshot != nil || !discardPileSummary.isEmpty
+    }
+
+    /// On macOS 26 the list scrolls under the Discard Pile. Earlier versions separate them with a line.
+    @ViewBuilder
+    private var locationsAndDiscardPile: some View {
+        if #available(macOS 26.0, *) {
+            locations.safeAreaBar(edge: .bottom, spacing: 0) {
+                if showsDiscardPile {
+                    discardPileButton
                 }
             }
-            .listStyle(.sidebar)
+        } else {
+            VStack(spacing: 0) {
+                locations
 
-            if scanState.snapshot != nil || !discardPileSummary.isEmpty {
-                Divider()
-
-                DiscardPileSidebarButton(
-                    summary: discardPileSummary,
-                    isDropHintActive: discardPileDragIsActive && !isReadOnlyMode,
-                    allowsDrop: scanState.snapshot != nil && !isReadOnlyMode,
-                    isDropTargeted: $discardPileDropIsTargeted,
-                    acceptDrop: actions.acceptDiscardPileDrop
-                ) {
-                    actions.reviewDiscardPile()
+                if showsDiscardPile {
+                    Divider()
+                    discardPileButton
                 }
             }
         }
-        .navigationTitle("Locations")
-        .focusSection()
+    }
+
+    private var locations: some View {
+        List(selection: selection) {
+            if !model.smartTargetRows.isEmpty {
+                Section("Smart Locations") {
+                    ForEach(model.smartTargetRows) { row in
+                        SidebarTargetRow(
+                            target: row.target,
+                            subtitle: row.subtitle,
+                            revealInFinder: { actions.revealInFinder(row.target) }
+                        )
+                            .tag(row.id)
+                    }
+                }
+            }
+
+            if !model.recentScanTargetRows.isEmpty {
+                Section("Recent Scans") {
+                    ForEach(model.recentScanTargetRows) { row in
+                        SidebarTargetRow(
+                            target: row.target,
+                            subtitle: row.subtitle,
+                            revealInFinder: { actions.revealInFinder(row.target) },
+                            removeFromRecentScans: { actions.removeRecentTarget(row.target) }
+                        )
+                            .tag(row.id)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    private var discardPileButton: some View {
+        DiscardPileSidebarButton(
+            summary: discardPileSummary,
+            isDropHintActive: discardPileDragIsActive && !isReadOnlyMode,
+            allowsDrop: scanState.snapshot != nil && !isReadOnlyMode,
+            isDropTargeted: $discardPileDropIsTargeted,
+            acceptDrop: actions.acceptDiscardPileDrop
+        ) {
+            actions.reviewDiscardPile()
+        }
     }
 }
 

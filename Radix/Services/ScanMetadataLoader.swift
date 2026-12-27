@@ -370,9 +370,14 @@ nonisolated struct ScanMetadataLoader: Sendable {
     }
 
     func isPackageDirectory(
-        at url: URL,
+        at url: @autoclosure () -> URL,
+        named name: String,
         hasFinderPackageFlag: Bool? = nil
     ) -> Bool {
+        if PackageClassifier.isKnownNonPackage(named: name, hasFinderPackageFlag: hasFinderPackageFlag) {
+            return false
+        }
+        let url = url()
         #if DEBUG
         let start = diagnostics?.start()
         #endif

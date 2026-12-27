@@ -61,8 +61,8 @@ nonisolated struct ScanExclusionMatcher: Sendable {
         let components = remainder.utf8.split(separator: UInt8(ascii: "/"))
         var componentPath = scanRootPath
         for (index, component) in components.enumerated() {
+            if !includeHiddenFiles, component.first == UInt8(ascii: ".") { return true }
             let component = Substring(component)
-            if !includeHiddenFiles, component.hasPrefix(".") { return true }
             componentPath = componentPath == "/" ? "/" + component : componentPath + "/" + component
             let componentIsDirectory = index < components.count - 1 ? true : isDirectory
             if let componentIsDirectory,

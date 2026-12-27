@@ -1,29 +1,33 @@
 import SwiftUI
 
-struct InspectorLargestChildrenSection: View {
+struct InspectorLargestChildrenSection: View, Equatable {
     let children: [FileNodeRecord]
     let selectChild: (FileNodeRecord) -> Void
 
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.children == rhs.children }
+
     var body: some View {
         Section("Largest Children") {
-            ForEach(children) { child in
-                InspectorLargestChildButton(node: child) {
-                    selectChild(child)
-                }
+            // Showing another node in an existing row costs far less than making a new row.
+            ForEach(children.indices, id: \.self) { index in
+                InspectorLargestChildButton(node: children[index], select: selectChild)
+                    .equatable()
             }
         }
     }
 }
 
-private struct InspectorLargestChildButton: View {
+private struct InspectorLargestChildButton: View, Equatable {
     let node: FileNodeRecord
-    let select: () -> Void
+    let select: (FileNodeRecord) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.node == rhs.node }
 
     @State private var isHovering = false
 
     var body: some View {
         Button {
-            select()
+            select(node)
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: node.systemImageName)

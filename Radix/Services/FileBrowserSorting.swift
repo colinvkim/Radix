@@ -59,12 +59,13 @@ enum FileNodeSortComparison {
         lhsName: String,
         lhsID: String,
         rhsName: String,
-        rhsID: String
+        rhsID: String,
+        textOrder: ApproximateTextOrder? = nil
     ) -> ComparisonResult {
-        let nameResult = lhsName.localizedStandardCompare(rhsName)
+        let nameResult = textOrder.localizedStandardCompare(lhsName, rhsName)
         switch nameResult {
         case .orderedSame:
-            return lhsID.localizedStandardCompare(rhsID)
+            return textOrder.localizedStandardCompare(lhsID, rhsID)
         default:
             return nameResult
         }

@@ -316,7 +316,7 @@ struct PerformanceAuditBenchmarkTests {
                     extra: "selected=\(selectedCount)"
                 )
                 let summary = BenchmarkSupport.measure {
-                    InspectorSelectionSummary(selectedNodes: model.selectedNodes, fileTreeStore: snapshot.treeStore)
+                    InspectorSelectionSummary(selection: FileTreeNodeSelection(nodes: model.selectedNodes), fileTreeStore: snapshot.treeStore)
                 }
                 #expect(summary.value.selectedCount == selectedCount)
                 Self.report(
@@ -785,8 +785,6 @@ extension PerformanceAuditBenchmarkTests {
         )
         var nodes = [root]
         nodes.reserveCapacity(fileCount + 1)
-        var indexByNodeID = [rootID: FileTreeNodeIndex(rawValue: 0)]
-        indexByNodeID.reserveCapacity(fileCount + 1)
         var childIndices: [FileTreeNodeIndex] = []
         childIndices.reserveCapacity(fileCount)
         for offset in 0..<fileCount {
@@ -798,7 +796,6 @@ extension PerformanceAuditBenchmarkTests {
                     id: id, name: name, isDirectory: false,
                     allocatedSize: Int64(fileCount - offset), descendantFileCount: 1
                 ))
-            indexByNodeID[id] = index
             childIndices.append(index)
         }
         var parentIndices = Array(repeating: UInt32(0), count: nodes.count)
@@ -808,7 +805,6 @@ extension PerformanceAuditBenchmarkTests {
         let store = FileTreeStore(
             verifiedRootIndex: FileTreeNodeIndex(rawValue: 0),
             nodes: nodes,
-            nodeIDIndex: .dictionary(indexByNodeID),
             parentRawIndices: parentIndices,
             childSpans: childSpans,
             childIndices: childIndices,

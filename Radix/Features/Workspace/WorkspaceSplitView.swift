@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// Pure SwiftUI replacement for `VSplitView`.
+/// Pure SwiftUI replacement for `VSplitView` whose bottom pane can close down to
+/// its header. Dragging the divider opens and closes it too.
 ///
 /// `VSplitView` (NSSplitView-backed) combined with `.inspector` makes AppKit
 /// re-enter the Update Constraints in Window pass until NSWindow throws
@@ -14,21 +15,28 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
 
     let topMinHeight: CGFloat
     let bottomMinHeight: CGFloat
+    let collapsedBottomHeight: CGFloat
+    @Binding var isBottomExpanded: Bool
     private let top: Top
     private let bottom: Bottom
 
     @SceneStorage("workspaceSplitTopFraction") private var topFraction = 0.56
     @State private var dragStartFraction: Double?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isResizeHandleFocused: Bool
 
     init(
         topMinHeight: CGFloat,
         bottomMinHeight: CGFloat,
+        collapsedBottomHeight: CGFloat,
+        isBottomExpanded: Binding<Bool>,
         @ViewBuilder top: () -> Top,
         @ViewBuilder bottom: () -> Bottom
     ) {
         self.topMinHeight = topMinHeight
         self.bottomMinHeight = bottomMinHeight
+        self.collapsedBottomHeight = collapsedBottomHeight
+        _isBottomExpanded = isBottomExpanded
         self.top = top()
         self.bottom = bottom()
     }
@@ -51,6 +59,8 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
                     bottom
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
+                        // Moves the pane as one piece while it opens and closes.
+                        .geometryGroup()
                 }
 
                 resizeHandle(contentHeight: contentHeight)
@@ -66,12 +76,16 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
             onDragChanged: { translationHeight in
                 guard contentHeight > 0 else { return }
 
-                let baseFraction = dragStartFraction ?? topFraction
+                let baseFraction = dragStartFraction
+                    ?? topHeight(forContentHeight: contentHeight) / contentHeight
                 dragStartFraction = baseFraction
-                topFraction = clampedFraction(
-                    baseFraction + (translationHeight / contentHeight),
-                    contentHeight: contentHeight
-                )
+                let fraction = baseFraction + (translationHeight / contentHeight)
+                let bottomHeight = (1 - fraction) * contentHeight
+                let opensBottom = bottomHeight > (collapsedBottomHeight + bottomMinHeight) / 2
+                if opensBottom {
+                    topFraction = clampedFraction(fraction, contentHeight: contentHeight)
+                }
+                setBottomExpanded(opensBottom)
             },
             onDragEnded: {
                 dragStartFraction = nil
@@ -116,9 +130,20 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
         }
     }
 
+    private func setBottomExpanded(_ isExpanded: Bool) {
+        guard isExpanded != isBottomExpanded else { return }
+        withAnimation(WorkspaceContentsVisibility.animation(reduceMotion: reduceMotion)) {
+            isBottomExpanded = isExpanded
+        }
+    }
+
     private func adjustTopHeight(by offset: CGFloat, contentHeight: CGFloat) {
         guard contentHeight > 0 else { return }
         dragStartFraction = nil
+        guard isBottomExpanded else {
+            if offset < 0 { setBottomExpanded(true) }
+            return
+        }
         topFraction = clampedFraction(
             topFraction + (offset / contentHeight),
             contentHeight: contentHeight
@@ -126,7 +151,10 @@ struct WorkspaceSplitView<Top: View, Bottom: View>: View {
     }
 
     private func topHeight(forContentHeight contentHeight: CGFloat) -> CGFloat {
-        clampedFraction(topFraction, contentHeight: contentHeight) * contentHeight
+        guard isBottomExpanded else {
+            return max(contentHeight - collapsedBottomHeight, 0)
+        }
+        return clampedFraction(topFraction, contentHeight: contentHeight) * contentHeight
     }
 
     private func clampedFraction(_ fraction: CGFloat, contentHeight: CGFloat) -> CGFloat {

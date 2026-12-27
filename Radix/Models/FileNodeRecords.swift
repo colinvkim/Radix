@@ -5,6 +5,10 @@ nonisolated struct FileNodeRecords: @unchecked Sendable {
         case contiguous(UnsafePointer<FileNodeRecord>?)
         case indexed(UnsafePointer<FileNodeRecord>, UnsafePointer<FileTreeNodeIndex>)
         case scattered(UnsafePointer<UnsafePointer<FileNodeRecord>>)
+        case joined(
+            UnsafePointer<FileNodeRecord>, UnsafePointer<FileTreeNodeIndex>,
+            UnsafePointer<UnsafePointer<FileNodeRecord>>, start: Int
+        )
     }
 
     private let source: Source
@@ -25,12 +29,28 @@ nonisolated struct FileNodeRecords: @unchecked Sendable {
         count = pointers.count
     }
 
+    /// The first records must come from a tree's arrays. Nothing is at the offsets between
+    /// the end of those and `start`.
+    init(
+        _ first: FileNodeRecords,
+        followedBy pointers: UnsafeBufferPointer<UnsafePointer<FileNodeRecord>>,
+        at start: Int
+    ) {
+        guard case .indexed(let base, let indices) = first.source, start >= first.count else {
+            preconditionFailure("The first records must come from a tree's arrays.")
+        }
+        source = .joined(base, indices, pointers.baseAddress!, start: start)
+        count = start + pointers.count
+    }
+
     @inline(__always)
     subscript(offset: Int) -> UnsafePointer<FileNodeRecord> {
         switch source {
         case .contiguous(let base): base! + offset
         case .indexed(let base, let indices): base + Int(indices[offset].rawValue)
         case .scattered(let pointers): pointers[offset]
+        case .joined(let base, let indices, let pointers, let start):
+            offset < start ? base + Int(indices[offset].rawValue) : pointers[offset - start]
         }
     }
 }

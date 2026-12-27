@@ -28,14 +28,19 @@ struct ChartViewportState: DynamicProperty {
     }
 
     @discardableResult
-    func perform(_ action: ChartViewportAction, in frame: CGRect, canZoom: Bool) -> Bool {
+    func perform(
+        _ action: ChartViewportAction,
+        in frame: CGRect,
+        canZoom: Bool,
+        zoomInAnchor: (ChartViewportTransform) -> CGPoint? = { _ in nil }
+    ) -> Bool {
         let nextTransform: ChartViewportTransform
         switch action {
         case .zoomIn, .zoomOut:
             guard canZoom else { return false }
             nextTransform = animator.target.zoomed(
                 by: action == .zoomIn ? ChartViewportTransform.zoomInFactor : ChartViewportTransform.zoomOutFactor,
-                anchor: nil,
+                anchor: action == .zoomIn ? zoomInAnchor(animator.target) : nil,
                 in: frame
             )
         case .reset:
@@ -122,94 +127,92 @@ private final class ChartViewportAnimator: ObservableObject {
     }
 }
 
+/// A single Zoom In button while the pointer is over the map, so that zooming can be found.
+/// It opens into the full control while the map is magnified.
 struct ChartViewportControls: View {
     let transform: ChartViewportTransform
     let onAction: (ChartViewportAction) -> Void
-    @State private var showsControls = false
+    @State private var isExpanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var zoomText: String {
-        Double(transform.scale).formatted(.percent.precision(.fractionLength(0)))
+    init(transform: ChartViewportTransform, onAction: @escaping (ChartViewportAction) -> Void) {
+        self.transform = transform
+        self.onAction = onAction
+        _isExpanded = State(initialValue: transform.isZoomed)
     }
 
     var body: some View {
-        let accessibilityLabel = String(
-            localized: "Zoom Controls",
-            comment: "Accessibility label for opening the disk map zoom controls."
-        )
-
-        Button {
-            showsControls.toggle()
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .semibold))
-
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(.tertiary)
+        HStack(spacing: 2) {
+            if isExpanded {
+                zoomOutAndReset
+                    .transition(.opacity)
             }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(zoomText)
-        .help(accessibilityLabel)
-        .popover(isPresented: $showsControls, arrowEdge: .trailing) {
-            controlRow
-                .padding(10)
-        }
-    }
 
-    private var controlRow: some View {
-        HStack(spacing: 6) {
-            controlButton(
-                systemName: "minus.magnifyingglass",
-                accessibilityLabel: String(localized: "Zoom Out", comment: "Accessibility label for zooming out of the disk map."),
-                action: { onAction(.zoomOut) }
-            )
-            .disabled(!transform.isZoomed)
-
-            Text(zoomText)
-                .font(.caption.monospacedDigit().weight(.medium))
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 42)
-
-            controlButton(
-                systemName: "plus.magnifyingglass",
-                accessibilityLabel: String(localized: "Zoom In", comment: "Accessibility label for zooming into the disk map."),
-                action: { onAction(.zoomIn) }
+            // Stays in place as the control opens, so a second click zooms in again.
+            zoomButton(
+                systemName: isExpanded ? "plus" : "plus.magnifyingglass",
+                title: String(localized: "Zoom In", comment: "Accessibility label for zooming into the disk map."),
+                help: isExpanded ? nil : String(
+                    localized: "Zoom In (or pinch, or Command-scroll)",
+                    comment: "Tooltip of the button that zooms into the disk map. It also names the trackpad gesture and the mouse shortcut."
+                ),
+                action: .zoomIn
             )
             .disabled(transform.scale >= ChartViewportTransform.maximumScale)
-
-            Divider()
-                .frame(height: 16)
-
-            controlButton(
-                systemName: "arrow.counterclockwise",
-                accessibilityLabel: String(localized: "Reset Zoom", comment: "Accessibility label for resetting the disk map zoom."),
-                action: { onAction(.reset) }
-            )
-            .disabled(!transform.isZoomed)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 2)
+        .floatingSurface(in: Capsule(), isInteractive: true)
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(
+            localized: "Zoom Controls",
+            comment: "Accessibility label for opening the disk map zoom controls."
+        ))
+        // The map moves without animations, which would also turn off this one.
+        .onChange(of: transform.isZoomed) { _, isZoomed in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { isExpanded = isZoomed }
         }
     }
 
-    private func controlButton(
+    private var zoomOutAndReset: some View {
+        HStack(spacing: 2) {
+            zoomButton(
+                systemName: "minus",
+                title: String(localized: "Zoom Out", comment: "Accessibility label for zooming out of the disk map."),
+                action: .zoomOut
+            )
+
+            Button {
+                onAction(.reset)
+            } label: {
+                Text(Double(transform.scale), format: .percent.precision(.fractionLength(0)))
+                    .font(.callout.weight(.medium).monospacedDigit())
+                    .frame(minWidth: 44, minHeight: 26)
+                    .contentShape(Rectangle())
+            }
+            .help("Actual Size")
+            .accessibilityLabel("Actual Size")
+            .accessibilityValue(Text(Double(transform.scale), format: .percent.precision(.fractionLength(0))))
+        }
+    }
+
+    private func zoomButton(
         systemName: String,
-        accessibilityLabel: String,
-        action: @escaping () -> Void
+        title: String,
+        help: String? = nil,
+        action: ChartViewportAction
     ) -> some View {
-        Button(action: action) {
+        Button {
+            onAction(action)
+        } label: {
             Image(systemName: systemName)
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 20, height: 20)
+                .font(.callout.weight(.semibold))
+                .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
-        .help(accessibilityLabel)
+        .help(help ?? title)
+        .accessibilityLabel(title)
     }
 }

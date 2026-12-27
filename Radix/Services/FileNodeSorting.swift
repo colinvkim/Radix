@@ -44,23 +44,32 @@ nonisolated struct FileNodeSorting: Sendable {
             fileTreeStore: fileTreeStore,
             cancellation: cancellation
         )
-        let approximation = records.count > maximumCountForDirectSort ? ApproximateTextOrder.current : nil
-        var rows = try ParallelWork.values(count: records.count, cancellation: cancellation) { offset in
-            Row(
-                key: sorting.keysBeforeName.first?[offset] ?? 0,
-                name: approximation?.prefix(of: records[offset].displayName) ?? 0,
-                offset: UInt32(offset)
-            )
-        }
-        guard let approximation else {
+        guard records.count > maximumCountForDirectSort else {
+            var rows = (0..<records.count).map { offset in
+                Row(key: sorting.keysBeforeName.first?[offset] ?? 0, name: 0, offset: UInt32(offset))
+            }
             return try CancellableSort.sorted(&rows, cancellationCheck: cancellation.check) {
                 sorting.precedes($0, $1)
             }.map(\.offset)
         }
-        try ParallelWork.sort(&rows, cancellation: cancellation) {
-            sorting.approximatelyPrecedes($0, $1, approximation)
+        return try ApproximateTextOrder.current.withComparer { approximation in
+            try sorting.sortedOffsets(by: approximation, cancellation: cancellation)
         }
-        try sorting.repair(&rows, sortedBy: approximation, cancellation: cancellation)
+    }
+
+    private func sortedOffsets(
+        by approximation: ApproximateTextOrder.Comparer,
+        cancellation: ParallelCancellation
+    ) throws -> [UInt32] {
+        var rows = try ParallelWork.values(count: records.count, cancellation: cancellation) { offset in
+            Row(
+                key: keysBeforeName.first?[offset] ?? 0,
+                name: records[offset].withDisplayNameBytes(approximation.prefix),
+                offset: UInt32(offset)
+            )
+        }
+        try ParallelWork.sort(&rows, cancellation: cancellation) { approximatelyPrecedes($0, $1, approximation) }
+        try repair(&rows, sortedBy: approximation, cancellation: cancellation)
         try cancellation.check()
         return rows.map(\.offset)
     }
@@ -110,7 +119,7 @@ nonisolated struct FileNodeSorting: Sendable {
                     ? sortKey(0)
                     : sortKey(Int64(record.pointee.descendantFileCount))
             case .lastModified:
-                record.pointee.lastModified.map { sortKey(date: $0) } ?? 0
+                record.lastModified.map { sortKey(date: $0) } ?? 0
             }
             return key ^ reversal
         }
@@ -136,7 +145,7 @@ nonisolated struct FileNodeSorting: Sendable {
 
     private func record(_ row: Row) -> UnsafePointer<FileNodeRecord> { records[Int(row.offset)] }
 
-    private func approximatelyPrecedes(_ lhs: Row, _ rhs: Row, _ approximation: ApproximateTextOrder) -> Bool {
+    private func approximatelyPrecedes(_ lhs: Row, _ rhs: Row, _ approximation: ApproximateTextOrder.Comparer) -> Bool {
         if lhs.key == rhs.key, keysBeforeName.count < 2, lhs.name != rhs.name {
             return (lhs.name < rhs.name) != isNameDescending
         }
@@ -146,16 +155,27 @@ nonisolated struct FileNodeSorting: Sendable {
     private func approximateOrder(
         _ lhs: Row,
         _ rhs: Row,
-        _ approximation: ApproximateTextOrder
+        _ approximation: ApproximateTextOrder.Comparer
     ) -> (precedes: Bool, isCertain: Bool) {
         if lhs.key != rhs.key { return (lhs.key < rhs.key, true) }
         if keysBeforeName.count > 1, let result = Self.firstDifference(in: keysBeforeName.dropFirst(), lhs, rhs) {
             return (result, true)
         }
-        let names = approximation.compare(record(lhs).displayName, record(rhs).displayName)
+        let names = record(lhs).withDisplayNameBytes { lhs in
+            record(rhs).withDisplayNameBytes { rhs in approximation.compare(lhs, rhs) }
+        }
         if names.order != 0 { return ((names.order < 0) != isNameDescending, names.isCertain) }
         if let result = Self.firstDifference(in: keysAfterName, lhs, rhs) { return (result, true) }
-        let ids = approximation.compare(record(lhs).id, record(rhs).id)
+        // Equal names are in different folders, which usually decide.
+        let folders = record(lhs).withPathParts { lhs, _ in
+            record(rhs).withPathParts { rhs, _ -> (order: Int, isCertain: Bool)? in
+                guard let lhs, let rhs else { return nil }
+                return approximation.compareFolders(lhs, rhs)
+            }
+        }
+        let ids = folders ?? record(lhs).withIDBytes { lhs in
+            record(rhs).withIDBytes { rhs in approximation.compare(lhs, rhs) }
+        }
         return (ids.order == 0 ? lhs.offset < rhs.offset : ids.order < 0, ids.isCertain)
     }
 
@@ -175,7 +195,7 @@ nonisolated struct FileNodeSorting: Sendable {
 
     private func repair(
         _ rows: inout [Row],
-        sortedBy approximation: ApproximateTextOrder,
+        sortedBy approximation: ApproximateTextOrder.Comparer,
         cancellation: ParallelCancellation
     ) throws {
         var comparisonCount = 0
@@ -343,10 +363,36 @@ nonisolated struct ApproximateTextOrder: Sendable {
         }
     }
 
-    /// The start of the text as an integer. Unequal values sort like the texts.
-    func prefix(of text: String) -> UInt64 {
-        var text = text
-        return text.withUTF8 { text in
+    /// The order for comparing the texts of `count` items. It is `nil` if examining the
+    /// locale would take longer than it saves.
+    static func current(forComparing count: Int) -> Self? {
+        count > 1_000 ? current : nil
+    }
+
+    /// The order is negative, zero or positive. It is zero only for identical texts.
+    func compare(_ lhs: String, _ rhs: String) -> (order: Int, isCertain: Bool) {
+        var lhs = lhs
+        var rhs = rhs
+        return withComparer { comparer in
+            lhs.withUTF8 { lhs in rhs.withUTF8 { rhs in comparer.compare(lhs, rhs) } }
+        }
+    }
+
+    func withComparer<Value>(_ body: (Comparer) throws -> Value) rethrows -> Value {
+        try ranks.withUnsafeBufferPointer { ranks in
+            try body(Comparer(ranks: ranks.baseAddress!, lowercaseFirst: lowercaseFirst, canBeCertain: canBeCertain))
+        }
+    }
+
+    /// Does the work without owning the ranks. Many threads that count references to
+    /// one array slow each other down more than the comparisons take.
+    struct Comparer: @unchecked Sendable {
+        fileprivate let ranks: UnsafePointer<UInt8>
+        fileprivate let lowercaseFirst: Bool
+        fileprivate let canBeCertain: Bool
+
+        /// The start of the text as an integer. Unequal values sort like the texts.
+        func prefix(of text: UnsafeBufferPointer<UInt8>) -> UInt64 {
             var result: UInt64 = 0
             var count = 0
             func append(_ value: UInt8) {
@@ -358,7 +404,7 @@ nonisolated struct ApproximateTextOrder: Sendable {
             while position < text.count, count < 8 {
                 if Self.isDigit(text[position]) {
                     let number = Self.number(in: text, at: &position)
-                    append(ranks[Self.digitRankSource])
+                    append(ranks[ApproximateTextOrder.digitRankSource])
                     append(UInt8(clamping: number.count + 1))
                     for digit in number.prefix(8) { append(digit) }
                 } else {
@@ -368,96 +414,127 @@ nonisolated struct ApproximateTextOrder: Sendable {
             }
             return result
         }
-    }
 
-    /// The order is negative, zero or positive. It is zero only for identical texts.
-    func compare(_ lhs: String, _ rhs: String) -> (order: Int, isCertain: Bool) {
-        var lhs = lhs
-        var rhs = rhs
-        return lhs.withUTF8 { lhs in rhs.withUTF8 { rhs in compare(lhs, rhs) } }
-    }
+        /// The order is negative, zero or positive. It is zero only for identical texts.
+        func compare(
+            _ lhs: UnsafeBufferPointer<UInt8>,
+            _ rhs: UnsafeBufferPointer<UInt8>
+        ) -> (order: Int, isCertain: Bool) {
+            let sharedCount = min(lhs.count, rhs.count)
+            let difference = Self.sharedPrefixCount(lhs, rhs)
+            if difference == lhs.count, difference == rhs.count { return (0, true) }
 
-    private func compare(
-        _ lhs: UnsafeBufferPointer<UInt8>,
-        _ rhs: UnsafeBufferPointer<UInt8>
-    ) -> (order: Int, isCertain: Bool) {
-        let sharedCount = min(lhs.count, rhs.count)
-        var difference = 0
-        // Paths often share a long start, so skip it in words.
-        let lhsBytes = UnsafeRawBufferPointer(lhs)
-        let rhsBytes = UnsafeRawBufferPointer(rhs)
-        while difference + 8 <= sharedCount,
-              lhsBytes.loadUnaligned(fromByteOffset: difference, as: UInt64.self)
-                == rhsBytes.loadUnaligned(fromByteOffset: difference, as: UInt64.self) {
-            difference += 8
+            var lhsPosition = difference
+            while lhsPosition > 0, Self.isDigit(lhs[lhsPosition - 1]) { lhsPosition -= 1 }
+            var rhsPosition = lhsPosition
+            var isCertain = canBeCertain && (lhsPosition == 0 || lhs[lhsPosition - 1] < 0x80)
+
+            func isPlainAtPositions() -> Bool {
+                isPlain(lhs, lhsPosition) && isPlain(lhs, lhsPosition + 1)
+                    && isPlain(rhs, rhsPosition) && isPlain(rhs, rhsPosition + 1)
+            }
+
+            while lhsPosition < lhs.count, rhsPosition < rhs.count {
+                if Self.isDigit(lhs[lhsPosition]), Self.isDigit(rhs[rhsPosition]) {
+                    let starts = (lhs: lhsPosition, rhs: rhsPosition)
+                    let lhsNumber = Self.number(in: lhs, at: &lhsPosition)
+                    let rhsNumber = Self.number(in: rhs, at: &rhsPosition)
+                    isCertain = isCertain
+                        && lhsPosition - starts.lhs <= ApproximateTextOrder.maximumCertainDigitCount
+                        && rhsPosition - starts.rhs <= ApproximateTextOrder.maximumCertainDigitCount
+                        && isPlain(lhs, lhsPosition) && isPlain(rhs, rhsPosition)
+                    if lhsNumber.count != rhsNumber.count { return (lhsNumber.count - rhsNumber.count, isCertain) }
+                    for (lhsDigit, rhsDigit) in zip(lhsNumber, rhsNumber) where lhsDigit != rhsDigit {
+                        return (Int(lhsDigit) - Int(rhsDigit), isCertain)
+                    }
+                    // Equal numbers with different leading zeros.
+                    if lhsPosition - starts.lhs != rhsPosition - starts.rhs { isCertain = false }
+                } else {
+                    let lhsRank = rank(of: lhs[lhsPosition])
+                    let rhsRank = rank(of: rhs[rhsPosition])
+                    if lhsRank != rhsRank {
+                        return (Int(lhsRank) - Int(rhsRank), isCertain && isPlainAtPositions())
+                    }
+                    isCertain = isCertain && isPlain(lhs, lhsPosition)
+                    lhsPosition += 1
+                    rhsPosition += 1
+                }
+            }
+            if lhsPosition < lhs.count || rhsPosition < rhs.count {
+                return (lhsPosition < lhs.count ? 1 : -1, isCertain && isPlainAtPositions())
+            }
+            // The texts differ in case or leading zeros only.
+            guard difference < sharedCount else { return (lhs.count - rhs.count, false) }
+            let order = Int(lhs[difference]) - Int(rhs[difference])
+            return (lowercaseFirst ? -order : order, false)
         }
-        while difference < sharedCount, lhs[difference] == rhs[difference] { difference += 1 }
-        if difference == lhs.count, difference == rhs.count { return (0, true) }
 
-        var lhsPosition = difference
-        while lhsPosition > 0, Self.isDigit(lhs[lhsPosition - 1]) { lhsPosition -= 1 }
-        var rhsPosition = lhsPosition
-        var isCertain = canBeCertain && (lhsPosition == 0 || lhs[lhsPosition - 1] < 0x80)
+        /// The order of two paths that go on below these folders, unless it takes more
+        /// than the first difference between the folders to tell.
+        func compareFolders(
+            _ lhs: UnsafeBufferPointer<UInt8>,
+            _ rhs: UnsafeBufferPointer<UInt8>
+        ) -> (order: Int, isCertain: Bool)? {
+            let difference = Self.sharedPrefixCount(lhs, rhs)
+            guard difference < min(lhs.count, rhs.count),
+                  !Self.isDigit(lhs[difference]), !Self.isDigit(rhs[difference]),
+                  difference == 0 || !Self.isDigit(lhs[difference - 1]) else { return nil }
+            let order = Int(ranks[Int(lhs[difference])]) - Int(ranks[Int(rhs[difference])])
+            guard order != 0 else { return nil }
+            // What follows a folder is a "/", which is plain.
+            let isCertain = canBeCertain && (difference == 0 || lhs[difference - 1] < 0x80)
+                && isPlain(lhs, difference) && isPlain(lhs, difference + 1)
+                && isPlain(rhs, difference) && isPlain(rhs, difference + 1)
+            return (order, isCertain)
+        }
+
+        /// Paths often share a long start, so this skips it in words.
+        private static func sharedPrefixCount(
+            _ lhs: UnsafeBufferPointer<UInt8>,
+            _ rhs: UnsafeBufferPointer<UInt8>
+        ) -> Int {
+            let sharedCount = min(lhs.count, rhs.count)
+            var count = 0
+            let lhsBytes = UnsafeRawBufferPointer(lhs)
+            let rhsBytes = UnsafeRawBufferPointer(rhs)
+            while count + 8 <= sharedCount,
+                  lhsBytes.loadUnaligned(fromByteOffset: count, as: UInt64.self)
+                    == rhsBytes.loadUnaligned(fromByteOffset: count, as: UInt64.self) {
+                count += 8
+            }
+            while count < sharedCount, lhs[count] == rhs[count] { count += 1 }
+            return count
+        }
 
         /// A following character outside ASCII can change how the one before it sorts.
-        func isPlain(_ text: UnsafeBufferPointer<UInt8>, _ position: Int) -> Bool {
+        private func isPlain(_ text: UnsafeBufferPointer<UInt8>, _ position: Int) -> Bool {
             position >= text.count
-                || (Self.firstCertainRank..<0x80).contains(ranks[Int(text[position])])
-        }
-        func isPlainAtPositions() -> Bool {
-            isPlain(lhs, lhsPosition) && isPlain(lhs, lhsPosition + 1)
-                && isPlain(rhs, rhsPosition) && isPlain(rhs, rhsPosition + 1)
+                || (ApproximateTextOrder.firstCertainRank..<0x80).contains(ranks[Int(text[position])])
         }
 
-        while lhsPosition < lhs.count, rhsPosition < rhs.count {
-            if Self.isDigit(lhs[lhsPosition]), Self.isDigit(rhs[rhsPosition]) {
-                let starts = (lhs: lhsPosition, rhs: rhsPosition)
-                let lhsNumber = Self.number(in: lhs, at: &lhsPosition)
-                let rhsNumber = Self.number(in: rhs, at: &rhsPosition)
-                isCertain = isCertain
-                    && lhsPosition - starts.lhs <= Self.maximumCertainDigitCount
-                    && rhsPosition - starts.rhs <= Self.maximumCertainDigitCount
-                    && isPlain(lhs, lhsPosition) && isPlain(rhs, rhsPosition)
-                if lhsNumber.count != rhsNumber.count { return (lhsNumber.count - rhsNumber.count, isCertain) }
-                for (lhsDigit, rhsDigit) in zip(lhsNumber, rhsNumber) where lhsDigit != rhsDigit {
-                    return (Int(lhsDigit) - Int(rhsDigit), isCertain)
-                }
-                // Equal numbers with different leading zeros.
-                if lhsPosition - starts.lhs != rhsPosition - starts.rhs { isCertain = false }
-            } else {
-                let lhsRank = rank(of: lhs[lhsPosition])
-                let rhsRank = rank(of: rhs[rhsPosition])
-                if lhsRank != rhsRank {
-                    return (Int(lhsRank) - Int(rhsRank), isCertain && isPlainAtPositions())
-                }
-                isCertain = isCertain && isPlain(lhs, lhsPosition)
-                lhsPosition += 1
-                rhsPosition += 1
-            }
+        private func rank(of byte: UInt8) -> UInt8 {
+            ranks[Self.isDigit(byte) ? ApproximateTextOrder.digitRankSource : Int(byte)]
         }
-        if lhsPosition < lhs.count || rhsPosition < rhs.count {
-            return (lhsPosition < lhs.count ? 1 : -1, isCertain && isPlainAtPositions())
+
+        private static func isDigit(_ byte: UInt8) -> Bool { (0x30...0x39).contains(byte) }
+
+        /// The digits of a number without its leading zeros.
+        private static func number(
+            in text: UnsafeBufferPointer<UInt8>,
+            at position: inout Int
+        ) -> Slice<UnsafeBufferPointer<UInt8>> {
+            while position < text.count, text[position] == 0x30 { position += 1 }
+            let start = position
+            while position < text.count, isDigit(text[position]) { position += 1 }
+            return text[start..<position]
         }
-        // The texts differ in case or leading zeros only.
-        guard difference < sharedCount else { return (lhs.count - rhs.count, false) }
-        let order = Int(lhs[difference]) - Int(rhs[difference])
-        return (lowercaseFirst ? -order : order, false)
     }
+}
 
-    private func rank(of byte: UInt8) -> UInt8 {
-        ranks[Self.isDigit(byte) ? Self.digitRankSource : Int(byte)]
-    }
-
-    private static func isDigit(_ byte: UInt8) -> Bool { (0x30...0x39).contains(byte) }
-
-    /// The digits of a number without its leading zeros.
-    private static func number(
-        in text: UnsafeBufferPointer<UInt8>,
-        at position: inout Int
-    ) -> Slice<UnsafeBufferPointer<UInt8>> {
-        while position < text.count, text[position] == 0x30 { position += 1 }
-        let start = position
-        while position < text.count, isDigit(text[position]) { position += 1 }
-        return text[start..<position]
+nonisolated extension ApproximateTextOrder? {
+    /// The same result as the real comparison, which runs only if there is doubt.
+    func localizedStandardCompare(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        guard let result = self?.compare(lhs, rhs), result.isCertain else { return lhs.localizedStandardCompare(rhs) }
+        return result.order == 0 ? .orderedSame : result.order < 0 ? .orderedAscending : .orderedDescending
     }
 }

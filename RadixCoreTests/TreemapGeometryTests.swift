@@ -290,48 +290,22 @@ struct TreemapGeometryTests {
     }
 
     @Test
-    func testFocusedLayoutPreservesGlobalBranchAndSiblingColorIdentity() throws {
-        let first = makeTestFileNode(id: "/root/folder/first", name: "first", size: 200)
-        let second = makeTestFileNode(id: "/root/folder/second", name: "second", size: 100)
-        let folder = makeTestDirectoryNode(
-            id: "/root/folder",
-            name: "folder",
-            children: [first, second]
-        )
-        let sibling = makeTestFileNode(id: "/root/sibling", name: "sibling", size: 600)
-        let root = makeTestDirectoryNode(
-            id: "/root",
-            name: "root",
-            children: [folder, sibling]
-        )
-        let store = FileTreeStore(
-            root: root,
-            childrenByID: [
-                root.id: [folder, sibling],
-                folder.id: [first, second],
-            ]
-        )
-        let size = CGSize(width: 1_200, height: 600)
-        let rootSegments = TreemapLayout.segments(
-            in: store,
-            rootID: root.id,
-            depthLimit: 2,
-            size: size,
-            minimumTileArea: 1
-        )
-        let focusedSegments = TreemapLayout.segments(
-            in: store,
-            rootID: folder.id,
-            depthLimit: 1,
-            size: size,
-            minimumTileArea: 1
-        )
-        let rootToken = try #require(rootSegments.first { $0.nodeID == first.id }?.colorToken)
-        let focusedToken = try #require(focusedSegments.first { $0.nodeID == first.id }?.colorToken)
+    func testBothMapsGiveAnItemTheSameColorSlot() throws {
+        let children = (0..<6).map {
+            makeTestFileNode(id: "/root/item-\($0)", name: "item-\($0)", size: Int64(600 - $0 * 50))
+        }
+        let root = makeTestDirectoryNode(id: "/root", name: "root", children: children)
+        let store = FileTreeStore(root: root, childrenByID: [root.id: children])
 
-        for appearance in [TreemapColorAppearance.light, .dark] {
-            #expect(TreemapColorResolver.components(for: focusedToken, appearance: appearance).hue
-                == TreemapColorResolver.components(for: rootToken, appearance: appearance).hue)
+        let treemap = TreemapLayout.segments(
+            in: store, rootID: root.id, depthLimit: 1, size: CGSize(width: 1_200, height: 600)
+        )
+        let sunburst = SunburstLayout.segments(in: store, rootID: root.id, depthLimit: 1)
+
+        for child in children {
+            let tile = try #require(treemap.first { $0.nodeID == child.id })
+            let segment = try #require(sunburst.first { $0.nodeID == child.id })
+            #expect(tile.colorToken.branchIndex == segment.colorToken.branchIndex)
         }
     }
 

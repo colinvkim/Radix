@@ -61,24 +61,69 @@ struct DiscardPileState: Equatable, Sendable {
         }
     }
 
-    let marks: [Mark]
-
-    init(marks: [Mark] = []) {
-        self.marks = marks
+    /// The marked nodes that are still the same ones in a tree.
+    struct Matches {
+        let treeContentID: UUID
+        var nodeIDs: Set<FileNodeRecord.ID>
     }
 
-    var nodes: [FileNodeRecord] { marks.map(\.node) }
+    /// What was worked out from the marks, shared by copies of the state.
+    private final class Cache {
+        var contents: DiscardPileSnapshot?
+        var matches: Matches?
+
+        init(matches: Matches?) {
+            self.matches = matches
+        }
+    }
+
+    let marks: [Mark]
+    private let cache: Cache
+
+    /// `matches` saves comparing every mark with a tree when its result is already known.
+    init(marks: [Mark] = [], matches: Matches? = nil) {
+        self.marks = marks
+        cache = Cache(matches: matches)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.marks == rhs.marks }
+
+    var contents: DiscardPileSnapshot {
+        if let contents = cache.contents { return contents }
+        let nodes = marks.map(\.node)
+        let contents = DiscardPileSnapshot(nodes: nodes, summary: DiscardPileSummary(nodes: nodes))
+        cache.contents = contents
+        return contents
+    }
+
+    var nodes: [FileNodeRecord] { contents.nodes }
     var nodeIDs: [FileNodeRecord.ID] { marks.map(\.node.id) }
     var isEmpty: Bool { marks.isEmpty }
 
     func matchingNodeIDs(in snapshot: ScanSnapshot?) -> Set<FileNodeRecord.ID> {
         guard let snapshot, snapshot.isComplete, snapshot.source.allowsFileMutation else { return [] }
         let tree = snapshot.treeStore
-        return Set(marks.compactMap { mark in
+        if let matches = cache.matches, matches.treeContentID == tree.contentID { return matches.nodeIDs }
+        let nodeIDs = Set(marks.compactMap { mark -> FileNodeRecord.ID? in
             guard let current = tree.node(id: mark.node.id),
                   mark.matches(current, treeID: tree.contentID) else { return nil }
             return current.id
         })
+        cache.matches = Matches(treeContentID: tree.contentID, nodeIDs: nodeIDs)
+        return nodeIDs
+    }
+
+    func removing(_ nodeIDs: Set<FileNodeRecord.ID>) -> DiscardPileState {
+        var marks = marks
+        if nodeIDs.count == 1, let nodeID = nodeIDs.first {
+            guard let offset = marks.firstIndex(where: { $0.node.hasID(nodeID) }) else { return self }
+            marks.remove(at: offset)
+        } else {
+            marks.removeAll { nodeIDs.contains($0.node.id) }
+        }
+        var matches = cache.matches
+        for nodeID in nodeIDs { matches?.nodeIDs.remove(nodeID) }
+        return DiscardPileState(marks: marks, matches: matches)
     }
 }
 
@@ -238,7 +283,7 @@ final class TrashFlowController {
     @Published private(set) var discardPile: DiscardPileState {
         didSet { notifyChanged() }
     }
-    var onDiscardPileChange: ((DiscardPileState, Set<FileNodeRecord.ID>?) -> Void)?
+    var onDiscardPileChange: ((DiscardPileState) -> Void)?
 
     let discardPileUndoManager = UndoManager()
 
@@ -475,25 +520,50 @@ final class TrashFlowController {
     func discardPileAdding(
         _ validatedNodes: [FileNodeRecord],
         in snapshot: ScanSnapshot
-    ) -> (pile: DiscardPileState, matchingNodeIDs: Set<FileNodeRecord.ID>, addedNodeIDs: Set<FileNodeRecord.ID>) {
+    ) -> (pile: DiscardPileState, addedNodeIDs: Set<FileNodeRecord.ID>, newNodeIDs: Set<FileNodeRecord.ID>) {
         let tree = snapshot.treeStore
+        let matchesTree = snapshot.isComplete && snapshot.source.allowsFileMutation
         var updated = discardPile.marks
-        var offsets = Dictionary(uniqueKeysWithValues: updated.enumerated().map { ($0.element.node.id, $0.offset) })
+        var matchingIDs = discardPile.matchingNodeIDs(in: snapshot)
+        let hasOnlyMatchingMarks = matchingIDs.count == updated.count
+        // Rarely needed, and slow to make for a large pile.
+        lazy var existingOffsets = Dictionary(
+            uniqueKeysWithValues: discardPile.marks.enumerated().map { ($0.element.node.id, $0.offset) }
+        )
+        var newOffsets: [FileNodeRecord.ID: Int] = [:]
         var addedNodeIDs: Set<FileNodeRecord.ID> = []
         for node in validatedNodes {
+            let nodeID = node.id
             let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID, scannedAt: snapshot.treeReadStartedAt)
-            if let offset = offsets[node.id] {
+            let mayBeMarked = !hasOnlyMatchingMarks || matchingIDs.contains(nodeID)
+            if let offset = newOffsets[nodeID] ?? (mayBeMarked ? existingOffsets[nodeID] : nil) {
                 guard !updated[offset].matches(node, treeID: tree.contentID) else { continue }
                 updated[offset] = mark
             } else {
-                offsets[node.id] = updated.count
+                newOffsets[nodeID] = updated.count
                 updated.append(mark)
             }
-            addedNodeIDs.insert(node.id)
+            addedNodeIDs.insert(nodeID)
+            if matchesTree, let current = tree.node(id: nodeID), mark.matches(current, treeID: tree.contentID) {
+                matchingIDs.insert(nodeID)
+            } else {
+                matchingIDs.remove(nodeID)
+            }
         }
 
         let incomingIDs = Set(validatedNodes.map(\.id))
-        let matchingIDs = DiscardPileState(marks: updated).matchingNodeIDs(in: snapshot)
+        let matches = { DiscardPileState.Matches(treeContentID: tree.contentID, nodeIDs: $0) }
+        guard tree.areNested(
+            tree.preparedNodeSet(for: matchingIDs), changed: tree.preparedNodeSet(for: incomingIDs)
+        ) else {
+            return (
+                DiscardPileState(marks: updated, matches: matchesTree ? matches(matchingIDs) : nil),
+                addedNodeIDs,
+                Set(newOffsets.keys)
+            )
+        }
+
+        let offsets = existingOffsets.merging(newOffsets) { _, new in new }
         var retainedIDs = matchingIDs
         let retainedMarks = updated.filter { mark in
             guard matchingIDs.contains(mark.node.id) else { return true }
@@ -512,7 +582,11 @@ final class TrashFlowController {
             }
             return true
         }
-        return (DiscardPileState(marks: retainedMarks), retainedIDs, addedNodeIDs)
+        return (
+            DiscardPileState(marks: retainedMarks, matches: matches(retainedIDs)),
+            addedNodeIDs,
+            addedNodeIDs.filter { newOffsets[$0] != nil }
+        )
     }
 
     func removeMovedDiscardPileNodes(
@@ -549,8 +623,7 @@ final class TrashFlowController {
 
     func changeDiscardPile(
         _ state: DiscardPileState,
-        actionName: String,
-        matchingNodeIDs: Set<FileNodeRecord.ID>? = nil
+        actionName: String
     ) {
         guard state != discardPile else { return }
         let previous = discardPile
@@ -561,22 +634,18 @@ final class TrashFlowController {
         }
         discardPileUndoManager.setActionName(actionName)
         if !isReplaying { discardPileUndoManager.endUndoGrouping() }
-        publishDiscardPile(state, matchingNodeIDs: matchingNodeIDs)
+        publishDiscardPile(state)
     }
 
-    private func publishDiscardPile(
-        _ state: DiscardPileState,
-        matchingNodeIDs: Set<FileNodeRecord.ID>? = nil
-    ) {
-        onDiscardPileChange?(state, matchingNodeIDs)
+    private func publishDiscardPile(_ state: DiscardPileState) {
+        onDiscardPileChange?(state)
         discardPile = state
     }
 
     func removeDiscardPileNodes(ids nodeIDs: Set<FileNodeRecord.ID>) {
         guard !nodeIDs.isEmpty else { return }
-        let remaining = discardPile.marks.filter { !nodeIDs.contains($0.node.id) }
         changeDiscardPile(
-            DiscardPileState(marks: remaining),
+            discardPile.removing(nodeIDs),
             actionName: String(localized: "Remove from Discard Pile", comment: "Action for unmarking items that will no longer be included in the Discard Pile.")
         )
     }

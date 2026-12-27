@@ -88,6 +88,23 @@ enum ChartLayoutRequestOutcome<Output: Sendable> {
     case cancelled
 }
 
+/// Lays a chart out right away, so it changes in the same frame as the rest of the window.
+nonisolated enum ImmediateChartLayout {
+    /// Most folders take a few milliseconds. The others are laid out in the background.
+    private static let timeLimit: Duration = .milliseconds(10)
+
+    /// Returns nil when the layout fails or takes too long.
+    static func run<Output>(
+        timeLimit: Duration = timeLimit,
+        _ layout: (_ cancellationCheck: () throws -> Void) throws -> Output
+    ) -> Output? {
+        let deadline = ContinuousClock.now + timeLimit
+        return try? layout {
+            if ContinuousClock.now >= deadline { throw CancellationError() }
+        }
+    }
+}
+
 /// Owns the cancellation and stale-result rules shared by asynchronous chart layouts.
 @MainActor
 final class ChartLayoutRequestCoordinator<Output: Sendable> {
@@ -109,6 +126,13 @@ final class ChartLayoutRequestCoordinator<Output: Sendable> {
         }
         activeTask = task
         return ChartLayoutRequest(generation: generation, task: task)
+    }
+
+    /// Stops the active request and ignores its result.
+    func cancel() {
+        generation += 1
+        activeTask?.cancel()
+        activeTask = nil
     }
 
     /// Returns nil when a newer request started after this one.

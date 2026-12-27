@@ -5,15 +5,11 @@ import Testing
 
 struct DiskMapColorBranchContextTests {
     @Test
-    func testCancellationDuringGlobalColorEnumeration() throws {
-        let children = (0..<10).map { makeTestFileNode(id: "/root/\($0)", name: "\($0)") }
-        let root = makeTestDirectoryNode(id: "/root", name: "root", children: children)
-        let store = FileTreeStore(root: root, childrenByID: [root.id: children])
+    func testCancellationWhileAssigningColors() throws {
         var checks = 0
         #expect(throws: CancellationError.self) {
             try DiskMapColorBranchContext(
-                in: store, layoutRootID: root.id, layoutRootChildren: children,
-                visibleNodeIDs: [children[0].id],
+                visibleNodeIDs: (0..<10).map { "/root/\($0)" },
                 cancellationCheck: {
                     checks += 1
                     if checks == 4 { throw CancellationError() }
@@ -24,24 +20,44 @@ struct DiskMapColorBranchContextTests {
     }
 
     @Test
-    func testCancellationDuringFocusedBranchAncestryWalk() throws {
-        let file = makeTestFileNode(id: "/root/a/b/file", name: "file")
-        let b = makeTestDirectoryNode(id: "/root/a/b", name: "b", children: [file])
-        let a = makeTestDirectoryNode(id: "/root/a", name: "a", children: [b])
-        let root = makeTestDirectoryNode(id: "/root", name: "root", children: [a])
-        let tree = ChartReadProbe(FileTreeStore(root: root, childrenByID: [root.id: [a], a.id: [b], b.id: [file]]))
-        var checks = 0
-        #expect(throws: CancellationError.self) {
-            try DiskMapColorBranchContext(
-                in: tree, layoutRootID: file.id, layoutRootChildren: [],
-                visibleNodeIDs: [file.id],
-                cancellationCheck: {
-                    checks += 1
-                    if checks == 3 { throw CancellationError() }
-                }
-            )
-        }
-        #expect(checks == 3)
-        #expect(tree.childReadCount(for: root.id) == 0)
+    func testItemsShareAColorOnlyOnceAllColorsAreTaken() throws {
+        let ids = (0..<20).map { "/Users/me/Library/item-\($0)" }
+        let indexes = try indexes(for: ids)
+
+        #expect(Set(indexes.prefix(DiskMapPalette.hues.count)).count == DiskMapPalette.hues.count)
+        #expect(zip(indexes, indexes.dropFirst()).allSatisfy { $0 != $1 })
+    }
+
+    @Test
+    func testColorsDoNotDependOnTheRanking() throws {
+        let ids = (0..<8).map { "/root/item-\($0)" }
+
+        #expect(try indexes(for: ids) == Array(indexes(for: ids.reversed()).reversed()))
+    }
+
+    @Test
+    @MainActor func testFreeSpaceTakesNoColor() throws {
+        let volumeRoot = makeTestDirectoryNode(id: "/volume", name: "Volume", children: [])
+        let input = DiskMapFreeSpaceVisualization.input(
+            snapshot: ScanSnapshot(
+                target: ScanTarget(url: volumeRoot.url, kind: .volume),
+                treeStore: FileTreeStore(root: volumeRoot, childrenByID: [:]),
+                startedAt: .distantPast, finishedAt: .distantPast, scanWarnings: [], isComplete: true,
+                volumeCapacity: VolumeCapacitySnapshot(totalCapacity: 100, availableCapacity: 40)
+            ),
+            focusNode: volumeRoot, showFreeSpace: true
+        )
+        let freeSpaceID = try #require(input.treeStore.freeSpaceNode).id
+        let context = DiskMapColorBranchContext(
+            visibleNodeIDs: [freeSpaceID, "/volume/a"], cancellationCheck: {}
+        )
+
+        #expect(context.branch(forNodeID: freeSpaceID) == nil)
+        #expect(context.branch(forNodeID: "/volume/a")?.index == DiskMapPalette.preferredIndex(for: "/volume/a"))
+    }
+
+    private func indexes(for ids: [String]) throws -> [Int] {
+        let context = DiskMapColorBranchContext(visibleNodeIDs: ids, cancellationCheck: {})
+        return try ids.map { try #require(context.branch(forNodeID: $0)).index }
     }
 }

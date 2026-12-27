@@ -44,6 +44,8 @@ struct TreemapLabelCanvas: View, Equatable {
     let colorScheme: ColorScheme
     let contentFrame: CGRect
 
+    @State private var lineCache = TreemapLabelLineCache()
+
     static func == (lhs: TreemapLabelCanvas, rhs: TreemapLabelCanvas) -> Bool {
         lhs.renderVersion == rhs.renderVersion
             && lhs.colorScheme == rhs.colorScheme
@@ -55,14 +57,23 @@ struct TreemapLabelCanvas: View, Equatable {
             let viewportBounds = CGRect(origin: .zero, size: size)
             context.clip(to: Path(viewportBounds))
 
-            for (index, segment) in layout.segments.enumerated() {
-                drawLabel(
-                    for: segment,
-                    paint: layout.paint[index],
-                    in: contentFrame,
-                    viewportBounds: viewportBounds,
-                    context: &context
-                )
+            let labelStyle = TreemapChartStyler.labelStyle(colorScheme: colorScheme)
+            let primaryColor = labelStyle.primaryColor.resolve(in: context.environment).cgColor
+            let secondaryColor = labelStyle.secondaryColor.resolve(in: context.environment).cgColor
+            lineCache.beginDraw()
+            context.withCGContext { cgContext in
+                // Canvas coordinates run downward; glyphs are drawn upward.
+                cgContext.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+                for (index, segment) in layout.segments.enumerated() {
+                    drawLabel(
+                        for: segment,
+                        paint: layout.paint[index],
+                        viewportBounds: viewportBounds,
+                        primaryColor: primaryColor,
+                        secondaryColor: secondaryColor,
+                        in: cgContext
+                    )
+                }
             }
         }
     }
@@ -70,9 +81,10 @@ struct TreemapLabelCanvas: View, Equatable {
     private func drawLabel(
         for segment: TreemapSegment,
         paint: TreemapSegmentPaint,
-        in contentFrame: CGRect,
         viewportBounds: CGRect,
-        context: inout GraphicsContext
+        primaryColor: CGColor,
+        secondaryColor: CGColor,
+        in cgContext: CGContext
     ) {
         let rect = TreemapRenderer.displayRect(for: segment, in: contentFrame)
         guard rect.intersects(viewportBounds),
@@ -85,25 +97,22 @@ struct TreemapLabelCanvas: View, Equatable {
         let availableWidth = rect.width - (horizontalPadding * 2)
         guard availableWidth > 18 else { return }
 
-        let labelStyle = TreemapChartStyler.labelStyle(colorScheme: colorScheme)
-        let name = truncated(segment.label, characterCount: paint.labelCharacterCount, for: availableWidth, averageCharacterWidth: 6.1)
-        let nameText = context.resolve(
-            Text(name)
-                .font(.system(size: 11, weight: segment.showsContainerHeader ? .semibold : .medium))
-                .foregroundStyle(labelStyle.primaryColor)
-        )
-        var labelContext = context
         let clipRect = CGRect(
             x: rect.minX + horizontalPadding,
             y: rect.minY + 3,
             width: availableWidth,
             height: segment.showsContainerHeader ? 15 : max(rect.height - 6, 0)
         )
-        labelContext.clip(to: Path(clipRect))
-        labelContext.draw(
-            nameText,
-            at: CGPoint(x: clipRect.minX, y: clipRect.minY),
-            anchor: .topLeading
+        cgContext.saveGState()
+        defer { cgContext.restoreGState() }
+        cgContext.clip(to: clipRect)
+
+        let name = truncated(segment.label, characterCount: paint.labelCharacterCount, for: availableWidth, averageCharacterWidth: 6.1)
+        draw(
+            lineCache.line(for: name, style: segment.showsContainerHeader ? .containerName : .name),
+            at: clipRect.origin,
+            color: primaryColor,
+            in: cgContext
         )
 
         guard !segment.showsContainerHeader,
@@ -112,16 +121,23 @@ struct TreemapLabelCanvas: View, Equatable {
             return
         }
 
-        let sizeText = context.resolve(
-            Text(paint.sizeLabel)
-                .font(.system(size: 10, weight: .regular))
-                .foregroundStyle(labelStyle.secondaryColor)
-        )
-        labelContext.draw(
-            sizeText,
+        draw(
+            lineCache.line(for: paint.sizeLabel, style: .size),
             at: CGPoint(x: clipRect.minX, y: clipRect.minY + 17),
-            anchor: .topLeading
+            color: secondaryColor,
+            in: cgContext
         )
+    }
+
+    private func draw(
+        _ line: TreemapLabelLineCache.Line,
+        at topLeading: CGPoint,
+        color: CGColor,
+        in cgContext: CGContext
+    ) {
+        cgContext.setFillColor(color)
+        cgContext.textPosition = CGPoint(x: topLeading.x, y: topLeading.y + line.baseline)
+        CTLineDraw(line.ctLine, cgContext)
     }
 
     private func truncated(

@@ -50,14 +50,42 @@ struct FileSystemChangeWatcherTests {
         let alias = root.appending(path: "alias", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: directory)
+        let physicalPath = try #require(directory.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath)
         let buffer = FSEventChangeBuffer(targetURL: alias, sinceEventID: 10)
         let event = buffer.record(
-            path: directory.resolvingSymlinksInPath().appending(path: "new.dat").path,
+            path: physicalPath + "/new.dat",
             rawFlags: UInt32(kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemIsFile),
             eventID: 11
         )
 
         #expect(event?.path == alias.appending(path: "new.dat").path)
+    }
+
+    /// macOS reports `/private/tmp` for a folder that was scanned as `/tmp`. A folder inside a
+    /// scanned disk is already called `/private/tmp`.
+    @Test(.timeLimit(.minutes(1)), arguments: ["/tmp", "/private/tmp"])
+    func watcherReportsChangesBelowTmpWithThePathsOfTheScan(parent: String) async throws {
+        let rootPath = "\(parent)/radix-watcher-\(UUID().uuidString)"
+        let root = URL(filePath: rootPath, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let checkpoint = try DarwinFileSystemEventHistoryProvider().currentCheckpoint(for: root)
+        try Data([1]).write(to: root.appending(path: "new.dat"))
+
+        for try await batch in DarwinFileSystemChangeWatcher(latency: 0.01).changes(for: root, since: checkpoint) {
+            #expect(batch.allSatisfy { $0.path.hasPrefix(rootPath) })
+            if batch.contains(where: { $0.path == rootPath + "/new.dat" }) { return }
+        }
+        throw WatcherTestError.streamEnded
+    }
+
+    /// A slash followed by a combining mark forms one `Character`.
+    @Test
+    func reportsNamesThatStartWithACombiningMark() {
+        let buffer = FSEventChangeBuffer(targetURL: URL(filePath: "/Users/test/Downloads"), sinceEventID: 10)
+        let path = "/Users/test/Downloads/\u{301}a"
+
+        #expect(buffer.record(path: path, rawFlags: UInt32(kFSEventStreamEventFlagItemCreated), eventID: 11)?.path == path)
     }
 
     @Test

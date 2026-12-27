@@ -676,7 +676,7 @@ struct ScanEngineTests {
 
         partial.accumulateFile(
             metadata,
-            url: URL(filePath: "/overflow.bin"),
+            path: "/overflow.bin",
             ownerNodeID: "/"
         )
 
@@ -3966,7 +3966,7 @@ struct ScanEngineTests {
     }
 
     @Test
-    func testFinalizationProgressCoversAssemblyAndIndexing() async throws {
+    func testFinalizationProgressCoversAssembly() async throws {
         let rootURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: rootURL) }
 
@@ -3992,8 +3992,7 @@ struct ScanEngineTests {
 
         #expect(didFinish)
         #expect(finalizingProgress.first?.currentPath == String(localized: "Summarizing results…"))
-        #expect(finalizingProgress.contains { $0.finalizationFraction == 0.5 })
-        #expect(finalizingProgress.contains { $0.finalizationFraction > 0.5 && $0.finalizationFraction < 1 })
+        #expect(finalizingProgress.contains { $0.finalizationFraction > 0 && $0.finalizationFraction < 1 })
         #expect(finalizingProgress.last?.finalizationFraction == 1)
 
         for pair in zip(finalizingProgress, finalizingProgress.dropFirst()) {

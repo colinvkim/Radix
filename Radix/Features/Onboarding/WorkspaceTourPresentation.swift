@@ -240,8 +240,7 @@ struct WorkspaceTourCard: View {
                 advance: tour.advance
             )
             .frame(width: 440)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+            .floatingSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 8)

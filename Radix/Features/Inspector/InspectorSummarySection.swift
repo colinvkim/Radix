@@ -1,10 +1,16 @@
 import SwiftUI
 
-struct InspectorSummarySection: View {
+/// The actions act on the current selection.
+struct InspectorSummarySection: View, Equatable {
     let node: FileNodeRecord
     let availability: FileNodeActionAvailability
     let allowsMoveToTrash: Bool
     let actions: SelectedFileActions
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.node == rhs.node && lhs.availability == rhs.availability
+            && lhs.allowsMoveToTrash == rhs.allowsMoveToTrash
+    }
 
     var body: some View {
         Section {
@@ -37,39 +43,12 @@ struct InspectorSummarySection: View {
                 Spacer(minLength: 4)
 
                 if showsMoreMenu {
-                    Menu {
-                        if availability.canOpen {
-                            Button(FileNodeAction.open.title) {
-                                actions.perform(.open)
-                            }
-                        }
-
-                        if availability.canCopyPath {
-                            Button(FileNodeAction.copyPath.title) {
-                                actions.perform(.copyPath)
-                            }
-                        }
-
-                        if availability.canMoveToTrash && allowsMoveToTrash {
-                            Divider()
-
-                            Button(
-                                FileNodeAction.moveToTrash.title,
-                                systemImage: FileNodeAction.moveToTrash.systemImageName,
-                                role: .destructive
-                            ) {
-                                actions.perform(.moveToTrash)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.title3)
-                            .frame(width: 28, height: 28)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    .help("More Actions")
-                    .accessibilityLabel("More Actions")
+                    InspectorMoreMenu(
+                        availability: availability,
+                        allowsMoveToTrash: allowsMoveToTrash,
+                        actions: actions
+                    )
+                    .equatable()
                 }
             }
         }
@@ -79,5 +58,52 @@ struct InspectorSummarySection: View {
         availability.canOpen
             || availability.canCopyPath
             || (availability.canMoveToTrash && allowsMoveToTrash)
+    }
+}
+
+/// Stays as it is while the same actions apply. They act on the current selection.
+private struct InspectorMoreMenu: View, Equatable {
+    let availability: FileNodeActionAvailability
+    let allowsMoveToTrash: Bool
+    let actions: SelectedFileActions
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.availability == rhs.availability && lhs.allowsMoveToTrash == rhs.allowsMoveToTrash
+    }
+
+    var body: some View {
+        Menu {
+            if availability.canOpen {
+                Button(FileNodeAction.open.title) {
+                    actions.perform(.open)
+                }
+            }
+
+            if availability.canCopyPath {
+                Button(FileNodeAction.copyPath.title) {
+                    actions.perform(.copyPath)
+                }
+            }
+
+            if availability.canMoveToTrash && allowsMoveToTrash {
+                Divider()
+
+                Button(
+                    FileNodeAction.moveToTrash.title,
+                    systemImage: FileNodeAction.moveToTrash.systemImageName,
+                    role: .destructive
+                ) {
+                    actions.perform(.moveToTrash)
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .frame(width: 28, height: 28)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("More Actions")
+        .accessibilityLabel("More Actions")
     }
 }

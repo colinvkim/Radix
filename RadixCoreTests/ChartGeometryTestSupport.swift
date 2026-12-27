@@ -17,6 +17,11 @@ nonisolated final class ChartReadProbe: DiskMapTreeReading, @unchecked Sendable 
     func node(id: String?) -> FileNodeRecord? { store.node(id: id) }
     func parentID(of id: String?) -> String? { store.parentID(of: id) }
     func path(to id: String?) -> [FileNodeRecord] { store.path(to: id) }
+    func nearestContainerIDs(
+        of nodeIDs: Set<String>, excluding excludedIDs: Set<String>, in containerIDs: Set<String>
+    ) -> Set<String> {
+        store.nearestContainerIDs(of: nodeIDs, excluding: excludedIDs, in: containerIDs)
+    }
 
     func children(of id: String?) -> [FileNodeRecord] {
         (try? children(of: id, cancellationCheck: {})) ?? []

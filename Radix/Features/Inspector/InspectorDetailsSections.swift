@@ -266,18 +266,24 @@ struct InspectorSummarizedSection: View {
 }
 
 struct InspectorDetailsSection: View {
-    let node: FileNodeRecord
-    let activeTarget: ScanTarget?
+    let kind: String
+    let modified: String
 
     var body: some View {
         Section("Details") {
-            LabeledContent("Kind") {
-                Text(node.itemKind(activeTarget: activeTarget))
-            }
+            InspectorDetailRow(label: "Kind", value: kind)
+            InspectorDetailRow(label: "Modified", value: modified)
+        }
+    }
+}
 
-            LabeledContent("Modified") {
-                Text(RadixFormatters.date(node.lastModified))
-            }
+private struct InspectorDetailRow: View {
+    let label: LocalizedStringKey
+    let value: String
+
+    var body: some View {
+        LabeledContent(label) {
+            Text(value)
         }
     }
 }

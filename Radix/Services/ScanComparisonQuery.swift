@@ -58,8 +58,9 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         cancellationCheck: () throws -> Void
     ) rethrows -> [ScanComparisonRow] {
         guard !comparators.isEmpty else { return rows }
+        let textOrder = ApproximateTextOrder.current(forComparing: rows.count)
         return try CancellableSort.sortedByIndex(rows, cancellationCheck: cancellationCheck) {
-            sortsBefore($0, $1, using: comparators)
+            sortsBefore($0, $1, using: comparators, textOrder: textOrder)
         }
     }
 
@@ -67,11 +68,19 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
     var order: SortOrder = .forward
 
     func compare(_ lhs: ScanComparisonRow, _ rhs: ScanComparisonRow) -> ComparisonResult {
+        compare(lhs, rhs, textOrder: nil)
+    }
+
+    private func compare(
+        _ lhs: ScanComparisonRow,
+        _ rhs: ScanComparisonRow,
+        textOrder: ApproximateTextOrder?
+    ) -> ComparisonResult {
         let result: ComparisonResult = switch field {
         case .changeKind:
             FileNodeSortComparison.compare(lhs.kind.sortRank, rhs.kind.sortRank)
         case .relativePath:
-            lhs.relativePath.localizedStandardCompare(rhs.relativePath)
+            textOrder.localizedStandardCompare(lhs.relativePath, rhs.relativePath)
         case .beforeAllocatedSize:
             FileNodeSortComparison.compareOptional(lhs.beforeAllocatedSize, rhs.beforeAllocatedSize)
         case .afterAllocatedSize:
@@ -85,19 +94,20 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         case .absoluteAllocatedDelta:
             FileNodeSortComparison.compare(lhs.absoluteAllocatedDelta, rhs.absoluteAllocatedDelta)
         case .itemKind:
-            lhs.itemKind.localizedStandardCompare(rhs.itemKind)
+            textOrder.localizedStandardCompare(lhs.itemKind, rhs.itemKind)
         }
 
         return FileNodeSortComparison.applying(order, to: result)
     }
 
-    static func sortsBefore(
+    private static func sortsBefore(
         _ lhs: ScanComparisonRow,
         _ rhs: ScanComparisonRow,
-        using comparators: [ScanComparisonRowComparator]
+        using comparators: [ScanComparisonRowComparator],
+        textOrder: ApproximateTextOrder?
     ) -> Bool {
         for comparator in comparators {
-            switch comparator.compare(lhs, rhs) {
+            switch comparator.compare(lhs, rhs, textOrder: textOrder) {
             case .orderedAscending:
                 return true
             case .orderedDescending:
@@ -112,7 +122,8 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
             lhsName: lhs.name,
             lhsID: lhs.relativePath,
             rhsName: rhs.name,
-            rhsID: rhs.relativePath
+            rhsID: rhs.relativePath,
+            textOrder: textOrder
         )
         return fallback == .orderedSame ? lhs.id < rhs.id : fallback == .orderedAscending
     }

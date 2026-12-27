@@ -12,7 +12,7 @@ struct InspectorSelectionSummaryTests {
         let store = FileTreeStore(root: root, childrenByID: [root.id: [first, second]])
 
         let summary = InspectorSelectionSummary(
-            selectedNodes: [first, second],
+            selection: FileTreeNodeSelection(nodes: [first, second]),
             fileTreeStore: store
         )
 
@@ -46,7 +46,7 @@ struct InspectorSelectionSummaryTests {
             ])
 
         let summary = InspectorSelectionSummary(
-            selectedNodes: [nestedFile, folder, sibling],
+            selection: FileTreeNodeSelection(nodes: [nestedFile, folder, sibling]),
             fileTreeStore: store
         )
 
@@ -66,7 +66,7 @@ struct InspectorSelectionSummaryTests {
         let store = FileTreeStore(root: root, childrenByID: [root.id: [present]])
 
         let summary = InspectorSelectionSummary(
-            selectedNodes: [present, stale],
+            selection: FileTreeNodeSelection(nodes: [present, stale]),
             fileTreeStore: store
         )
 
@@ -96,7 +96,7 @@ struct InspectorSelectionSummaryTests {
         )
 
         let summary = InspectorSelectionSummary(
-            selectedNodes: [file, package, folder],
+            selection: FileTreeNodeSelection(nodes: [file, package, folder]),
             fileTreeStore: nil
         )
 
@@ -124,7 +124,7 @@ struct InspectorSelectionSummaryTests {
         )
 
         let summary = InspectorSelectionSummary(
-            selectedNodes: [synthetic, clone],
+            selection: FileTreeNodeSelection(nodes: [synthetic, clone]),
             fileTreeStore: nil
         )
 

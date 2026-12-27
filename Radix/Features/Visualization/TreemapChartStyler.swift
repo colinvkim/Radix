@@ -41,6 +41,14 @@ enum TreemapChartStyler {
         )
     }
 
+    /// The color of an item's mark in the list, exactly as its tile shows it.
+    static func legendColor(for token: SunburstColorToken?, colorScheme: ColorScheme) -> Color {
+        TreemapColorResolver.color(
+            for: token ?? .single(id: "", role: .aggregate),
+            appearance: appearance(for: colorScheme)
+        )
+    }
+
     static func labelStyle(colorScheme: ColorScheme) -> TreemapLabelDrawingStyle {
         switch colorScheme {
         case .dark:

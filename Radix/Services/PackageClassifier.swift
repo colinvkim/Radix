@@ -40,6 +40,11 @@ nonisolated struct PackageClassifier: Sendable {
         self.foundationPackageProvider = foundationPackageProvider
     }
 
+    /// Settles the answer from the name of a directory where possible, without its URL.
+    static func isKnownNonPackage(named name: String, hasFinderPackageFlag: Bool?) -> Bool {
+        hasFinderPackageFlag == false && !name.utf8.contains(UInt8(ascii: "."))
+    }
+
     func classification(
         for url: URL,
         hasFinderPackageFlag: Bool? = nil

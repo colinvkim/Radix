@@ -17,6 +17,24 @@ struct BulkDirectoryEnumeratorDescriptorTests {
         #expect(BulkDirectoryEnumerator.NativeName(fileSystemBytes: [0x81]) == nil)
     }
 
+    /// A dot followed by a combining mark forms one `Character`.
+    @Test
+    func testNameAfterDotDoesNotRevealHiddenFiles() throws {
+        let rootURL = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: rootURL) }
+        for name in ["visible", ".git", ".\u{301}a", ".\u{200D}a"] {
+            try Data([1]).write(to: URL(filePath: rootURL.path + "/" + name))
+        }
+
+        for (includeHiddenFiles, count) in [(false, 1), (true, 4)] {
+            let result = try BulkDirectoryEnumerator.directoryEntries(
+                at: rootURL, includeHiddenFiles: includeHiddenFiles,
+                metadataLoader: ScanMetadataLoader(), cancellationCheck: {}
+            )
+            #expect(try #require(result).entries.count == count)
+        }
+    }
+
     @Test
     func testUnicodeNativeNamesOpenExactChildrenRelativeToDescriptor() throws {
         let rootURL = try makeTemporaryDirectory()

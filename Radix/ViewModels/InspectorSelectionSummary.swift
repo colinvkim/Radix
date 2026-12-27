@@ -1,6 +1,7 @@
 import Foundation
 
-nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
+/// A class, because views compare what they are given, and thousands of nodes take long.
+nonisolated final class InspectorSelectionSummary: Sendable {
     let selectedNodes: [FileNodeRecord]
     let topLevelSelectedNodes: [FileNodeRecord]
     let allocatedSize: Int64
@@ -12,16 +13,12 @@ nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
     let selectedStorageCategoryCount: Int
     let containsSharedStorageItems: Bool
     let containsKnownClones: Bool
+    private let isInDisplayOrder: Bool
 
-    init(selectedNodes: [FileNodeRecord], fileTreeStore: FileTreeStore?) {
-        self.selectedNodes = selectedNodes
+    init(selection: FileTreeNodeSelection, fileTreeStore: FileTreeStore?) {
+        selectedNodes = selection.nodes
+        isInDisplayOrder = selection.isInDisplayOrder
 
-        var presentNodeIDs: [String] = []
-        var selectedNodesByID: [String: FileNodeRecord] = [:]
-        if fileTreeStore != nil {
-            presentNodeIDs.reserveCapacity(selectedNodes.count)
-            selectedNodesByID.reserveCapacity(selectedNodes.count)
-        }
         var selectedFolderCount = 0
         var selectedPackageCount = 0
         var selectedFileCount = 0
@@ -46,31 +43,24 @@ nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
             } else if node.mayShareDataBlocks {
                 containsSharedStorageItems = true
             }
-
-            if let fileTreeStore {
-                precondition(
-                    selectedNodesByID.updateValue(node, forKey: node.id) == nil,
-                    "Inspector selection contains duplicate node IDs"
-                )
-                if fileTreeStore.node(id: node.id) != nil {
-                    presentNodeIDs.append(node.id)
-                }
-            }
         }
 
         if let fileTreeStore {
-            topLevelSelectedNodes = fileTreeStore
-                .topLevelNodeIDs(from: presentNodeIDs)
-                .compactMap { selectedNodesByID[$0] }
-            containsOverlappingSelections = topLevelSelectedNodes.count != presentNodeIDs.count
-            missingSelectedNodeCount = selectedNodes.count - presentNodeIDs.count
+            let (presentCount, topLevelOffsets) = fileTreeStore.presence(of: selection)
+            topLevelSelectedNodes = topLevelOffsets.count == selectedNodes.count
+                ? selectedNodes
+                : topLevelOffsets.map { selection.nodes[$0] }
+            containsOverlappingSelections = topLevelOffsets.count != presentCount
+            missingSelectedNodeCount = selectedNodes.count - presentCount
         } else {
             topLevelSelectedNodes = selectedNodes
             containsOverlappingSelections = false
             missingSelectedNodeCount = 0
         }
 
-        allocatedSize = Self.total(\.allocatedSize, in: topLevelSelectedNodes)
+        allocatedSize = topLevelSelectedNodes.reduce(0) {
+            ScanIntegerMath.addingClamped($0, $1.allocatedSize)
+        }
         self.selectedFolderCount = selectedFolderCount
         self.selectedPackageCount = selectedPackageCount
         self.selectedFileCount = selectedFileCount
@@ -93,6 +83,7 @@ nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
 
     func largestSelectedNodes(limit: Int) -> [FileNodeRecord] {
         guard limit > 0 else { return [] }
+        if isInDisplayOrder { return Array(selectedNodes.prefix(limit)) }
         guard selectedNodes.count > limit else {
             return selectedNodesByAllocatedSize
         }
@@ -100,6 +91,7 @@ nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
         var largest: [FileNodeRecord] = []
         largest.reserveCapacity(limit)
         for node in selectedNodes {
+            if largest.count == limit, !Self.isOrderedBefore(node, largest[limit - 1]) { continue }
             let insertionIndex = largest.firstIndex { existing in
                 Self.isOrderedBefore(node, existing)
             } ?? largest.endIndex
@@ -109,15 +101,6 @@ nonisolated struct InspectorSelectionSummary: Equatable, Sendable {
             }
         }
         return largest
-    }
-
-    private static func total(
-        _ keyPath: KeyPath<FileNodeRecord, Int64>,
-        in nodes: [FileNodeRecord]
-    ) -> Int64 {
-        nodes.reduce(0) { total, node in
-            ScanIntegerMath.addingClamped(total, node[keyPath: keyPath])
-        }
     }
 
     private static func isOrderedBefore(_ lhs: FileNodeRecord, _ rhs: FileNodeRecord) -> Bool {

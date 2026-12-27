@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 struct ContentView: View {
+    /// Kept out of this view's own state, so resizing the window only updates the title.
+    @State private var titleSpace = WorkspaceTitleSpace()
     @State private var scanPanelSource = WindowAnchor.Source()
     @EnvironmentObject private var appModel: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -12,6 +14,8 @@ struct ContentView: View {
     @State private var prefersInspectorPresented = true
     @State private var inspectorPreferenceBeforeTour: Bool?
     @State private var sidebarVisibilityBeforeTour: NavigationSplitViewVisibility?
+    @SceneStorage("workspaceShowsContents") private var showsContents = true
+    @State private var showedContentsBeforeTour: Bool?
     @State private var discardPileDragIsActive = false
     @State private var isDiscardPileUndoContext = false
     @State private var discardPileDragMonitorTask: Task<Void, Never>?
@@ -36,6 +40,7 @@ struct ContentView: View {
                 navigation: appModel.navigation,
                 scanComparison: appModel.scanComparison,
                 isInspectorPresented: inspectorPresentation,
+                showsContents: $showsContents,
                 focusedWorkspaceTarget: $focusedWorkspaceTarget,
                 visualizationMode: Binding(
                     get: { appModel.scanVisualizationMode },
@@ -47,6 +52,7 @@ struct ContentView: View {
                 movingToTrashRootNodeIDs: appModel.movingToTrashRootNodeIDs,
                 startupDiskTarget: appModel.startupDiskTarget,
                 fullDiskAccessStatus: appModel.fullDiskAccessStatus,
+                titleSpace: titleSpace,
                 closeScanComparison: {
                     appModel.closeScanComparison()
                 },
@@ -61,6 +67,7 @@ struct ContentView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .focusedSceneValue(\.isWorkspaceWindowFocused, true)
+        .focusedSceneValue(\.showsContents, $showsContents)
         .focusedSceneValue(\.isDiscardPileUndoContext, isDiscardPileUndoContext)
         .background {
             DiscardPileUndoFocusObserver(
@@ -93,11 +100,14 @@ struct ContentView: View {
             )
                 .inspectorColumnWidth(min: 300, ideal: 330, max: 380)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { titleSpace.windowWidth = $0 }
         .onChange(of: appModel.workspaceTourSessionID) { _, sessionID in
             if sessionID != nil {
                 inspectorPreferenceBeforeTour = prefersInspectorPresented
                 sidebarVisibilityBeforeTour = splitViewVisibility
                 splitViewVisibility = .all
+                showedContentsBeforeTour = showsContents
+                showsContents = true
             } else {
                 if let preference = inspectorPreferenceBeforeTour {
                     inspectorPreferenceBeforeTour = nil
@@ -107,6 +117,10 @@ struct ContentView: View {
                 if let visibility = sidebarVisibilityBeforeTour {
                     sidebarVisibilityBeforeTour = nil
                     splitViewVisibility = visibility
+                }
+                if let showedContents = showedContentsBeforeTour {
+                    showedContentsBeforeTour = nil
+                    showsContents = showedContents
                 }
             }
         }
@@ -180,7 +194,7 @@ struct ContentView: View {
                         onCancel: { appModel.dismissGoToPath() },
                         onGo: { path in
                             let succeeded = await appModel.goToPath(path, request: request)
-                            if succeeded { focusedWorkspaceTarget = .contents }
+                            if succeeded { focusedWorkspaceTarget = showsContents ? .contents : .chart }
                             return succeeded
                         }
                     )
@@ -374,8 +388,8 @@ private struct ArchiveOperationBanner: View {
                     .font(.subheadline.weight(.semibold))
                 messageText
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .lineLimit(1)
+            .frame(width: 280, alignment: .leading)
 
             Button {
                 onCancel()
@@ -427,7 +441,6 @@ private struct ExportConfirmationBanner: View {
 
             Text(title)
                 .font(.subheadline.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
 
             Button("Show in Finder") {
                 onReveal()
@@ -648,6 +661,7 @@ private struct WorkspaceDetailView: View {
     @ObservedObject var navigation: WorkspaceNavigationModel
     let scanComparison: ScanComparison?
     @Binding var isInspectorPresented: Bool
+    @Binding var showsContents: Bool
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
     @Binding var visualizationMode: ScanVisualizationMode
 
@@ -657,6 +671,7 @@ private struct WorkspaceDetailView: View {
     let movingToTrashRootNodeIDs: Set<FileNodeRecord.ID>
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
+    let titleSpace: WorkspaceTitleSpace
     let closeScanComparison: () -> Void
     let comparisonRowActions: ScanComparisonRowActions
     let actions: WorkspaceActions
@@ -673,6 +688,7 @@ private struct WorkspaceDetailView: View {
                 scanState: scanState,
                 navigation: navigation,
                 isInspectorPresented: $isInspectorPresented,
+                showsContents: $showsContents,
                 focusedWorkspaceTarget: $focusedWorkspaceTarget,
                 visualizationMode: $visualizationMode,
                 maxRenderedDepth: maxRenderedDepth,
@@ -681,27 +697,9 @@ private struct WorkspaceDetailView: View {
                 movingToTrashRootNodeIDs: movingToTrashRootNodeIDs,
                 startupDiskTarget: startupDiskTarget,
                 fullDiskAccessStatus: fullDiskAccessStatus,
+                titleSpace: titleSpace,
                 actions: actions
             )
-                .toolbar {
-                    ToolbarItemGroup(placement: .navigation) {
-                        Button {
-                            actions.navigateBack()
-                        } label: {
-                            Label("Back", systemImage: "chevron.backward")
-                        }
-                        .disabled(!navigation.canNavigateBack)
-                        .help("Back")
-
-                        Button {
-                            actions.navigateForward()
-                        } label: {
-                            Label("Forward", systemImage: "chevron.forward")
-                        }
-                        .disabled(!navigation.canNavigateForward)
-                        .help("Forward")
-                    }
-                }
         }
     }
 }
@@ -775,6 +773,12 @@ private extension ContentView {
             canRescanCurrentFolder: { appModel.canRescanCurrentFolder },
             compareScans: { appModel.compareScanSnapshots() },
             canCompareScans: { appModel.canCompareScanSnapshots },
+            rescanEntireScan: { appModel.rescanEntireScan() },
+            canRescanEntireScan: { appModel.canRescanEntireScan },
+            exportSnapshot: { appModel.exportCurrentScan() },
+            canExportSnapshot: { appModel.canExportCurrentScan },
+            goToPath: { appModel.presentGoToPath() },
+            canGoToPath: { appModel.canGoToPath },
             handleDroppedURLs: { appModel.handleDroppedURLs($0) },
             selectNodeImmediately: { appModel.select(nodeID: $0) },
             selectNode: { appModel.selectAfterViewUpdate(nodeID: $0) },
@@ -799,12 +803,18 @@ private extension ContentView {
         ScanComparisonRowActions(
             reveal: { appModel.revealComparisonRowInFinder($0) },
             canReveal: { appModel.canRevealComparisonRowInFinder($0) },
-            showInBrowser: { appModel.showComparisonRowInBrowser($0) },
+            showInBrowser: {
+                showsContents = true
+                appModel.showComparisonRowInBrowser($0)
+            },
             canShowInBrowser: { appModel.canShowComparisonRowInBrowser($0) },
             copyPath: { appModel.copyComparisonRowPath($0) },
             revealNode: { appModel.revealComparisonChangeNodeInFinder($0) },
             canRevealNode: { appModel.canRevealComparisonChangeNodeInFinder($0) },
-            showNodeInBrowser: { appModel.showComparisonChangeNodeInBrowser($0) },
+            showNodeInBrowser: {
+                showsContents = true
+                appModel.showComparisonChangeNodeInBrowser($0)
+            },
             canShowNodeInBrowser: { appModel.canShowComparisonChangeNodeInBrowser($0) },
             copyNodePath: { appModel.copyComparisonChangeNodePath($0) }
         )

@@ -9,18 +9,10 @@ enum TopBannerPresentation {
 private struct TopBannerSurfaceModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 9)
+            .floatingSurface(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .frame(maxWidth: 560)
-            .background(
-                .regularMaterial,
-                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-            )
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(.separator.opacity(0.5), lineWidth: 0.5)
-            }
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
     }
 }
 

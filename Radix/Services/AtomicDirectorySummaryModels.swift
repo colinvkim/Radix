@@ -6,7 +6,14 @@ typealias CancellationCheck = @Sendable () throws -> Void
 /// Directory enumeration prefetches resource values, so carrying decoded metadata forward
 /// avoids asking each URL for the same values again when the child is scanned.
 nonisolated struct DirectoryEntry: Sendable {
-    let url: URL
+    private enum Location {
+        case url(URL)
+        /// A child whose path is ordinary, so that it determines the URL. Making a URL
+        /// is slow and few entries need theirs.
+        case child(parentPath: String, name: String, isDirectory: Bool)
+    }
+
+    private let location: Location
     let metadata: NodeMetadata?
     let localizedEnumerationError: Error?
     let isDirectoryHint: Bool?
@@ -21,11 +28,84 @@ nonisolated struct DirectoryEntry: Sendable {
         isDirectoryHint: Bool? = nil,
         nativeName: BulkDirectoryEnumerator.NativeName? = nil
     ) {
-        self.url = url
+        location = .url(url)
         self.metadata = metadata
         self.localizedEnumerationError = localizedEnumerationError
         self.isDirectoryHint = isDirectoryHint
         self.nativeName = nativeName
+    }
+
+    /// `FileNodeRecord` must consider both `parentPath` and `name` ordinary.
+    init(
+        ordinaryParentPath parentPath: String,
+        name: String,
+        isDirectory: Bool,
+        metadata: NodeMetadata,
+        nativeName: BulkDirectoryEnumerator.NativeName?
+    ) {
+        location = .child(parentPath: parentPath, name: name, isDirectory: isDirectory)
+        self.metadata = metadata
+        localizedEnumerationError = nil
+        isDirectoryHint = nil
+        self.nativeName = nativeName
+    }
+
+    var url: URL {
+        switch location {
+        case .url(let url): url
+        case .child(_, _, let isDirectory):
+            URL(filePath: path, directoryHint: isDirectory ? .isDirectory : .notDirectory)
+        }
+    }
+
+    /// The same as `url.path`.
+    var path: String {
+        switch location {
+        case .url(let url): url.path
+        case .child(let parentPath, let name, _): Self.path(of: name, in: parentPath)
+        }
+    }
+
+    private static func path(of name: String, in parentPath: String) -> String {
+        // Scans keep many paths, and "+" would leave unused capacity in each.
+        var path = ""
+        path.reserveCapacity(parentPath.utf8.count + 1 + name.utf8.count)
+        path += parentPath
+        path += "/"
+        path += name
+        return path
+    }
+
+    /// The same as `url.lastPathComponent`.
+    var name: String {
+        switch location {
+        case .url(let url): url.lastPathComponent
+        case .child(_, let name, _): name
+        }
+    }
+
+    /// The name of a record for this entry. `path` is that of the entry.
+    func displayName(path: String) -> String {
+        switch location {
+        case .url(let url): ScanTarget.displayName(for: url, knownPath: path)
+        case .child(_, let name, _): name
+        }
+    }
+
+    /// The same as `url.hasDirectoryPath`.
+    var hasDirectoryPath: Bool {
+        switch location {
+        case .url(let url): url.hasDirectoryPath
+        case .child(_, _, let isDirectory): isDirectory
+        }
+    }
+
+    /// The URL of a record with this entry's path as its ID, if the ID does not determine it.
+    func explicitURL(path: String, isDirectory: Bool) -> URL? {
+        switch location {
+        case .url(let url): FileNodeRecord.explicitURL(url, id: path, isDirectory: isDirectory)
+        case .child(_, _, let hasDirectoryPath): hasDirectoryPath == isDirectory ? nil : url
+        }
     }
 }
 
@@ -61,9 +141,8 @@ nonisolated struct AtomicDirectorySummaryPartial: Sendable {
 
     mutating func accumulateFile(
         _ metadata: NodeMetadata,
-        url: URL,
-        ownerNodeID: String,
-        knownPath: String? = nil
+        path: @autoclosure () -> String,
+        ownerNodeID: String
     ) {
         allocatedSize = ScanIntegerMath.addingClamped(allocatedSize, metadata.allocatedSize)
         logicalSize = ScanIntegerMath.addingClamped(logicalSize, metadata.logicalSize)
@@ -73,7 +152,7 @@ nonisolated struct AtomicDirectorySummaryPartial: Sendable {
         if let claim = SharedAllocationDeduplicator.claim(
             for: metadata,
             ownerNodeID: ownerNodeID,
-            path: knownPath ?? url.path
+            path: path()
         ) {
             sharedAllocationAccumulator.recordSummarizedMember(claim)
         }
