@@ -564,7 +564,16 @@ struct SunburstChartView: View {
         if viewport.perform(
             action,
             in: baseFrame,
-            canZoom: canAdjustViewport
+            canZoom: canAdjustViewport,
+            zoomInAnchor: { transform in
+                SunburstZoomAnchor.point(
+                    selectedNodeID: selectedNodeID,
+                    segments: chartModel.renderedSegments,
+                    centerRadius: chartModel.renderedCenterRadius,
+                    transform: transform,
+                    in: baseFrame
+                )
+            }
         ) {
             clearHover()
         }

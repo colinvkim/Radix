@@ -28,14 +28,19 @@ struct ChartViewportState: DynamicProperty {
     }
 
     @discardableResult
-    func perform(_ action: ChartViewportAction, in frame: CGRect, canZoom: Bool) -> Bool {
+    func perform(
+        _ action: ChartViewportAction,
+        in frame: CGRect,
+        canZoom: Bool,
+        zoomInAnchor: (ChartViewportTransform) -> CGPoint? = { _ in nil }
+    ) -> Bool {
         let nextTransform: ChartViewportTransform
         switch action {
         case .zoomIn, .zoomOut:
             guard canZoom else { return false }
             nextTransform = animator.target.zoomed(
                 by: action == .zoomIn ? ChartViewportTransform.zoomInFactor : ChartViewportTransform.zoomOutFactor,
-                anchor: nil,
+                anchor: action == .zoomIn ? zoomInAnchor(animator.target) : nil,
                 in: frame
             )
         case .reset:
