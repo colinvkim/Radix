@@ -217,6 +217,8 @@ final class WorkspaceTourPresentation: NSObject, ObservableObject, NSPopoverDele
             of: view,
             preferredEdge: edge
         )
+        // Keyboard navigation starts on the first control, which is Stop Tour. Move it to the action.
+        hosting.view.window?.selectNextKeyView(nil)
         // AppKit can decline to show while a SwiftUI control is being laid out.
         // Keep the lesson available until its anchored presentation succeeds.
         if popover.isShown {
