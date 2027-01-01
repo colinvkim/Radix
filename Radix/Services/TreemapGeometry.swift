@@ -14,6 +14,11 @@ nonisolated struct TreemapSegment: Identifiable, Hashable, Sendable {
     let isAggregate: Bool
     let groupedItemCount: Int?
     let showsContainerHeader: Bool
+
+    /// The ID of the tile for the items of a folder that are too small to draw.
+    static func groupID(inFolder folderID: String) -> String {
+        "treemap-aggregate-\(folderID)"
+    }
 }
 
 nonisolated enum TreemapLayout {
@@ -202,18 +207,19 @@ nonisolated enum TreemapLayout {
             cancellationCheck: cancellationCheck
         ) { child in
             availableArea * CGFloat(Double(max(child.allocatedSize, 1)) / max(totalWeight, 1)) < minimumTileArea
-                && !DiskMapFreeSpaceVisualization.isFreeSpace(child)
+                && !DiskMapFreeSpaceVisualization.isCapacity(child)
         }
         var entries = visible.map(Entry.init(node:))
         if let grouped {
+            let groupID = TreemapSegment.groupID(inFolder: parentID)
             entries.append(Entry(
-                id: "treemap-aggregate-\(parentID)",
+                id: groupID,
                 nodeID: nil,
                 label: String(localized: "Smaller Items", comment: "Disk map group for items too small to display individually."),
                 totalSize: grouped.size,
                 isAggregate: true,
                 groupedItemCount: grouped.count,
-                colorID: "treemap-aggregate-\(parentID)",
+                colorID: groupID,
                 node: nil
             ))
         }

@@ -176,15 +176,17 @@ struct FolderRefreshControllerTests {
         harness.controller.update(snapshot: makeFolderRefreshSnapshot(), focusedNodeID: downloads, canRefresh: true)
         try await waitUntil { harness.watcher.requests.count == 1 }
         let firstEventAt = harness.clock.now
-        for _ in 0..<30 {
+        for write in 1...30 where harness.requests.isEmpty {
             try await harness.watcher.emitAndWaitUntilProcessed([changedFile(downloads + "/growing.part")])
-            // Let each timer register, then cross its deadline in 100 ms steps.
-            try await harness.watcher.emitAndWaitUntilProcessed([])
-            for _ in 0..<9 {
+            // Every write replaces the timer. The new one counts from when it starts, so the clock
+            // has to wait for it, and then for the refresh once a 100 ms step has fired it.
+            try await waitUntil { harness.sleepRequests == write && harness.clock.pendingSleeps == 1 }
+            for _ in 0..<9 where harness.clock.pendingSleeps == 1 {
                 harness.clock.advance(by: .milliseconds(100))
-                try await harness.watcher.emitAndWaitUntilProcessed([])
             }
-            if !harness.requests.isEmpty { break }
+            if harness.clock.pendingSleeps == 0 {
+                try await waitUntil { !harness.requests.isEmpty }
+            }
         }
         #expect(harness.requests.first == downloads)
         #expect(harness.requestTimes.first.map { firstEventAt.duration(to: $0) <= .seconds(5) } == true)

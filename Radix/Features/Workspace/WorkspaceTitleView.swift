@@ -131,21 +131,25 @@ struct WorkspacePathView<MenuItems: View>: View {
         ViewThatFits(in: .horizontal) {
             ForEach(WorkspacePathLayout.collapsedAncestors(count: ancestors.count), id: \.self) { collapsed in
                 HStack(spacing: 5) {
-                    ForEach(Array(ancestors.enumerated()), id: \.element.id) { index, folder in
-                        if !collapsed.contains(index) {
-                            WorkspacePathFolderButton(name: folder.name) { open(folder.id) }
-                            separator
-                        } else if index == collapsed.lowerBound {
-                            collapsedFoldersMenu(ancestors[collapsed])
-                            separator
-                        }
+                    folderButtons(ancestors[..<collapsed.lowerBound])
+                    if !collapsed.isEmpty {
+                        collapsedFoldersMenu(ancestors[collapsed])
+                        separator
                     }
+                    folderButtons(ancestors[collapsed.upperBound...])
 
                     currentFolderMenu
                 }
             }
         }
         .font(.title3)
+    }
+
+    private func folderButtons(_ folders: ArraySlice<WorkspacePathFolder>) -> some View {
+        ForEach(folders) { folder in
+            WorkspacePathFolderButton(name: folder.name) { open(folder.id) }
+            separator
+        }
     }
 
     private var separator: some View {
