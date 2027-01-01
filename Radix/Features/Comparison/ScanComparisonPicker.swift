@@ -31,7 +31,13 @@ struct ScanComparisonButton: View {
     let picker: ScanComparisonPicker
 
     var body: some View {
-        Button(action: picker.open) {
+        Button {
+            if picker.isPresented.wrappedValue {
+                picker.isPresented.wrappedValue = false
+            } else {
+                picker.open()
+            }
+        } label: {
             Label(title, systemImage: "clock.arrow.circlepath")
         }
         .labelStyle(.iconOnly)
@@ -67,6 +73,7 @@ struct ScanComparisonPickerView: View {
     @State private var isDropTargeted = false
     @FocusState private var isFocused: Bool
 
+    private static let mapSize: CGFloat = 114
     private static let rowHeight: CGFloat = 30
     private static let visibleRowCount = 6.5
 
@@ -219,6 +226,8 @@ struct ScanComparisonPickerView: View {
                         .transition(.opacity)
                 }
             }
+            // A popover makes anything flexible smaller before it grows.
+            .frame(width: Self.mapSize, height: Self.mapSize)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: scan.overview)
             .padding(.bottom, 7)
 
