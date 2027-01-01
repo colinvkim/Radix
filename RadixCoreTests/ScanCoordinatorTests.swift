@@ -3758,6 +3758,7 @@ private func makeCoordinatorAppDependencies(
             persistence: TestRecentTargetPersistence(),
             isAvailable: { _ in true }
         ),
+        savedSnapshots: SavedSnapshotStore(persistence: TestSavedSnapshotPersistence()),
         systemActions: systemActions,
         scanService: scanService,
         usageStats: TestAppUsageStatsStore()

@@ -97,7 +97,8 @@ extension AppSystemActions {
         },
         presentScanPanel: { _, _, complete in complete(nil) },
         presentExportScanPanel: { _ in nil },
-        presentComparisonSnapshotPanel: { nil },
+        presentComparisonSnapshotPanel: { [] },
+        presentSnapshotFolderPanel: { nil },
         fileExists: { _ in false },
         verifyTrashIdentity: { _ in .matches },
         inspectContents: { _ in
@@ -163,6 +164,18 @@ final class TestAppPreferencesStore: AppPreferencesPersisting {
     func saveHighestLaunchedVersion(_ version: String) {
         preferences.highestLaunchedVersion = version
     }
+}
+
+final class TestSavedSnapshotPersistence: SavedSnapshotPersisting {
+    var paths: [String]
+
+    init(paths: [String] = []) {
+        self.paths = paths
+    }
+
+    func loadSavedSnapshotPaths() -> [String] { paths }
+
+    func saveSavedSnapshotPaths(_ paths: [String]) { self.paths = paths }
 }
 
 final class TestRecentTargetPersistence: RecentTargetPersisting {

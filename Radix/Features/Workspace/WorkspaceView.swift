@@ -90,6 +90,7 @@ struct WorkspaceView: View {
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
     let titleSpace: WorkspaceTitleSpace
+    let comparisonPicker: ScanComparisonPicker
     let actions: WorkspaceActions
 
     var body: some View {
@@ -241,6 +242,13 @@ struct WorkspaceView: View {
 
             if scanState.snapshot != nil {
                 ToolbarItem(placement: .automatic) {
+                    ScanComparisonButton(
+                        title: String(localized: "Compare with Earlier Scan", comment: "Toolbar action that lists the earlier scans of the open folder."),
+                        picker: comparisonPicker
+                    )
+                }
+
+                ToolbarItem(placement: .automatic) {
                     visualizationModePicker
                 }
 
@@ -340,7 +348,7 @@ private extension WorkspaceView {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func hidingWindowToolbarBackgroundWhenAvailable() -> some View {
         if #available(macOS 15.0, *) {

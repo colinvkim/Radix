@@ -146,17 +146,17 @@ enum SystemIntegration {
     }
 
     @MainActor
-    static func presentComparisonSnapshotPanel() async -> URL? {
-        guard !Task.isCancelled else { return nil }
+    static func presentComparisonSnapshotPanel() async -> [URL] {
+        guard !Task.isCancelled else { return [] }
 
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [radixScanArchiveContentType]
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
         panel.canCreateDirectories = false
-        panel.prompt = String(localized: "Choose", comment: "Open panel action button for choosing a saved scan snapshot.")
-        panel.message = String(localized: "Choose a Radix scan snapshot.", comment: "Open panel instruction for selecting a saved scan snapshot.")
+        panel.prompt = String(localized: "Add", comment: "Open panel action button for adding saved snapshots to a comparison.")
+        panel.message = String(localized: "Choose snapshots to compare.", comment: "Open panel instruction for adding saved snapshots to a comparison.")
 
         let cancellationState = PanelCancellationState()
         let presentation = PanelPresentation(
@@ -164,7 +164,7 @@ enum SystemIntegration {
             parentWindow: comparisonPanelParentWindow,
             cancellationState: cancellationState
         )
-        return await withTaskCancellationHandler {
+        let selectedURL = await withTaskCancellationHandler {
             await presentation.begin()
         } onCancel: {
             cancellationState.cancel()
@@ -172,12 +172,27 @@ enum SystemIntegration {
                 presentation.cancel()
             }
         }
+        return selectedURL == nil ? [] : panel.urls
     }
 
     @MainActor
+    static func presentSnapshotFolderPanel() async -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = String(localized: "Choose", comment: "Open panel action button for choosing the folder that snapshots are saved in.")
+        panel.message = String(localized: "Choose where Radix saves a snapshot after each scan.", comment: "Open panel instruction for choosing the folder that snapshots are saved in.")
+        guard let parent = comparisonPanelParentWindow else { return nil }
+        return await panel.beginSheetModal(for: parent) == .OK ? panel.url : nil
+    }
+
+    /// The sheet that the panel was opened from, but not a popover, which closes.
+    @MainActor
     private static var comparisonPanelParentWindow: NSWindow? {
-        NSApp.keyWindow ??
+        NSApp.mainWindow?.attachedSheet ??
             NSApp.mainWindow ??
+            NSApp.keyWindow ??
             NSApp.windows.first { window in
                 window.isVisible && !window.isMiniaturized
             }

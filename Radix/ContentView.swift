@@ -33,12 +33,14 @@ struct ContentView: View {
                 discardPileDragIsActive: discardPileDragIsActive,
                 actions: sidebarActions
             )
+                // A comparison has no use for the sidebar.
+                .toolbar(removing: appModel.scanComparison == nil ? nil : .sidebarToggle)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 320)
         } detail: {
             WorkspaceDetailView(
                 scanState: appModel.scanState,
                 navigation: appModel.navigation,
-                scanComparison: appModel.scanComparison,
+                comparisonBrowser: appModel.scanComparisonBrowser,
                 isInspectorPresented: inspectorPresentation,
                 showsContents: $showsContents,
                 focusedWorkspaceTarget: $focusedWorkspaceTarget,
@@ -53,10 +55,8 @@ struct ContentView: View {
                 startupDiskTarget: appModel.startupDiskTarget,
                 fullDiskAccessStatus: appModel.fullDiskAccessStatus,
                 titleSpace: titleSpace,
-                closeScanComparison: {
-                    appModel.closeScanComparison()
-                },
-                comparisonRowActions: comparisonRowActions,
+                comparisonPicker: comparisonPicker,
+                comparisonActions: comparisonActions,
                 actions: workspaceActions
             )
             .background { WindowAnchor(source: scanPanelSource).frame(width: 0, height: 0) }
@@ -91,13 +91,19 @@ struct ContentView: View {
         .environmentObject(tourPresentation)
         .modifier(WorkspaceQuickLookPreview(controller: appModel.quickLook))
         .inspector(isPresented: inspectorPresentation) {
-            SelectionInspectorView(
-                scanState: appModel.scanState,
-                navigation: appModel.navigation,
-                fullDiskAccessStatus: appModel.fullDiskAccessStatus,
-                discardPileRootNodeIDs: appModel.discardPileRootNodeIDs,
-                actions: selectionInspectorActions
-            )
+            Group {
+                if let browser = appModel.scanComparisonBrowser {
+                    ScanComparisonInspectorView(browser: browser, actions: comparisonActions)
+                } else {
+                    SelectionInspectorView(
+                        scanState: appModel.scanState,
+                        navigation: appModel.navigation,
+                        fullDiskAccessStatus: appModel.fullDiskAccessStatus,
+                        discardPileRootNodeIDs: appModel.discardPileRootNodeIDs,
+                        actions: selectionInspectorActions
+                    )
+                }
+            }
                 .inspectorColumnWidth(min: 300, ideal: 330, max: 380)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { titleSpace.windowWidth = $0 }
@@ -133,18 +139,8 @@ struct ContentView: View {
             updateInspectorPresentation(hasSnapshot: snapshot != nil)
         }
         .onChange(of: appModel.scanComparison != nil) { _, isComparing in
-            if isComparing {
-                focusedWorkspaceTarget = nil
-                setInspectorPresented(false)
-            } else {
-                Task { @MainActor in
-                    await Task.yield()
-                    guard appModel.scanComparison == nil else { return }
-                    updateInspectorPresentation(
-                        hasSnapshot: appModel.scanState.snapshot != nil
-                    )
-                }
-            }
+            if isComparing { focusedWorkspaceTarget = nil }
+            updateInspectorPresentation(hasSnapshot: appModel.scanState.snapshot != nil)
         }
         .overlay(alignment: .top) {
             if let archiveOperation = appModel.archiveOperation {
@@ -241,30 +237,8 @@ struct ContentView: View {
                 }
             case .comparisonSetup:
                 if let setup = appModel.pendingComparisonSetup {
-                    ScanComparisonSetupSheet(
-                        setup: setup,
-                        canUseCurrentScan: appModel.canUseCurrentScanInComparisonSetup,
-                        onChooseSnapshot: { slot in
-                            appModel.chooseComparisonSnapshot(for: slot)
-                        },
-                        onDropSnapshot: { url, slot in
-                            appModel.dropComparisonSnapshot(url, for: slot)
-                        },
-                        onUseCurrentScan: { slot in
-                            appModel.useCurrentScanForComparisonSlot(slot)
-                        },
-                        onClear: { slot in
-                            appModel.clearComparisonSlot(slot)
-                        },
-                        onSwap: {
-                            appModel.swapPendingComparisonSetup()
-                        },
-                        onCancel: {
-                            appModel.cancelComparisonSetup()
-                        },
-                        onCompare: {
-                            appModel.confirmComparisonSetup()
-                        }
+                    ScanComparisonPickerView(
+                        setup: setup, autosavesCurrentScan: false, isSheet: true, actions: comparisonPickerActions
                     )
                 }
             }
@@ -599,7 +573,11 @@ private struct ImportSnapshotStatCard: View {
 private extension ContentView {
     var activeSheetBinding: Binding<AppPresentationCoordinator.Sheet?> {
         Binding(
-            get: { appModel.presentationCoordinator.activeSheet },
+            get: {
+                let sheet = appModel.presentationCoordinator.activeSheet
+                if case .comparisonSetup = sheet, hasComparisonButton { return nil }
+                return sheet
+            },
             set: { newValue in
                 if newValue == nil {
                     appModel.dismissActiveSheet()
@@ -659,7 +637,7 @@ private extension ContentView {
 private struct WorkspaceDetailView: View {
     @ObservedObject var scanState: ScanCoordinator
     @ObservedObject var navigation: WorkspaceNavigationModel
-    let scanComparison: ScanComparison?
+    let comparisonBrowser: ScanComparisonBrowserModel?
     @Binding var isInspectorPresented: Bool
     @Binding var showsContents: Bool
     @FocusState.Binding var focusedWorkspaceTarget: WorkspaceFocusTarget?
@@ -672,17 +650,24 @@ private struct WorkspaceDetailView: View {
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
     let titleSpace: WorkspaceTitleSpace
-    let closeScanComparison: () -> Void
-    let comparisonRowActions: ScanComparisonRowActions
+    let comparisonPicker: ScanComparisonPicker
+    let comparisonActions: ScanComparisonActions
     let actions: WorkspaceActions
 
     var body: some View {
-        if let scanComparison {
+        if let comparisonBrowser {
             ScanComparisonView(
-                comparison: scanComparison,
-                actions: comparisonRowActions,
-                onClose: closeScanComparison
+                browser: comparisonBrowser,
+                isInspectorPresented: $isInspectorPresented,
+                showsContents: $showsContents,
+                focusedWorkspaceTarget: $focusedWorkspaceTarget,
+                depthLimit: maxRenderedDepth,
+                titleSpace: titleSpace,
+                picker: comparisonPicker,
+                actions: comparisonActions
             )
+            // Another comparison starts with its own layout and hover.
+            .id(comparisonBrowser.comparison.id)
         } else {
             WorkspaceView(
                 scanState: scanState,
@@ -698,6 +683,7 @@ private struct WorkspaceDetailView: View {
                 startupDiskTarget: startupDiskTarget,
                 fullDiskAccessStatus: fullDiskAccessStatus,
                 titleSpace: titleSpace,
+                comparisonPicker: comparisonPicker,
                 actions: actions
             )
         }
@@ -743,12 +729,12 @@ private extension ContentView {
     }
 
     var canPresentInspector: Bool {
-        appModel.scanState.snapshot != nil && appModel.scanComparison == nil
+        appModel.scanState.snapshot != nil || appModel.scanComparison != nil
     }
 
     func updateInspectorPresentation(hasSnapshot: Bool) {
         setInspectorPresented(
-            prefersInspectorPresented && hasSnapshot && appModel.scanComparison == nil
+            prefersInspectorPresented && (hasSnapshot || appModel.scanComparison != nil)
         )
     }
 
@@ -799,24 +785,56 @@ private extension ContentView {
         )
     }
 
-    var comparisonRowActions: ScanComparisonRowActions {
-        ScanComparisonRowActions(
-            reveal: { appModel.revealComparisonRowInFinder($0) },
-            canReveal: { appModel.canRevealComparisonRowInFinder($0) },
+    /// The popover belongs to a button that is only there with a scan or a comparison on screen.
+    private var hasComparisonButton: Bool {
+        appModel.scanState.snapshot != nil || appModel.scanComparison != nil
+    }
+
+    var comparisonPicker: ScanComparisonPicker {
+        ScanComparisonPicker(
+            setup: appModel.pendingComparisonSetup,
+            autosavesCurrentScan: appModel.autosavesCurrentScan,
+            isPresented: Binding(
+                get: {
+                    guard case .comparisonSetup = appModel.presentationCoordinator.activeSheet else { return false }
+                    return hasComparisonButton && !appModel.isChoosingComparisonSnapshots
+                },
+                set: { if !$0 { appModel.dismissComparisonPopover() } }
+            ),
+            canOpen: { appModel.canCompareScanSnapshots },
+            open: { appModel.compareScanSnapshots() },
+            actions: comparisonPickerActions
+        )
+    }
+
+    var comparisonPickerActions: ScanComparisonPickerActions {
+        ScanComparisonPickerActions(
+            compare: { appModel.confirmComparisonSetup(earlierID: $0) },
+            chooseLater: { appModel.chooseLaterComparisonScan($0) },
+            chooseFiles: { appModel.chooseComparisonSnapshots() },
+            addDroppedFiles: { appModel.addComparisonSnapshots($0) },
+            remove: { appModel.removeComparisonSnapshot($0) },
+            revealInFinder: { appModel.revealComparisonSnapshotInFinder($0) },
+            loadOverview: { await appModel.loadComparisonOverview(for: $0) },
+            saveEveryScan: { Task { await appModel.startAutosavingFromComparisonSetup() } },
+            exportSnapshot: { appModel.exportCurrentScanFromComparisonSetup() },
+            cancel: { appModel.cancelComparisonSetup() }
+        )
+    }
+
+    var comparisonActions: ScanComparisonActions {
+        ScanComparisonActions(
+            canShowInBrowser: { appModel.canShowComparisonItemInBrowser($0) },
             showInBrowser: {
                 showsContents = true
-                appModel.showComparisonRowInBrowser($0)
+                appModel.showComparisonItemInBrowser($0)
             },
-            canShowInBrowser: { appModel.canShowComparisonRowInBrowser($0) },
-            copyPath: { appModel.copyComparisonRowPath($0) },
-            revealNode: { appModel.revealComparisonChangeNodeInFinder($0) },
-            canRevealNode: { appModel.canRevealComparisonChangeNodeInFinder($0) },
-            showNodeInBrowser: {
-                showsContents = true
-                appModel.showComparisonChangeNodeInBrowser($0)
-            },
-            canShowNodeInBrowser: { appModel.canShowComparisonChangeNodeInBrowser($0) },
-            copyNodePath: { appModel.copyComparisonChangeNodePath($0) }
+            canReveal: { appModel.canRevealComparisonItemInFinder($0) },
+            reveal: { appModel.revealComparisonItemInFinder($0) },
+            copyPath: { appModel.copyComparisonItemPath($0) },
+            canChooseOtherScans: { appModel.canCompareScanSnapshots },
+            chooseOtherScans: { appModel.compareScanSnapshots() },
+            close: { appModel.closeScanComparison() }
         )
     }
 

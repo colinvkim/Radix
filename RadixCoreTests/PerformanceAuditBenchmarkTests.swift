@@ -123,38 +123,40 @@ struct PerformanceAuditBenchmarkTests {
         })
         let comparison = try await service.compare(before: before, after: after)
         #expect(comparison.rows.count == count)
-        let model = ScanComparisonBrowserModel(searchDebounceNanoseconds: 0)
+        let model = ScanComparisonBrowserModel(comparison: comparison, searchDebounceNanoseconds: 0)
         defer { model.cancel() }
-        let queries: [(String, ScanComparisonRowQuery)] = [
-            ("initial", .init(searchText: "", sortOrder: [])),
-            ("path", .init(searchText: "", sortOrder: [], pathPrefix: "item-0.dat")),
-            ("sort", .init(searchText: "", sortOrder: [.defaultOrder])),
-            ("search_cold", .init(searchText: "item-0.dat", sortOrder: [])),
-            ("search_warm", .init(searchText: "item-1.dat", sortOrder: [])),
+        let steps: [(String, () -> Void)] = [
+            ("folder", {}),
+            ("all_changes", { model.scope = .allChanges }),
+            ("sort", { model.sortOrder = [ScanComparisonRowComparator(field: .relativePath)] }),
+            ("search_cold", { model.searchText = "item-0.dat" }),
+            ("search_warm", { model.searchText = "item-1.dat" }),
         ]
-        for (phase, query) in queries {
+        for (phase, step) in steps {
             let start = ContinuousClock.now
-            model.refresh(
-                comparisonID: comparison.id, rows: comparison.rows,
-                changeTree: comparison.changeTree, query: query
-            )
+            step()
             try await waitUntil("comparison refresh \(phase)", timeout: 60) { !model.isRefreshing }
             let seconds = BenchmarkSupport.durationSeconds(start.duration(to: .now))
             var fingerprint = ChartResponsivenessBenchmarkSupport.fnvOffsetBasis
-            for row in model.displayedRows {
-                ChartResponsivenessBenchmarkSupport.hash(row.relativePath, into: &fingerprint)
+            for item in model.listing {
+                ChartResponsivenessBenchmarkSupport.hash(item.relativePath, into: &fingerprint)
             }
-            // Sets have process-dependent iteration order; hash ordered projection nodes and totals.
-            ChartResponsivenessBenchmarkSupport.hash(String(reflecting: model.projection.roots), into: &fingerprint)
-            ChartResponsivenessBenchmarkSupport.hash(
-                "\(model.projection.totalImpact):\(model.projection.representedImpact):\(model.projection.hiddenRootCount)",
-                into: &fingerprint
-            )
             Self.report(
                 phase: "comparison_refresh_\(phase)", count: count, seconds: seconds,
-                extra: "rows=\(model.displayedRows.count) fingerprint=\(String(fingerprint, radix: 16))"
+                extra: "rows=\(model.listing.count) fingerprint=\(String(fingerprint, radix: 16))"
             )
         }
+
+        let request = ScanComparisonMapRequest(
+            comparison: comparison, folderPath: "",
+            changeKinds: ScanComparisonBrowserModel.allChangeKinds, depthLimit: 4, totals: model.totals
+        )
+        let start = ContinuousClock.now
+        let layout = try await ScanComparisonMapLayout.layoutInBackground(for: request, size: CGSize(width: 1_000, height: 500))
+        Self.report(
+            phase: "comparison_map", count: count,
+            seconds: BenchmarkSupport.durationSeconds(start.duration(to: .now)), extra: "tiles=\(layout.segments.count)"
+        )
         withExtendedLifetime(comparison) {}
     }
 

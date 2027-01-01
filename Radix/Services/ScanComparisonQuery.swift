@@ -45,40 +45,54 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         case increase
         case decrease
         case allocatedDelta
-        case absoluteAllocatedDelta
+        case grossChange
         case itemKind
     }
 
-    static let defaultOrder = ScanComparisonRowComparator(field: .absoluteAllocatedDelta, order: .reverse)
+    static let defaultOrder = ScanComparisonRowComparator(field: .grossChange, order: .reverse)
     static let defaultSortOrder = [defaultOrder]
 
-    static func sorted(
-        _ rows: [ScanComparisonRow],
+    static func sorted<Item: ScanComparisonSortable>(
+        _ items: [Item],
         using comparators: [ScanComparisonRowComparator],
         cancellationCheck: () throws -> Void
-    ) rethrows -> [ScanComparisonRow] {
-        guard !comparators.isEmpty else { return rows }
-        let textOrder = ApproximateTextOrder.current(forComparing: rows.count)
-        return try CancellableSort.sortedByIndex(rows, cancellationCheck: cancellationCheck) {
+    ) rethrows -> [Item] {
+        guard !comparators.isEmpty else { return items }
+        let textOrder = ApproximateTextOrder.current(forComparing: items.count)
+        return try CancellableSort.sortedByIndex(items, cancellationCheck: cancellationCheck) {
             sortsBefore($0, $1, using: comparators, textOrder: textOrder)
+        }
+    }
+
+    /// Sorts indices of `items`, which stay where they are.
+    static func sort<Item: ScanComparisonSortable>(
+        _ indices: inout [Int],
+        of items: [Item],
+        using comparators: [ScanComparisonRowComparator],
+        cancellationCheck: () throws -> Void
+    ) rethrows -> [Int] {
+        guard !comparators.isEmpty else { return indices }
+        let textOrder = ApproximateTextOrder.current(forComparing: indices.count)
+        return try CancellableSort.sorted(&indices, cancellationCheck: cancellationCheck) {
+            sortsBefore(items[$0], items[$1], using: comparators, textOrder: textOrder)
         }
     }
 
     let field: Field
     var order: SortOrder = .forward
 
-    func compare(_ lhs: ScanComparisonRow, _ rhs: ScanComparisonRow) -> ComparisonResult {
+    func compare(_ lhs: ScanComparisonItem, _ rhs: ScanComparisonItem) -> ComparisonResult {
         compare(lhs, rhs, textOrder: nil)
     }
 
     private func compare(
-        _ lhs: ScanComparisonRow,
-        _ rhs: ScanComparisonRow,
+        _ lhs: some ScanComparisonSortable,
+        _ rhs: some ScanComparisonSortable,
         textOrder: ApproximateTextOrder?
     ) -> ComparisonResult {
         let result: ComparisonResult = switch field {
         case .changeKind:
-            FileNodeSortComparison.compare(lhs.kind.sortRank, rhs.kind.sortRank)
+            FileNodeSortComparison.compare(lhs.changeSortRank, rhs.changeSortRank)
         case .relativePath:
             textOrder.localizedStandardCompare(lhs.relativePath, rhs.relativePath)
         case .beforeAllocatedSize:
@@ -86,13 +100,13 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         case .afterAllocatedSize:
             FileNodeSortComparison.compareOptional(lhs.afterAllocatedSize, rhs.afterAllocatedSize)
         case .increase:
-            FileNodeSortComparison.compare(max(0, lhs.allocatedDelta), max(0, rhs.allocatedDelta))
+            FileNodeSortComparison.compare(lhs.increasedAllocatedSize, rhs.increasedAllocatedSize)
         case .decrease:
-            FileNodeSortComparison.compare(min(0, rhs.allocatedDelta), min(0, lhs.allocatedDelta))
+            FileNodeSortComparison.compare(lhs.reclaimedAllocatedSize, rhs.reclaimedAllocatedSize)
         case .allocatedDelta:
             FileNodeSortComparison.compare(lhs.allocatedDelta, rhs.allocatedDelta)
-        case .absoluteAllocatedDelta:
-            FileNodeSortComparison.compare(lhs.absoluteAllocatedDelta, rhs.absoluteAllocatedDelta)
+        case .grossChange:
+            FileNodeSortComparison.compare(lhs.grossChangedAllocatedSize, rhs.grossChangedAllocatedSize)
         case .itemKind:
             textOrder.localizedStandardCompare(lhs.itemKind, rhs.itemKind)
         }
@@ -100,9 +114,9 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         return FileNodeSortComparison.applying(order, to: result)
     }
 
-    private static func sortsBefore(
-        _ lhs: ScanComparisonRow,
-        _ rhs: ScanComparisonRow,
+    private static func sortsBefore<Item: ScanComparisonSortable>(
+        _ lhs: Item,
+        _ rhs: Item,
         using comparators: [ScanComparisonRowComparator],
         textOrder: ApproximateTextOrder?
     ) -> Bool {
@@ -134,7 +148,7 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
     let changeKinds: Set<ScanComparisonChangeKind>
     let searchText: String
     let sortOrder: [ScanComparisonRowComparator]
-    /// Limits evidence to one top-level contributor while retaining its full descendant rows.
+    /// Limits evidence to one folder, at any depth.
     let pathPrefix: String?
 
     init(
@@ -162,49 +176,51 @@ nonisolated struct ScanComparisonRowQuery: Equatable, Sendable {
         searchIndex: ScanComparisonSearchIndex? = nil,
         cancellationCheck: CancellationCheck
     ) throws -> [ScanComparisonRow] {
+        try matchingIndices(in: rows, searchIndex: searchIndex, cancellationCheck: cancellationCheck).map { rows[$0] }
+    }
+
+    /// The indices of the matching rows, in order.
+    func matchingIndices(
+        in rows: [ScanComparisonRow],
+        searchIndex: ScanComparisonSearchIndex? = nil,
+        cancellationCheck: CancellationCheck
+    ) throws -> [Int] {
         try cancellationCheck()
         let query = SearchNormalizer.normalize(
             searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         )
         let prefix = pathPrefix ?? ""
+        var indices: [Int] = []
         if query.isEmpty, prefix.isEmpty, changeKinds.count == ScanComparisonChangeKind.allCases.count {
-            return try ScanComparisonRowComparator.sorted(rows, using: sortOrder, cancellationCheck: cancellationCheck)
-        }
-
-        var filteredRows: [ScanComparisonRow] = []
-        filteredRows.reserveCapacity(rows.count)
-        for (offset, row) in rows.enumerated() {
-            if offset.isMultiple(of: 256) {
-                try cancellationCheck()
-            }
-            guard changeKinds.contains(row.kind) else { continue }
-            guard prefix.isEmpty || row.relativePath == prefix
-                    || FilePathContainment.remainder(of: row.relativePath, below: prefix) != nil else {
-                continue
-            }
-            guard !query.isEmpty else {
-                filteredRows.append(row)
-                continue
-            }
-            if let searchIndex {
-                if searchIndex.row(row, matches: query) {
-                    filteredRows.append(row)
+            indices = Array(rows.indices)
+        } else {
+            for (offset, row) in rows.enumerated() {
+                if offset.isMultiple(of: 256) {
+                    try cancellationCheck()
                 }
-                continue
-            }
-            if SearchNormalizer.normalize(row.name).contains(query)
-                || SearchNormalizer.normalize(row.relativePath).contains(query) {
-                filteredRows.append(row)
+                guard changeKinds.contains(row.kind) else { continue }
+                guard prefix.isEmpty || row.relativePath == prefix
+                        || FilePathContainment.remainder(of: row.relativePath, below: prefix) != nil else {
+                    continue
+                }
+                let matchesSearch = if query.isEmpty {
+                    true
+                } else if let searchIndex {
+                    searchIndex.row(row, matches: query)
+                } else {
+                    SearchNormalizer.normalize(row.name).contains(query)
+                        || SearchNormalizer.normalize(row.relativePath).contains(query)
+                }
+                if matchesSearch { indices.append(offset) }
             }
         }
 
         try cancellationCheck()
-        guard !sortOrder.isEmpty else { return filteredRows }
-        let sortedRows = try ScanComparisonRowComparator.sorted(
-            filteredRows, using: sortOrder,
-            cancellationCheck: cancellationCheck
+        guard !sortOrder.isEmpty else { return indices }
+        let sortedIndices = try ScanComparisonRowComparator.sort(
+            &indices, of: rows, using: sortOrder, cancellationCheck: cancellationCheck
         )
         try cancellationCheck()
-        return sortedRows
+        return sortedIndices
     }
 }

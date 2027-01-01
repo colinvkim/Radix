@@ -4,6 +4,7 @@ import Foundation
 struct AppDependencies {
     var preferences: any AppPreferencesPersisting
     var recentTargets: RecentTargetStore
+    var savedSnapshots: SavedSnapshotStore
     var systemActions: AppSystemActions
     var scanService: any ScanEventStreaming
     var fileSystemChangeWatcher: any FileSystemChangeWatching
@@ -14,6 +15,7 @@ struct AppDependencies {
     init(
         preferences: any AppPreferencesPersisting,
         recentTargets: RecentTargetStore,
+        savedSnapshots: SavedSnapshotStore,
         systemActions: AppSystemActions,
         scanService: any ScanEventStreaming = IncrementalScanService(),
         fileSystemChangeWatcher: any FileSystemChangeWatching = DarwinFileSystemChangeWatcher(),
@@ -23,6 +25,7 @@ struct AppDependencies {
     ) {
         self.preferences = preferences
         self.recentTargets = recentTargets
+        self.savedSnapshots = savedSnapshots
         self.systemActions = systemActions
         self.scanService = scanService
         self.fileSystemChangeWatcher = fileSystemChangeWatcher
@@ -41,6 +44,7 @@ struct AppDependencies {
                     systemActions.isExistingDirectory(target.url)
                 }
             ),
+            savedSnapshots: SavedSnapshotStore(persistence: UserDefaultsSavedSnapshotPersistence()),
             systemActions: systemActions,
             usageStats: UserDefaultsAppUsageStatsStore()
         )

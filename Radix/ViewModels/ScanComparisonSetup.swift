@@ -1,29 +1,21 @@
 import Foundation
 
-nonisolated enum ScanComparisonCandidateSource: Equatable, Sendable {
+nonisolated enum ScanComparisonCandidateSource: Hashable, Sendable {
     case archive(URL)
     case currentSnapshot(UUID)
-}
 
-nonisolated enum ScanComparisonSlot: String, CaseIterable, Identifiable, Sendable {
-    case before
-    case after
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .before:
-            return String(localized: "Earlier Scan", comment: "Comparison slot label for the older scan.")
-        case .after:
-            return String(localized: "Later Scan", comment: "Comparison slot label for the newer scan.")
-        }
+    /// A snapshot is a folder that looks like a file, so its URL can end in a slash or not.
+    /// The source is the same either way.
+    static func snapshotFile(at url: URL) -> Self {
+        .archive(URL(filePath: url.standardizedFileURL.path, directoryHint: .notDirectory))
     }
 }
 
 nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
-    let id: UUID
+    typealias ID = ScanComparisonCandidateSource
+
     let source: ScanComparisonCandidateSource
+    let snapshotID: UUID
     let displayName: String
     let path: String
     let targetKind: ScanTargetKind
@@ -33,10 +25,14 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
     let directoryCount: Int
     let warningCount: Int
     let scanOptions: ScanOptions?
+    /// Nil for an older snapshot until its map was read.
+    fileprivate(set) var overview: ScanMapOverview?
+
+    var id: ID { source }
 
     init(preview: ScanArchivePreview) {
-        self.id = UUID()
-        self.source = .archive(preview.archiveURL)
+        self.source = .snapshotFile(at: preview.archiveURL)
+        self.snapshotID = preview.snapshotID
         self.displayName = preview.target.displayName
         self.path = preview.target.path
         self.targetKind = preview.target.kind
@@ -46,11 +42,12 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
         self.directoryCount = preview.directoryCount
         self.warningCount = preview.warningCount
         self.scanOptions = preview.scanOptions
+        self.overview = preview.overview
     }
 
     init(snapshot: ScanSnapshot) {
-        self.id = snapshot.id
         self.source = .currentSnapshot(snapshot.id)
+        self.snapshotID = snapshot.id
         self.displayName = snapshot.target.displayName
         self.path = snapshot.target.url.path
         self.targetKind = snapshot.target.kind
@@ -60,156 +57,254 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
         self.directoryCount = snapshot.aggregateStats.directoryCount
         self.warningCount = snapshot.scanWarnings.count
         self.scanOptions = snapshot.scanOptions
+        self.overview = ScanMapOverview(snapshot.treeStore)
     }
 
-    var isCurrentScan: Bool {
-        if case .currentSnapshot = source {
-            return true
-        }
-        return false
-    }
-}
+    var isCurrentScan: Bool { archiveURL == nil }
 
-nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
-    let id: UUID
-    var before: ScanComparisonCandidate?
-    var after: ScanComparisonCandidate?
-    var loadingSlot: ScanComparisonSlot?
-    var errorMessage: String?
-
-    init(
-        before: ScanComparisonCandidate? = nil,
-        after: ScanComparisonCandidate? = nil,
-        loadingSlot: ScanComparisonSlot? = nil,
-        errorMessage: String? = nil
-    ) {
-        self.id = UUID()
-        self.before = before
-        self.after = after
-        self.loadingSlot = loadingSlot
-        self.errorMessage = errorMessage
-    }
-
-    var canCompare: Bool {
-        guard loadingSlot == nil,
-              let before,
-              let after else {
-            return false
-        }
-        return before.source != after.source && validationMessage == nil
-    }
-
-    var validationMessage: String? {
-        guard let before,
-              let after else {
-            return nil
-        }
-        if before.source == after.source {
-            return String(
-                localized: "Choose two different scans.",
-                comment: "Error shown when both comparison slots contain the same scan."
-            )
-        }
-        guard before.targetKind == after.targetKind,
-              Self.normalizedRootPath(before.path) == Self.normalizedRootPath(after.path) else {
-            return String(
-                localized: "Choose scans of the same location.",
-                comment: "Error shown when comparing scans of different locations."
-            )
-        }
-        if before.scanDate > after.scanDate {
-            return String(
-                localized: "The earlier scan must precede the later scan.",
-                comment: "Error shown when comparison slots are in reverse chronological order."
-            )
-        }
+    var archiveURL: URL? {
+        if case .archive(let url) = source { return url }
         return nil
     }
 
-    var coverageWarningMessage: String? {
-        guard let before,
-              let after,
-              validationMessage == nil else {
-            return nil
-        }
+    var location: ScanComparisonLocation {
+        ScanComparisonLocation(
+            path: URL(filePath: path, directoryHint: .isDirectory).standardizedFileURL.path,
+            kind: targetKind
+        )
+    }
 
+    /// Whether this is a copy of the same scan. A scan that Radix has removed files from keeps
+    /// its ID and date, but isn't the same as the copy saved before.
+    func isSameScan(as other: ScanComparisonCandidate) -> Bool {
+        snapshotID == other.snapshotID
+            && abs(scanDate.timeIntervalSince(other.scanDate)) < 1
+            && totalAllocatedSize == other.totalAllocatedSize
+            && fileCount == other.fileCount
+            && directoryCount == other.directoryCount
+    }
+
+    /// Latest first. A saved copy of the scan on screen is the older of the two.
+    fileprivate static func isLater(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.snapshotID == rhs.snapshotID, lhs.isCurrentScan != rhs.isCurrentScan { return lhs.isCurrentScan }
+        if lhs.scanDate != rhs.scanDate { return lhs.scanDate > rhs.scanDate }
+        if lhs.isCurrentScan != rhs.isCurrentScan { return lhs.isCurrentScan }
+        return (lhs.archiveURL?.path ?? "") > (rhs.archiveURL?.path ?? "")
+    }
+}
+
+nonisolated struct ScanComparisonLocation: Hashable, Sendable {
+    let path: String
+    let kind: ScanTargetKind
+}
+
+/// The scans that can be compared, and the two that are chosen. Only an older scan of the same
+/// location can be chosen as the earlier one, so the choice can't be wrong.
+nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
+    let id: UUID
+    /// Latest first.
+    private(set) var scans: [ScanComparisonCandidate]
+    private(set) var laterID: ScanComparisonCandidate.ID?
+    private(set) var earlierID: ScanComparisonCandidate.ID?
+    /// How many files or folders are still being read.
+    var pendingLoadCount = 0
+    /// Why the last file couldn't be added.
+    var errorMessage: String?
+    private var didChoose = false
+
+    init(currentScan: ScanComparisonCandidate? = nil, savedScans: [ScanComparisonCandidate] = []) {
+        self.id = UUID()
+        self.scans = []
+        merge([currentScan].compactMap { $0 } + savedScans)
+        chooseDefaults(near: currentScan?.location)
+    }
+
+    var isLoading: Bool { pendingLoadCount > 0 }
+
+    var later: ScanComparisonCandidate? { scan(laterID) }
+    var earlier: ScanComparisonCandidate? { scan(earlierID) }
+
+    /// The older scans of the later scan's location.
+    var earlierScans: [ScanComparisonCandidate] {
+        guard let later else { return [] }
+        return earlierScans(than: later)
+    }
+
+    /// Every scan by location, the location of the later scan first.
+    var scansByLocation: [(location: ScanComparisonLocation, scans: [ScanComparisonCandidate])] {
+        let groups = Dictionary(grouping: scans, by: \.location)
+        let first = later?.location
+        return groups
+            .map { (location: $0.key, scans: $0.value) }
+            .sorted {
+                if ($0.location == first) != ($1.location == first) { return $0.location == first }
+                return $0.location.path.localizedStandardCompare($1.location.path) == .orderedAscending
+            }
+    }
+
+    var chosenScans: (before: ScanComparisonCandidate, after: ScanComparisonCandidate)? {
+        guard let earlier, let later else { return nil }
+        return (earlier, later)
+    }
+
+    var canCompare: Bool { chosenScans != nil }
+
+    /// What to know before comparing `before` with the later scan.
+    func settingsNote(for before: ScanComparisonCandidate?) -> String? {
+        guard let before, let after = later else { return nil }
         switch (before.scanOptions, after.scanOptions) {
         case let (beforeOptions?, afterOptions?) where beforeOptions != afterOptions:
             return String(
-                localized: "Coverage warning: Scan settings differ, so added or removed items may reflect coverage changes rather than disk changes.",
-                comment: "Non-blocking warning shown before comparing scans made with different settings."
+                localized: "These scans used different settings, so some items may only look added or removed.",
+                comment: "Note shown before comparing scans made with different settings."
             )
         case (nil, _), (_, nil):
             return String(
-                localized: "Coverage warning: Scan settings are unavailable for one or both scans, so some changes may be caused by different scan coverage.",
-                comment: "Non-blocking warning shown before comparing scans whose settings are unavailable."
+                localized: "One of these scans doesn’t say which settings it used, so some items may only look added or removed.",
+                comment: "Note shown before comparing scans when the settings of one are unknown."
             )
         default:
             return nil
         }
     }
 
-    var resolvedCandidates: (before: ScanComparisonCandidate, after: ScanComparisonCandidate)? {
-        guard let before,
-              let after else {
-            return nil
-        }
-        return (before, after)
-    }
-
     var currentSnapshotID: UUID? {
-        if case .currentSnapshot(let id)? = before?.source {
-            return id
-        }
-        if case .currentSnapshot(let id)? = after?.source {
-            return id
-        }
+        for case let scan? in [earlier, later] where scan.isCurrentScan { return scan.snapshotID }
         return nil
     }
 
-    func candidate(for slot: ScanComparisonSlot) -> ScanComparisonCandidate? {
-        switch slot {
-        case .before:
-            return before
-        case .after:
-            return after
+    mutating func setOverview(_ overview: ScanMapOverview, for id: ScanComparisonCandidate.ID) {
+        guard let index = scans.firstIndex(where: { $0.id == id }) else { return }
+        scans[index].overview = overview
+    }
+
+    mutating func chooseLater(_ id: ScanComparisonCandidate.ID?) {
+        guard let scan = scan(id) else { return }
+        didChoose = true
+        laterID = scan.id
+        keepValidEarlierScan()
+    }
+
+    mutating func chooseEarlier(_ id: ScanComparisonCandidate.ID?) {
+        guard let id else {
+            earlierID = nil
+            return
+        }
+        guard earlierScans.contains(where: { $0.id == id }) else { return }
+        didChoose = true
+        earlierID = id
+    }
+
+    /// Starts from the two scans of the comparison on screen, unless the user already chose.
+    mutating func chooseAgain(before: UUID, after: UUID) {
+        guard !didChoose, let later = scans.first(where: { $0.snapshotID == after }),
+              let earlier = earlierScans(than: later).first(where: { $0.snapshotID == before }) else { return }
+        laterID = later.id
+        earlierID = earlier.id
+    }
+
+    /// Adds scans that Radix knew about, and leaves what the user chose in the meantime alone.
+    /// `openID` is the imported snapshot on screen, which should be one of the two.
+    mutating func addKnownScans(_ candidates: [ScanComparisonCandidate], openID: ScanComparisonCandidate.ID? = nil) {
+        merge(candidates)
+        guard !didChoose, later?.isCurrentScan != true else {
+            keepValidEarlierScan()
+            return
+        }
+        guard let open = scan(openID) else {
+            chooseDefaults(near: later?.location)
+            return
+        }
+        if earlierScans(than: open).isEmpty {
+            chooseDefaults(near: open.location)
+            if laterID != open.id { earlierID = open.id }
+        } else {
+            laterID = open.id
+            keepValidEarlierScan()
         }
     }
 
-    func canAssignCurrentScan(to slot: ScanComparisonSlot) -> Bool {
-        let otherCandidate = switch slot {
-        case .before:
-            after
-        case .after:
-            before
+    /// Adds scans that the user pointed at, and chooses them.
+    mutating func addChosenScans(_ candidates: [ScanComparisonCandidate]) {
+        errorMessage = nil
+        merge(candidates)
+        // A copy of a scan in the list stands for that scan.
+        let added = candidates.compactMap { candidate in
+            scans.first { $0.id == candidate.id || $0.isSameScan(as: candidate) }
+        }.sorted(by: ScanComparisonCandidate.isLater)
+        guard let latest = added.first else { return }
+
+        if let later {
+            let earlier = earlierScans(than: later)
+            if let choice = added.first(where: { scan in earlier.contains { $0.id == scan.id } }) {
+                earlierID = choice.id
+                return
+            }
+            guard latest.id != later.id else {
+                if let archive = candidates.first, archive.id != later.id {
+                    errorMessage = String(
+                        localized: "“\(archive.archiveURL?.lastPathComponent ?? archive.displayName)” is a copy of the scan you’re comparing.",
+                        comment: "Shown when a snapshot added to a comparison is the same scan as the one already chosen as the later scan."
+                    )
+                }
+                return
+            }
         }
-        return otherCandidate?.isCurrentScan != true
+        didChoose = true
+        let previous = later
+        laterID = latest.id
+        let earlier = earlierScans(than: latest)
+        earlierID = (added.dropFirst().first { scan in earlier.contains { $0.id == scan.id } }
+            ?? previous.flatMap { scan in earlier.first { $0.id == scan.id } }
+            ?? earlier.first)?.id
     }
 
-    mutating func setCandidate(_ candidate: ScanComparisonCandidate?, for slot: ScanComparisonSlot) {
-        switch slot {
-        case .before:
-            before = candidate
-        case .after:
-            after = candidate
+    mutating func remove(_ id: ScanComparisonCandidate.ID) {
+        let index = earlierScans.firstIndex { $0.id == id }
+        scans.removeAll { $0.id == id }
+        if laterID == id {
+            laterID = nil
+            didChoose = false
+            chooseDefaults(near: nil)
+        } else if earlierID == id {
+            // The next one takes its place, as in other lists.
+            let remaining = earlierScans
+            earlierID = remaining.isEmpty ? nil : remaining[min(index ?? 0, remaining.count - 1)].id
         }
     }
 
-    mutating func swap() {
-        Swift.swap(&before, &after)
-        switch loadingSlot {
-        case .before:
-            loadingSlot = .after
-        case .after:
-            loadingSlot = .before
-        case nil:
-            break
-        }
+    private func scan(_ id: ScanComparisonCandidate.ID?) -> ScanComparisonCandidate? {
+        guard let id else { return nil }
+        return scans.first { $0.id == id }
     }
 
-    private static func normalizedRootPath(_ path: String) -> String {
-        URL(filePath: path, directoryHint: .isDirectory)
-            .standardizedFileURL
-            .path
+    private func earlierScans(than later: ScanComparisonCandidate) -> [ScanComparisonCandidate] {
+        guard let index = scans.firstIndex(where: { $0.id == later.id }) else { return [] }
+        return scans[(index + 1)...].filter { $0.location == later.location }
+    }
+
+    private mutating func merge(_ candidates: [ScanComparisonCandidate]) {
+        for candidate in candidates.sorted(by: ScanComparisonCandidate.isLater)
+        where !scans.contains(where: { $0.id == candidate.id || $0.isSameScan(as: candidate) }) {
+            scans.append(candidate)
+        }
+        scans.sort(by: ScanComparisonCandidate.isLater)
+    }
+
+    /// The scan on screen, or the latest one of `location`, and the one before it.
+    private mutating func chooseDefaults(near location: ScanComparisonLocation?) {
+        let nearby = scans.filter { $0.location == location }
+        let later = nearby.first(where: \.isCurrentScan)
+            ?? nearby.first
+            ?? scans.first { !earlierScans(than: $0).isEmpty }
+            ?? scans.first
+        laterID = later?.id
+        earlierID = nil
+        keepValidEarlierScan()
+    }
+
+    private mutating func keepValidEarlierScan() {
+        let earlier = earlierScans
+        if !earlier.contains(where: { $0.id == earlierID }) { earlierID = earlier.first?.id }
     }
 }

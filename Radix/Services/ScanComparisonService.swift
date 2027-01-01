@@ -143,6 +143,15 @@ nonisolated struct ScanComparisonSummary: Equatable, Sendable {
         grewCount + shrankCount
     }
 
+    func count(of kind: ScanComparisonChangeKind) -> Int {
+        switch kind {
+        case .added: addedCount
+        case .removed: removedCount
+        case .grew: grewCount
+        case .shrank: shrankCount
+        case .moved: movedCount
+        }
+    }
 }
 
 nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
@@ -204,10 +213,6 @@ nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
         (afterLogicalSize ?? 0) - (beforeLogicalSize ?? 0)
     }
 
-    var absoluteAllocatedDelta: Int64 {
-        abs(allocatedDelta)
-    }
-
     /// The filesystem location this row points at — the after node when present (added, grew,
     /// shrank), otherwise the before node (removed). Used for Finder reveal and path copy.
     var fileURL: URL? {
@@ -226,6 +231,8 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
     let parentPath: String?
     let childPaths: [String]
     let directChangeKind: ScanComparisonChangeKind?
+    /// Where the comparison's rows have the change of this path itself.
+    let rowIndex: Int?
     let beforeNode: FileNodeRecord?
     let afterNode: FileNodeRecord?
     let increasedAllocatedSize: Int64
@@ -289,29 +296,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
             )
         }
     }
-
-    func impact(for kind: ScanComparisonChangeKind) -> Int64 {
-        if kind == .moved {
-            return Int64(movedCount)
-        }
-        return ScanIntegerMath.saturatingAdd(
-            increasedAllocatedSizeByKind[kind, default: 0],
-            reclaimedAllocatedSizeByKind[kind, default: 0]
-        )
-    }
-
-    func impact(for changeKinds: Set<ScanComparisonChangeKind>) -> Int64 {
-        var storageImpact: Int64 = 0
-        var hasStorageKind = false
-        for kind in changeKinds where kind != .moved {
-            hasStorageKind = true
-            storageImpact = ScanIntegerMath.saturatingAdd(storageImpact, impact(for: kind))
-        }
-        if hasStorageKind { return storageImpact }
-        return changeKinds.contains(.moved) ? Int64(movedCount) : 0
-    }
 }
-
 
 nonisolated enum ScanComparisonConfidence: String, Equatable, Sendable {
     /// Both scans are complete, target the same root, use matching known options, and report
@@ -852,6 +837,7 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private struct AggregateAccumulator {
         var directChangeKind: ScanComparisonChangeKind?
+        var rowIndex: Int?
         var increasedAllocatedSize: Int64 = 0
         var reclaimedAllocatedSize: Int64 = 0
         var addedCount = 0
@@ -986,11 +972,12 @@ nonisolated struct ScanComparisonService: Sendable {
         var accumulators: [AggregateAccumulator] = [AggregateAccumulator()]
         accumulators.reserveCapacity(rows.count * 2)
 
-        for row in rows {
+        for (rowIndex, row) in rows.enumerated() {
             try Task.checkCancellation()
             let index = tree.index(of: row.relativePath.withoutEmptyPathComponents)
             while accumulators.count < tree.paths.count { accumulators.append(AggregateAccumulator()) }
             accumulators[index].include(row)
+            accumulators[index].rowIndex = rowIndex
         }
         // Each parent comes before its children, so all of them are complete when added to it.
         for index in accumulators.indices.dropFirst().reversed() {
@@ -1025,6 +1012,7 @@ nonisolated struct ScanComparisonService: Sendable {
                 parentPath: tree.parents[index] == 0 ? nil : tree.paths[tree.parents[index]],
                 childPaths: try sortedChildPaths(of: index),
                 directChangeKind: accumulator.directChangeKind,
+                rowIndex: accumulator.rowIndex,
                 beforeNode: beforeNode,
                 afterNode: afterNode,
                 increasedAllocatedSize: accumulator.increasedAllocatedSize,

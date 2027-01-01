@@ -18,7 +18,7 @@ final class WorkspaceTitleSpace: ObservableObject {
         let windowButtonsWidth: CGFloat = 130
         let historyButtonsWidth: CGFloat = 96
         // They sit above the inspector once it is open, but it takes up no room yet when it starts to.
-        let trailingButtonsWidth: CGFloat = 200
+        let trailingButtonsWidth: CGFloat = 240
         let start = max(contentFrame.minX, windowButtonsWidth) + historyButtonsWidth
         let end = min(contentFrame.maxX - 12, windowWidth - trailingButtonsWidth)
         let width = max(end - start, 160)
@@ -34,6 +34,17 @@ private struct WorkspaceTitleWidth: ViewModifier {
     }
 }
 
+extension View {
+    /// Lays out the two lines of the title up to the edge of the map, so they never run into
+    /// the inspector or the buttons.
+    func workspaceTitle(in space: WorkspaceTitleSpace) -> some View {
+        lineLimit(1)
+            .modifier(WorkspaceTitleWidth(space: space))
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.leading, 4)
+    }
+}
+
 /// The window's title: the path from the scanned folder to the open one, and what to know about this scan.
 struct WorkspaceTitleView: View {
     @ObservedObject var navigation: WorkspaceNavigationModel
@@ -41,34 +52,88 @@ struct WorkspaceTitleView: View {
     let snapshot: ScanSnapshot
     let focusNode: FileNodeRecord
     let fullDiskAccessStatus: FullDiskAccessStatus
-    /// Up to the edge of the map, so the path never runs into the inspector or the buttons.
     let space: WorkspaceTitleSpace
     let actions: WorkspaceActions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            path
+            WorkspacePathView(
+                ancestors: navigation.breadcrumbNodes.dropLast().map {
+                    WorkspacePathFolder(id: $0.id, name: $0.name, systemImage: symbolName(for: $0))
+                },
+                name: focusNode.name,
+                help: focusNode.url.path,
+                open: { actions.focusNode($0) }
+            ) {
+                menuItems
+            }
+            .workspaceTourAnchor(.folderPath)
+
             WorkspaceScanStatusView(
                 snapshot: snapshot,
                 fullDiskAccessStatus: fullDiskAccessStatus,
                 openFullDiskAccessSettings: actions.openFullDiskAccessSettings
             )
         }
-        .lineLimit(1)
-        .modifier(WorkspaceTitleWidth(space: space))
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.leading, 4)
+        .workspaceTitle(in: space)
     }
 
-    private var path: some View {
-        let ancestors = Array(navigation.breadcrumbNodes.dropLast())
+    @ViewBuilder
+    private var menuItems: some View {
+        Section {
+            Button("Go to Path…", systemImage: "arrow.turn.down.right", action: actions.goToPath)
+                .disabled(!actions.canGoToPath())
+            if !snapshot.source.isImported {
+                Button(FileNodeAction.revealInFinder.title, systemImage: FileNodeAction.revealInFinder.systemImageName) {
+                    actions.bulkFileActions.revealInFinder([focusNode])
+                }
+            }
+            Button(FileNodeAction.copyPath.title, systemImage: FileNodeAction.copyPath.systemImageName) {
+                actions.bulkFileActions.copyPaths([focusNode])
+            }
+        }
 
-        return ViewThatFits(in: .horizontal) {
+        Section {
+            if !snapshot.source.isImported {
+                Button("Rescan Entire Scan", systemImage: "arrow.clockwise", action: actions.rescanEntireScan)
+                    .disabled(!actions.canRescanEntireScan())
+            }
+            Button("Compare Scans…", systemImage: "rectangle.split.2x1", action: actions.compareScans)
+                .disabled(!actions.canCompareScans())
+            Button("Export Snapshot…", systemImage: "square.and.arrow.up", action: actions.exportSnapshot)
+                .disabled(!actions.canExportSnapshot())
+        }
+    }
+
+    private func symbolName(for node: FileNodeRecord) -> String {
+        node.id == snapshot.root.id && snapshot.target.kind == .volume
+            ? "internaldrive"
+            : node.systemImageName
+    }
+}
+
+struct WorkspacePathFolder: Identifiable {
+    let id: String
+    let name: String
+    let systemImage: String
+}
+
+/// The path to the open folder. Each folder on it opens with a click, and the last one has a menu.
+struct WorkspacePathView<MenuItems: View>: View {
+    /// Outermost first, without the open folder.
+    let ancestors: [WorkspacePathFolder]
+    let name: String
+    let help: String
+    let open: (WorkspacePathFolder.ID) -> Void
+    @ViewBuilder let menuItems: MenuItems
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
             ForEach(WorkspacePathLayout.collapsedAncestors(count: ancestors.count), id: \.self) { collapsed in
                 HStack(spacing: 5) {
-                    ForEach(Array(ancestors.enumerated()), id: \.element.id) { index, node in
+                    ForEach(Array(ancestors.enumerated()), id: \.element.id) { index, folder in
                         if !collapsed.contains(index) {
-                            WorkspacePathFolderButton(node: node) { actions.focusNode(node.id) }
+                            WorkspacePathFolderButton(name: folder.name) { open(folder.id) }
                             separator
                         } else if index == collapsed.lowerBound {
                             collapsedFoldersMenu(ancestors[collapsed])
@@ -81,7 +146,6 @@ struct WorkspaceTitleView: View {
             }
         }
         .font(.title3)
-        .workspaceTourAnchor(.folderPath)
     }
 
     private var separator: some View {
@@ -91,10 +155,10 @@ struct WorkspaceTitleView: View {
             .accessibilityHidden(true)
     }
 
-    private func collapsedFoldersMenu(_ folders: ArraySlice<FileNodeRecord>) -> some View {
+    private func collapsedFoldersMenu(_ folders: ArraySlice<WorkspacePathFolder>) -> some View {
         Menu {
-            ForEach(folders.reversed()) { node in
-                Button(node.name, systemImage: symbolName(for: node)) { actions.focusNode(node.id) }
+            ForEach(folders.reversed()) { folder in
+                Button(folder.name, systemImage: folder.systemImage) { open(folder.id) }
             }
         } label: {
             Image(systemName: "ellipsis")
@@ -112,32 +176,10 @@ struct WorkspaceTitleView: View {
 
     private var currentFolderMenu: some View {
         Menu {
-            Section {
-                Button("Go to Path…", systemImage: "arrow.turn.down.right", action: actions.goToPath)
-                    .disabled(!actions.canGoToPath())
-                if !snapshot.source.isImported {
-                    Button(FileNodeAction.revealInFinder.title, systemImage: FileNodeAction.revealInFinder.systemImageName) {
-                        actions.bulkFileActions.revealInFinder([focusNode])
-                    }
-                }
-                Button(FileNodeAction.copyPath.title, systemImage: FileNodeAction.copyPath.systemImageName) {
-                    actions.bulkFileActions.copyPaths([focusNode])
-                }
-            }
-
-            Section {
-                if !snapshot.source.isImported {
-                    Button("Rescan Entire Scan", systemImage: "arrow.clockwise", action: actions.rescanEntireScan)
-                        .disabled(!actions.canRescanEntireScan())
-                }
-                Button("Compare Scans…", systemImage: "rectangle.split.2x1", action: actions.compareScans)
-                    .disabled(!actions.canCompareScans())
-                Button("Export Snapshot…", systemImage: "square.and.arrow.up", action: actions.exportSnapshot)
-                    .disabled(!actions.canExportSnapshot())
-            }
+            menuItems
         } label: {
             HStack(spacing: 5) {
-                Text(focusNode.name)
+                Text(name)
                     .fontWeight(.semibold)
                     .truncationMode(.middle)
                 Image(systemName: "chevron.down")
@@ -150,36 +192,30 @@ struct WorkspaceTitleView: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .help(focusNode.url.path)
+        .help(help)
         .accessibilityLabel(String(
-            localized: "Current location, \(focusNode.name)",
+            localized: "Current location, \(name)",
             comment: "Accessibility label for the breadcrumb button of the location currently shown."
         ))
-    }
-
-    private func symbolName(for node: FileNodeRecord) -> String {
-        node.id == snapshot.root.id && snapshot.target.kind == .volume
-            ? "internaldrive"
-            : node.systemImageName
     }
 }
 
 private struct WorkspacePathFolderButton: View {
-    let node: FileNodeRecord
+    let name: String
     let action: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            Text(node.name)
+            Text(name)
                 .foregroundStyle(isHovered ? .primary : .secondary)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .accessibilityLabel(String(
-            localized: "Show \(node.name)",
+            localized: "Show \(name)",
             comment: "Accessibility label for a breadcrumb button that navigates to an ancestor location."
         ))
         .accessibilityHint(String(localized: "Navigates to this location.", comment: "Accessibility hint for ancestor breadcrumb buttons."))
