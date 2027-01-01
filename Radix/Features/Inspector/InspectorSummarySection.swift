@@ -34,8 +34,8 @@ struct InspectorSummarySection: View, Equatable {
                         Text(node.url.path)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                             .help(node.url.path)
                     }
                 }
