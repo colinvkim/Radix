@@ -789,8 +789,8 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeComparisonSetupPresentation() {
-        if let setup = comparison.setup {
-            presentationCoordinator.present(.sheet(.comparisonSetup(setup.id)))
+        if let setupID = comparison.setupID {
+            presentationCoordinator.present(.sheet(.comparisonSetup(setupID)))
         } else {
             dismissPresentation(.comparisonSetup)
         }
@@ -928,7 +928,7 @@ final class AppModel: ObservableObject {
         !tourSession.isActive && !scanCoordinator.isForegroundScanOperationInProgress &&
             !isExportPanelPresented &&
             !isArchiveOperationInProgress && !trashFlow.isDeletingPermanently &&
-            comparison.setup == nil &&
+            comparison.setupID == nil &&
             pendingImportPreview == nil
     }
 
@@ -1118,7 +1118,7 @@ final class AppModel: ObservableObject {
         if isArchiveOperationInProgress {
             return String(localized: "Cancel the current archive operation before importing a snapshot.", comment: "Error shown when importing is attempted during another archive operation.")
         }
-        if comparison.setup != nil {
+        if comparison.setupID != nil {
             return String(localized: "Finish or cancel the current comparison setup before importing a snapshot.", comment: "Error shown when importing is attempted during comparison setup.")
         }
         if pendingImportPreview != nil {
@@ -1137,7 +1137,7 @@ final class AppModel: ObservableObject {
         if isArchiveOperationInProgress {
             return String(localized: "Cancel the current archive operation before comparing snapshots.", comment: "Error shown when comparison is attempted during another archive operation.")
         }
-        if comparison.setup != nil {
+        if comparison.setupID != nil {
             return String(localized: "Finish or cancel the current comparison setup before comparing snapshots.", comment: "Error shown when comparison is attempted during comparison setup.")
         }
         if pendingImportPreview != nil {

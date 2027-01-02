@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Observation
 import os
 import Testing
 
@@ -4111,6 +4112,41 @@ struct AppModelDependencyTests {
         #expect(appChanged)
     }
 
+    /// The picker follows every change, and the buttons that open it only whether it is open.
+    @Test
+    func testViewsFollowOnlyTheComparisonStateTheyRead() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
+        var actions = AppSystemActions.inert
+        actions.presentComparisonSnapshotPanel = { [] }
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                systemActions: actions,
+                scanArchiveService: fixture.makeService()
+            ))
+        model.compareScanSnapshots()
+
+        let button = ObservedChange { _ = model.canCompareScanSnapshots }
+        let listed = ObservedChange { _ = model.comparison.setup }
+        try await waitUntil("snapshots are listed") { model.comparison.setup?.scans.count == 2 }
+        #expect(listed.happened)
+        let chosen = ObservedChange { _ = model.comparison.setup }
+        model.comparison.choose(.snapshotFile(at: fixture.urls[0]), as: .earlier)
+        #expect(chosen.happened)
+        #expect(!button.happened)
+
+        let panelOpened = ObservedChange { _ = model.comparison.isChoosingFiles }
+        model.comparison.chooseFiles()
+        #expect(panelOpened.happened)
+        let panelClosed = ObservedChange { _ = model.comparison.isChoosingFiles }
+        try await waitUntil("the panel closes") { !model.comparison.isChoosingFiles }
+        #expect(panelClosed.happened)
+
+        #expect(!button.happened)
+        model.comparison.cancelSetup()
+        #expect(button.happened)
+    }
+
     @Test
     func testClosingTheComparisonSetupStopsReadingSnapshots() async throws {
         let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
@@ -4368,6 +4404,18 @@ struct AppModelDependencyTests {
         #expect(savedSnapshots.paths.isEmpty)
     }
 
+}
+
+/// Whether anything that `read` used has changed since, as SwiftUI would see it.
+@MainActor
+private final class ObservedChange {
+    private(set) var happened = false
+
+    init(_ read: () -> Void) {
+        withObservationTracking(read) { [weak self] in
+            MainActor.assumeIsolated { self?.happened = true }
+        }
+    }
 }
 
 /// Saved scans of one location, a day apart, oldest first.

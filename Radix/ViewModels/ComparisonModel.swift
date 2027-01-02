@@ -7,6 +7,8 @@ import Observation
 final class ComparisonModel {
     /// Only while the user chooses what to compare.
     private(set) var setup: ScanComparisonSetup?
+    /// Tells whether there is a setup without following every change to it.
+    private(set) var setupID: UUID?
     /// The comparison on screen.
     private(set) var browser: ScanComparisonBrowserModel?
     private(set) var isChoosingFiles = false
@@ -67,9 +69,10 @@ final class ComparisonModel {
     private func setSetup(_ newSetup: ScanComparisonSetup?) {
         // Refreshing the sheet for the same value would close its open menus.
         guard newSetup != setup else { return }
-        let isSame = newSetup?.id == setup?.id
         setup = newSetup
-        if !isSame { onPresentationChange?() }
+        guard newSetup?.id != setupID else { return }
+        setupID = newSetup?.id
+        onPresentationChange?()
     }
 
     /// Changes the setup, unless it was closed or replaced in the meantime.
