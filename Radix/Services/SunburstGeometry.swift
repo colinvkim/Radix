@@ -159,6 +159,7 @@ nonisolated enum SunburstLayout {
 
         let colorBranchContext = try colorBranchContext ?? DiskMapColorBranchContext(
             visibleNodeIDs: grouped.lazy.compactMap(\.nodeID),
+            children: children,
             cancellationCheck: cancellationCheck
         )
         var cursor = startAngle

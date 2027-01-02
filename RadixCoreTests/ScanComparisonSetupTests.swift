@@ -21,7 +21,7 @@ struct ScanComparisonSetupTests {
         #expect(setup.earlierScans.map(\.fileName) == ["recent", "old"])
         #expect(setup.earlier?.fileName == "recent")
         #expect(setup.canCompare)
-        #expect(setup.currentSnapshotID == current.snapshotID)
+        #expect(setup.currentScan == current)
         #expect(setup.chosenScans?.before.fileName == "recent")
     }
 

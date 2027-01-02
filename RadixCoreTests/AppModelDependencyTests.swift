@@ -4347,6 +4347,123 @@ struct AppModelDependencyTests {
     }
 
     @Test
+    func testReplacedSnapshotFileHasNoMap() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
+        let other = makeComparisonSnapshot(rootPath: "/wrong", fileSize: 99, sourceURL: fixture.urls[0])
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                scanArchiveService: fixture.makeService(replacingImports: [fixture.urls[0]: other])
+            ))
+        model.compareScanSnapshots()
+        try await waitUntil("snapshots are listed") { model.comparison.setup?.scans.count == 2 }
+
+        for url in fixture.urls { await model.comparison.loadOverview(for: .snapshotFile(at: url)) }
+        let overviews = fixture.urls.map { url in
+            model.comparison.setup?.scans.first { $0.id == .snapshotFile(at: url) }?.overview?.size
+        }
+        #expect(overviews == [nil, 20])
+    }
+
+    @Test
+    func testComparingWaitsUntilFilesAreInTheTrash() async throws {
+        let model = AppModel(dependencies: makeDependencies())
+        model.dismissOnboarding()
+        let file = installSelection(on: model)
+        #expect(model.canCompareScanSnapshots)
+
+        let move = AsyncStream<Void>.makeStream()
+        model.trashFlow.startConfirmedMove([file], moveToTrash: { _ in
+            for await _ in move.stream { break }
+            return TrashMoveOutcome(.matches)
+        }, beginMove: {}, onFinish: { _, _, _, _ in })
+        #expect(!model.canCompareScanSnapshots)
+        model.compareScanSnapshots()
+        #expect(model.comparison.setup == nil)
+
+        move.continuation.finish()
+        try await waitUntil("files are moved") { model.canCompareScanSnapshots }
+    }
+
+    /// Removing files keeps the ID of the scan.
+    @Test(arguments: [false, true])
+    func testRemovedFilesStopAComparison(afterConfirming: Bool) async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10])
+        let later = Date(timeIntervalSince1970: 1_000)
+        let current = makeComparisonSnapshot(
+            rootPath: ComparisonArchiveFixture.root, fileSize: 20, startedAt: later, finishedAt: later
+        )
+        let importProbe = AsyncValueProbe<Void>()
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                scanArchiveService: fixture.makeService(importWaitProbe: importProbe)
+            ))
+        model.dismissOnboarding()
+        model.scanState.restoreCompletedSnapshot(current)
+        model.compareScanSnapshots()
+        try await waitUntil("saved snapshot is listed") { model.comparison.setup?.canCompare == true }
+
+        if afterConfirming {
+            model.comparison.confirm()
+            try await waitUntil("the snapshot is read") { await importProbe.isWaiting }
+        }
+        let removed = try #require(current.removingNode(id: "\(ComparisonArchiveFixture.root)/shared.bin"))
+        #expect(removed.id == current.id)
+        model.scanState.restoreCompletedSnapshot(removed)
+        if afterConfirming {
+            await importProbe.resume(returning: ())
+        } else {
+            model.comparison.confirm()
+        }
+
+        try await waitUntil("the comparison stops") { model.lastErrorMessage != nil }
+        #expect(model.lastErrorMessage == "Current scan changed. Start the comparison again.")
+        #expect(model.comparison.result == nil)
+    }
+
+    @Test
+    func testSnapshotOpenedDuringTheSetupOpensAfterTheComparison() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20, 40])
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.prefix(2).map(\.path)),
+                scanArchiveService: fixture.makeService()
+            ))
+        model.dismissOnboarding()
+        model.compareScanSnapshots()
+        try await waitUntil("snapshots are listed") { model.comparison.setup?.scans.count == 2 }
+        model.comparison.choose(.snapshotFile(at: fixture.urls[0]), as: .earlier)
+        model.comparison.choose(.snapshotFile(at: fixture.urls[1]), as: .later)
+
+        model.openScanSnapshotArchive(fixture.urls[2])
+        #expect(model.pendingImportPreview == nil)
+        model.comparison.confirm()
+        try await waitUntil("the snapshot opens") { model.pendingImportPreview?.archiveURL == fixture.urls[2] }
+        #expect(model.comparison.result?.after.id == fixture.snapshots[1].id)
+    }
+
+    /// Refreshing a folder keeps the ID of a scan, so a snapshot saved after it has the same one.
+    @Test
+    func testItemIsShownInTheScanOnScreenWhenBothHaveItsID() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10])
+        let open = fixture.snapshots[0]
+        let refreshed = ScanSnapshot(
+            id: open.id, target: open.target,
+            treeStore: makeComparisonSnapshot(rootPath: ComparisonArchiveFixture.root, fileSize: 30).treeStore,
+            startedAt: open.startedAt, finishedAt: open.finishedAt?.addingTimeInterval(100), scanWarnings: [], isComplete: true
+        )
+        let model = AppModel(dependencies: makeDependencies())
+        model.scanState.restoreCompletedSnapshot(open)
+        let comparison = try await ScanComparisonService().compare(before: open, after: refreshed)
+        let item = ScanComparisonItem(row: try #require(comparison.rows.first))
+
+        let saved = ScanComparisonCandidate(preview: try makeArchivePreview(archiveURL: fixture.urls[0], snapshot: refreshed))
+        model.comparison.show(comparison, of: (ScanComparisonCandidate(snapshot: open), saved))
+        #expect(model.comparison.currentScanNode(of: item)?.allocatedSize == 10)
+    }
+
+    @Test
     func testClosingAComparisonStopsTheNextOne() async throws {
         let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
         let imports = AsyncValueProbe<Void>()

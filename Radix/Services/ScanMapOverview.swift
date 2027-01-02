@@ -6,6 +6,8 @@ nonisolated struct ScanMapOverview: Codable, Equatable, Sendable {
     struct Item: Codable, Equatable, Sendable {
         let name: String
         let size: Int64
+        /// Only for an item that isn't a file, like System Data, which has no path to get a color from.
+        var id: String?
         /// The largest items inside. Empty for a file.
         var items: [Item] = []
     }
@@ -27,13 +29,15 @@ nonisolated struct ScanMapOverview: Codable, Equatable, Sendable {
         let size = tree.root.allocatedSize
         let minimumSize = max(Int64(Double(size) * Self.minimumShare), 1)
 
-        func largestItems(in id: FileNodeRecord.ID) -> [FileNodeRecord] {
-            tree.childrenPrefix(of: id, maxCount: Self.maximumItemCount).filter { $0.allocatedSize >= minimumSize }
+        func largestItems(in id: FileNodeRecord.ID, keeping count: Int = 0) -> [FileNodeRecord] {
+            tree.childrenPrefix(of: id, maxCount: Self.maximumItemCount).enumerated()
+                .filter { $0.offset < count || $0.element.allocatedSize >= minimumSize }.map(\.element)
         }
 
-        self.init(size: size, items: largestItems(in: tree.rootID).map { child in
+        // The colors of the inner ring depend on its largest items, also on those too small to see.
+        self.init(size: size, items: largestItems(in: tree.rootID, keeping: DiskMapPalette.hues.count).map { child in
             Item(
-                name: child.name, size: child.allocatedSize,
+                name: child.name, size: child.allocatedSize, id: child.isSynthetic ? child.id : nil,
                 items: largestItems(in: child.id).map { Item(name: $0.name, size: $0.allocatedSize) }
             )
         })
@@ -97,6 +101,7 @@ nonisolated struct ScanMapOverviewStyle: Equatable, Sendable {
 
     private let rootPath: String
     private let ranks: [ScanMapOverviewSizes.Key: Int]
+    private let ids: [String: String]
     private let colorIndexes: [String: Int]
 
     init(later: ScanMapOverview?, rootPath: String) {
@@ -108,12 +113,14 @@ nonisolated struct ScanMapOverviewStyle: Equatable, Sendable {
             for child in item.items { ranks[.init(item: item.name, child: child.name)] = ranks.count }
         }
         self.ranks = ranks
-        let paths = items.map { Self.path(of: $0.name, in: rootPath) }
-        let colors = DiskMapColorBranchContext(visibleNodeIDs: paths, cancellationCheck: {})
-        colorIndexes = Dictionary(
-            zip(items.map(\.name), paths.map { colors.branch(forNodeID: $0)?.index ?? 0 }),
-            uniquingKeysWith: { first, _ in first }
+        let ids = Dictionary(
+            items.map { ($0.name, $0.id ?? Self.path(of: $0.name, in: rootPath)) }, uniquingKeysWith: { first, _ in first }
         )
+        let colors = DiskMapColorBranchContext(
+            visibleNodeIDs: items.compactMap { ids[$0.name] }, cancellationCheck: {}
+        )
+        self.ids = ids
+        colorIndexes = ids.compactMapValues { colors.branch(forNodeID: $0)?.index }
     }
 
     func arcs(for sizes: ScanMapOverviewSizes) -> [Arc] {
@@ -159,7 +166,7 @@ nonisolated struct ScanMapOverviewStyle: Equatable, Sendable {
 
     private func color(of key: ScanMapOverviewSizes.Key) -> DiskMapColorComponents {
         let name = key.item ?? ""
-        let path = Self.path(of: name, in: rootPath)
+        let path = ids[name] ?? Self.path(of: name, in: rootPath)
         return SunburstColorResolver.components(for: SunburstColorToken(
             branchID: path,
             localID: key.child.map { Self.path(of: $0, in: path) } ?? path,

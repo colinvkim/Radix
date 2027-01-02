@@ -83,6 +83,37 @@ struct ScanMapOverviewTests {
         #expect(arcs.map(\.color) == expected)
     }
 
+    /// Each map draws a different part of the small items.
+    @Test
+    func everyMapOfAFolderHasTheSameColors() throws {
+        let files: [FileNodeRecord] = [
+            ("Projects", 53_700), ("Video", 26_000), ("Thesis.pages", 2_600), ("Tax", 2_200), ("Archive", 180), ("Notes", 90),
+        ].map { makeTestFileNode(id: "/Documents/\($0.0)", name: $0.0, size: $0.1) }
+        let systemData = FileNodeRecord(
+            id: "/Documents\0#system-unattributed", url: URL(filePath: "/Documents"), name: "System Data",
+            isDirectory: false, isSymbolicLink: false, allocatedSize: 9_000, logicalSize: 0, descendantFileCount: 0,
+            lastModified: nil, isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: true, isAutoSummarized: false
+        )
+        for count in [4, 5, 6] {
+            let children = (files.prefix(count) + [systemData]).sorted { $0.allocatedSize > $1.allocatedSize }
+            let root = makeTestDirectoryNode(id: "/Documents", name: "Documents", children: children)
+            let tree = FileTreeStore(root: root, childrenByID: [root.id: children])
+            let overview = ScanMapOverview(tree)
+            let small = ScanMapOverviewStyle(later: overview, rootPath: root.id).arcs(for: ScanMapOverviewSizes(overview))
+                .map(\.color).prefix(5)
+
+            let sunburst = SunburstLayout.segments(in: tree, rootID: root.id, depthLimit: 1)
+            #expect(sunburst.prefix(5).map { SunburstColorResolver.components(for: $0.colorToken) } == Array(small))
+            let treemap = TreemapLayout.segments(
+                in: tree, rootID: root.id, depthLimit: 1, size: CGSize(width: 300, height: 200), minimumTileArea: 1_000
+            )
+            for tile in treemap {
+                guard let id = tile.nodeID, let segment = sunburst.first(where: { $0.nodeID == id }) else { continue }
+                #expect(tile.colorToken.branchIndex == segment.colorToken.branchIndex)
+            }
+        }
+    }
+
     @Test
     func halfwayBetweenTwoScansIsTheirAverage() {
         let from = ScanMapOverviewSizes(ScanMapOverview(size: 100, items: [.init(name: "A", size: 100)]))
