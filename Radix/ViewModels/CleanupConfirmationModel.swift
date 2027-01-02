@@ -229,17 +229,17 @@ final class CleanupConfirmationModel {
             try Task.checkCancellation()
             let path = resolvedURL.path
             var covering = (id: entriesByPath[path]?.id ?? node.id, path: path)
-            var parent = path
-            while let separator = parent.lastIndex(of: "/"), separator != parent.startIndex {
-                parent = String(parent[..<separator])
+            var ancestorPath = FilePathContainment.parentPath(of: path)
+            while let parent = ancestorPath, parent != "/" {
                 if let ancestor = entriesByPath[parent], ancestor.isDirectory, !ancestor.isSymbolicLink {
                     covering = (ancestor.id, parent)
                 }
+                ancestorPath = FilePathContainment.parentPath(of: parent)
             }
             if covering.id == node.id {
                 operations.append((node, resolvedURL))
             } else {
-                let relativePath = path == covering.path ? "" : String(path.dropFirst(covering.path.count + 1))
+                let relativePath = FilePathContainment.remainder(of: path, below: covering.path).map(String.init) ?? ""
                 coveredMarks[covering.id, default: []].append(.init(node: node, relativePath: relativePath))
             }
         }

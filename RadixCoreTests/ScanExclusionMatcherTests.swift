@@ -303,6 +303,7 @@ struct ScanExclusionMatcherTests {
         }
         #expect(impact("/Users/alex/Library/CloudStorage/Dropbox/file.bin") == .storedInCloud)
         #expect(impact("/Users/blair/Library/Mobile Documents/com~apple~CloudDocs/file.bin") == .storedInCloud)
+        #expect(impact("/Users/alex/Library/CloudStorage/\u{301}file.bin") == .storedInCloud)
         #expect(impact("/Users/alex/Library/CloudStorageBackup/file.bin") == nil)
         #expect(impact("/Users/alex/Library/Mobile Documents Backup/file.bin") == nil)
         #expect(impact("/Library/CloudStorage/file.bin") == nil)

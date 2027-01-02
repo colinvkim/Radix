@@ -2358,6 +2358,61 @@ struct AppModelDependencyTests {
         #expect(model.discardPile.state.nodes == (hasDestination ? [children[0]] : children))
     }
 
+    /// A slash and a combining mark after it are one character, but still end a folder's name.
+    @Test(arguments: ["sub", "\u{301}sub", "a/\u{301}sub"], [TrashFlowController.DiscardPileCleanupAction.moveToTrash, .deletePermanently])
+    func testCleanupCoversMarkInsideMarkedFolder(
+        subfolder: String, action: TrashFlowController.DiscardPileCleanupAction
+    ) async throws {
+        let fixture = try makeTemporaryDirectory()
+        let manager = FileManager.default
+        defer { try? manager.removeItem(at: fixture) }
+        let directory = fixture.appending(path: "scanned", directoryHint: .isDirectory)
+        let trash = fixture.appending(path: "trash", directoryHint: .isDirectory)
+        try manager.createDirectory(at: trash, withIntermediateDirectories: false)
+        let folderPath = directory.path + "/folder"
+        let childPath = folderPath + "/" + subfolder + "/child.txt"
+        try manager.createDirectory(atPath: folderPath + "/" + subfolder, withIntermediateDirectories: true)
+        for path in [childPath, directory.path + "/other.txt", directory.path + "/kept.txt"] {
+            try Data([1]).write(to: URL(filePath: path))
+        }
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = SystemIntegration.verifyTrashIdentity
+        actions.inspectContents = { try PermanentDeletion.inspect(at: $0) }
+        actions.deletePermanently = PermanentDeletion.remove
+        actions.moveToTrash = { node in
+            let destination = trash.appending(path: node.name)
+            let verification = try SystemIntegration.moveToTrash(
+                node, identityVerifier: SystemIntegration.verifyTrashIdentity,
+                trashItem: { try manager.moveItem(at: $0, to: destination) }
+            )
+            return TrashMoveOutcome(verification, destination: destination)
+        }
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        model.dismissOnboarding()
+        func mark(_ path: String, scanning url: URL) async throws {
+            let snapshot = try await finishedSnapshot(target: ScanTarget(url: url), options: ScanOptions())
+            model.scanState.restoreCompletedSnapshot(snapshot)
+            try #require(model.addNodesToDiscardPile([try #require(snapshot.treeStore.node(id: path))]))
+        }
+        try await mark(folderPath, scanning: directory)
+        try await mark(childPath, scanning: URL(filePath: folderPath + "/" + subfolder, directoryHint: .isDirectory))
+        try await mark(directory.path + "/other.txt", scanning: directory)
+        try #require(model.discardPile.state.marks.count == 3)
+
+        await model.requestDiscardPileCleanup(action)
+        let selection = try #require(model.cleanupConfirmation.selection)
+        #expect(selection.nodes.map(\.name) == ["folder", "other.txt"])
+        #expect(selection.discardPileBatch?.coveredMarks[folderPath]?.map(\.relativePath) == [subfolder + "/child.txt"])
+        model.confirmPendingCleanup(action)
+        try await waitUntil("the cleanup finishes") { !model.trashFlow.isMovingFiles }
+
+        #expect(model.discardPile.isEmpty)
+        #expect(model.lastErrorMessage == nil)
+        #expect(try manager.contentsOfDirectory(atPath: directory.path) == ["kept.txt"])
+        #expect(try manager.contentsOfDirectory(atPath: trash.path).sorted() == (action == .moveToTrash ? ["folder", "other.txt"] : []))
+    }
+
     @Test
     func testPermanentDeletionConfirmsMarkedBatchAndKeepsUnfinishedMarks() async throws {
         let birthTime = Date(timeIntervalSince1970: 1)

@@ -55,7 +55,7 @@ final class TrashFlowController {
                     // A replaced intermediate directory could redirect this path outside Trash.
                     guard let canonicalDestination,
                           let path = try? movedURL.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
-                          path.hasPrefix(canonicalDestination + "/") else { return false }
+                          FilePathContainment.remainder(of: path, below: canonicalDestination) != nil else { return false }
                 }
                 return SystemIntegration.verifyTrashIdentity(node, at: movedURL) == .matches
             }

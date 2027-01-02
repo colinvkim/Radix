@@ -264,7 +264,7 @@ nonisolated enum CloudStorageLocation {
     }
 
     private static func isEqualOrDescendant(_ path: String, of root: String) -> Bool {
-        path == root || path.hasPrefix(root + "/")
+        path == root || FilePathContainment.remainder(of: path, below: root) != nil
     }
 
     private static func normalizedPath(for url: URL) -> String {

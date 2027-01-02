@@ -2027,10 +2027,10 @@ final class AppModel: ObservableObject {
     }
 
     private func summarizedAncestor(of path: String, in tree: FileTreeStore) -> FileNodeRecord? {
-        var parent = path
-        while let separator = parent.lastIndex(of: "/"), parent != "/" {
-            parent = separator == parent.startIndex ? "/" : String(parent[..<separator])
+        var ancestorPath = FilePathContainment.parentPath(of: path)
+        while let parent = ancestorPath {
             if let ancestor = tree.node(id: parent) { return ancestor.isAutoSummarized ? ancestor : nil }
+            ancestorPath = FilePathContainment.parentPath(of: parent)
         }
         return nil
     }
@@ -2063,7 +2063,7 @@ final class AppModel: ObservableObject {
     }
 
     private static func path(_ path: String, isWithin root: String) -> Bool {
-        root == "/" || path == root || path.hasPrefix(root + "/")
+        root == "/" || path == root || FilePathContainment.remainder(of: path, below: root) != nil
     }
 
     private func postTrashFocusFallbackID(for node: FileNodeRecord) -> FileNodeRecord.ID? {

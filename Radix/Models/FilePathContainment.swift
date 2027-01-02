@@ -24,6 +24,13 @@ nonisolated enum FilePathContainment {
         return nil
     }
 
+    /// The path of the folder that an absolute path is in, or `nil` for "/" and names.
+    static func parentPath(of path: String) -> String? {
+        let bytes = path.utf8
+        guard path != "/", let separator = bytes.lastIndex(of: UInt8(ascii: "/")) else { return nil }
+        return separator == bytes.startIndex ? "/" : String(Substring(bytes[..<separator]))
+    }
+
     /// The length of the root and its separator when `path` starts with those
     /// exact bytes. Paths may still match by equivalence when it doesn't.
     static func exactPrefixLength(of path: some StringProtocol, below rootPath: String) -> Int? {
