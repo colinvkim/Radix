@@ -125,7 +125,6 @@ nonisolated struct ScanMapOverviewStyle: Equatable, Sendable {
         }
         let listed = items.reduce(0) { $0 + (sizes.values[$1] ?? 0) }
         let total = max(sizes.values[.init()] ?? 0, listed)
-        guard total > 0 else { return [] }
 
         var arcs: [Arc] = []
         var start = 0.0
@@ -142,7 +141,7 @@ nonisolated struct ScanMapOverviewStyle: Equatable, Sendable {
             start = end
         }
         if start < 1 {
-            // Everything that is too small for a part of its own.
+            // Everything that is too small for a part of its own. In an empty folder that is the whole map.
             arcs.append(Arc(
                 ring: 0, start: start, end: 1,
                 color: SunburstColorResolver.components(for: .single(id: "", role: .aggregate))

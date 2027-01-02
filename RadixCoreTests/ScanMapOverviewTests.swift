@@ -5,6 +5,18 @@ import Testing
 @MainActor
 struct ScanMapOverviewTests {
     @Test
+    func emptyFolderIsAPlainRing() {
+        let empty = ScanMapOverview(size: 0, items: [])
+        let full = ScanMapOverview(size: 10, items: [.init(name: "a", size: 10)])
+        for later in [empty, full] {
+            let arcs = ScanMapOverviewStyle(later: later, rootPath: "/example").arcs(for: ScanMapOverviewSizes(empty))
+            #expect(arcs.map(\.ring) == [0])
+            #expect(arcs.first?.start == 0)
+            #expect(arcs.first?.end == 1)
+        }
+    }
+
+    @Test
     func keepsTheLargestItemsOfTheTwoInnerRings() {
         let overview = ScanMapOverview(tree(["Library": ["Caches": 600, "Logs": 200, "tiny": 1], "Movies": ["a.mov": 199]]))
 
@@ -21,14 +33,6 @@ struct ScanMapOverviewTests {
         let overview = ScanMapOverview(tree(["Many": files]))
         #expect(overview.items[0].items.count == ScanMapOverview.maximumItemCount)
         #expect(overview.items[0].items.first?.name == "f29")
-    }
-
-    @Test
-    func emptyScanHasNoArcs() {
-        let overview = ScanMapOverview(tree([:]))
-        let style = ScanMapOverviewStyle(later: overview, rootPath: "/home")
-        #expect(style.arcs(for: ScanMapOverviewSizes(overview)).isEmpty)
-        #expect(style.arcs(for: .zero).isEmpty)
     }
 
     @Test
