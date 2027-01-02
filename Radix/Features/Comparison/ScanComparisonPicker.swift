@@ -20,7 +20,7 @@ struct ScanComparisonPickerActions {
 
 /// What the toolbar button needs to open the picker.
 struct ScanComparisonPicker {
-    let setup: ScanComparisonSetup?
+    let comparison: ComparisonModel
     let autosavesCurrentScan: Bool
     let isPresented: Binding<Bool>
     let canOpen: () -> Bool
@@ -46,11 +46,23 @@ struct ScanComparisonButton: View {
         .help(title)
         .disabled(!picker.isPresented.wrappedValue && !picker.canOpen())
         .popover(isPresented: picker.isPresented, arrowEdge: .bottom) {
-            if let setup = picker.setup {
+            ScanComparisonSetupReader(comparison: picker.comparison) { setup in
                 ScanComparisonPickerView(
                     setup: setup, autosavesCurrentScan: picker.autosavesCurrentScan, actions: picker.actions
                 )
             }
+        }
+    }
+}
+
+/// Reads the setup itself, so that a change to it updates only what is inside.
+struct ScanComparisonSetupReader<Content: View>: View {
+    let comparison: ComparisonModel
+    @ViewBuilder let content: (ScanComparisonSetup) -> Content
+
+    var body: some View {
+        if let setup = comparison.setup {
+            content(setup)
         }
     }
 }

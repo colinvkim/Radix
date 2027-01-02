@@ -133,7 +133,7 @@ struct RadixCommands: Commands {
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(isWorkspaceWindowFocused != true || !appModel.canCompareScanSnapshots)
 
-            if appModel.scanComparison != nil {
+            if appModel.comparison.result != nil {
                 Button("Close Comparison") {
                     appModel.closeScanComparison()
                 }
@@ -291,14 +291,14 @@ struct RadixCommands: Commands {
     }
 
     private var canUseComparisonCommands: Bool {
-        isWorkspaceWindowFocused == true && appModel.scanComparison != nil
+        isWorkspaceWindowFocused == true && appModel.comparison.result != nil
             && appModel.presentationCoordinator.activeDestination == nil
     }
 
     /// The commands for the map, the list and the inspector, which a comparison has too.
     private var canUseMapCommands: Bool {
         // Without its model the commands would reach the workspace behind the comparison.
-        if appModel.scanComparison != nil { return canUseComparisonCommands && comparison != nil }
+        if appModel.comparison.result != nil { return canUseComparisonCommands && comparison != nil }
         return canUseWorkspaceCommands && scanState.snapshot != nil
     }
 

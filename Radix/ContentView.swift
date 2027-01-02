@@ -34,13 +34,13 @@ struct ContentView: View {
                 actions: sidebarActions
             )
                 // A comparison has no use for the sidebar.
-                .toolbar(removing: appModel.scanComparison == nil ? nil : .sidebarToggle)
+                .toolbar(removing: appModel.comparison.result == nil ? nil : .sidebarToggle)
                 .navigationSplitViewColumnWidth(min: 230, ideal: 260, max: 320)
         } detail: {
             WorkspaceDetailView(
                 scanState: appModel.scanState,
                 navigation: appModel.navigation,
-                comparisonBrowser: appModel.scanComparisonBrowser,
+                comparisonBrowser: appModel.comparison.browser,
                 isInspectorPresented: inspectorPresentation,
                 showsContents: $showsContents,
                 focusedWorkspaceTarget: $focusedWorkspaceTarget,
@@ -84,7 +84,7 @@ struct ContentView: View {
                 presentation: tourPresentation,
                 canPresent: appModel.presentationCoordinator.activeSheet == nil
                     && appModel.presentationCoordinator.activeDialog == nil
-                    && appModel.scanComparison == nil
+                    && appModel.comparison.result == nil
             )
         }
         .environmentObject(appModel.workspaceTour)
@@ -92,7 +92,7 @@ struct ContentView: View {
         .modifier(WorkspaceQuickLookPreview(controller: appModel.quickLook))
         .inspector(isPresented: inspectorPresentation) {
             Group {
-                if let browser = appModel.scanComparisonBrowser {
+                if let browser = appModel.comparison.browser {
                     ScanComparisonInspectorView(browser: browser, actions: comparisonActions)
                 } else {
                     SelectionInspectorView(
@@ -138,7 +138,7 @@ struct ContentView: View {
         .onReceive(appModel.scanState.$snapshot) { snapshot in
             updateInspectorPresentation(hasSnapshot: snapshot != nil)
         }
-        .onChange(of: appModel.scanComparison != nil) { _, isComparing in
+        .onChange(of: appModel.comparison.result != nil) { _, isComparing in
             if isComparing { focusedWorkspaceTarget = nil }
             updateInspectorPresentation(hasSnapshot: appModel.scanState.snapshot != nil)
         }
@@ -236,7 +236,7 @@ struct ContentView: View {
                     )
                 }
             case .comparisonSetup:
-                if let setup = appModel.pendingComparisonSetup {
+                ScanComparisonSetupReader(comparison: appModel.comparison) { setup in
                     ScanComparisonSheet(setup: setup, actions: comparisonPickerActions)
                 }
             }
@@ -705,10 +705,10 @@ private extension ContentView {
     var workspaceColumnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
             get: {
-                appModel.scanComparison == nil ? splitViewVisibility : .detailOnly
+                appModel.comparison.result == nil ? splitViewVisibility : .detailOnly
             },
             set: { visibility in
-                guard appModel.scanComparison == nil else { return }
+                guard appModel.comparison.result == nil else { return }
                 splitViewVisibility = visibility
             }
         )
@@ -727,12 +727,12 @@ private extension ContentView {
     }
 
     var canPresentInspector: Bool {
-        appModel.scanState.snapshot != nil || appModel.scanComparison != nil
+        appModel.scanState.snapshot != nil || appModel.comparison.result != nil
     }
 
     func updateInspectorPresentation(hasSnapshot: Bool) {
         setInspectorPresented(
-            prefersInspectorPresented && (hasSnapshot || appModel.scanComparison != nil)
+            prefersInspectorPresented && (hasSnapshot || appModel.comparison.result != nil)
         )
     }
 
@@ -785,19 +785,19 @@ private extension ContentView {
 
     /// The popover belongs to a button that is only there with a scan or a comparison on screen.
     private var hasComparisonButton: Bool {
-        appModel.scanState.snapshot != nil || appModel.scanComparison != nil
+        appModel.scanState.snapshot != nil || appModel.comparison.result != nil
     }
 
     var comparisonPicker: ScanComparisonPicker {
         ScanComparisonPicker(
-            setup: appModel.pendingComparisonSetup,
+            comparison: appModel.comparison,
             autosavesCurrentScan: appModel.autosavesCurrentScan,
             isPresented: Binding(
                 get: {
                     guard case .comparisonSetup = appModel.presentationCoordinator.activeSheet else { return false }
-                    return hasComparisonButton && !appModel.isChoosingComparisonSnapshots
+                    return hasComparisonButton && !appModel.comparison.isChoosingFiles
                 },
-                set: { if !$0 { appModel.dismissComparisonPopover() } }
+                set: { if !$0 { appModel.comparison.dismissPopover() } }
             ),
             canOpen: { appModel.canCompareScanSnapshots },
             open: { appModel.compareScanSnapshots() },
@@ -807,17 +807,17 @@ private extension ContentView {
 
     var comparisonPickerActions: ScanComparisonPickerActions {
         ScanComparisonPickerActions(
-            compare: { appModel.confirmComparisonSetup(earlierID: $0) },
-            chooseLater: { appModel.chooseLaterComparisonScan($0) },
-            choose: { appModel.chooseComparisonScan($0, as: $1) },
-            chooseFiles: { appModel.chooseComparisonSnapshots(as: $0) },
-            addDroppedFiles: { appModel.addComparisonSnapshots($0) },
-            remove: { appModel.removeComparisonSnapshot($0) },
-            revealInFinder: { appModel.revealComparisonSnapshotInFinder($0) },
-            loadOverview: { await appModel.loadComparisonOverview(for: $0) },
+            compare: { appModel.comparison.confirm(earlierID: $0) },
+            chooseLater: { appModel.comparison.chooseLater($0) },
+            choose: { appModel.comparison.choose($0, as: $1) },
+            chooseFiles: { appModel.comparison.chooseFiles(as: $0) },
+            addDroppedFiles: { appModel.comparison.addFiles($0) },
+            remove: { appModel.comparison.remove($0) },
+            revealInFinder: { appModel.comparison.revealInFinder($0) },
+            loadOverview: { await appModel.comparison.loadOverview(for: $0) },
             saveEveryScan: { Task { await appModel.startAutosavingFromComparisonSetup() } },
             exportSnapshot: { appModel.exportCurrentScanFromComparisonSetup() },
-            cancel: { appModel.cancelComparisonSetup() }
+            cancel: { appModel.comparison.cancelSetup() }
         )
     }
 
@@ -828,9 +828,9 @@ private extension ContentView {
                 showsContents = true
                 appModel.showComparisonItemInBrowser($0)
             },
-            canReveal: { appModel.canRevealComparisonItemInFinder($0) },
-            reveal: { appModel.revealComparisonItemInFinder($0) },
-            copyPath: { appModel.copyComparisonItemPath($0) },
+            canReveal: { appModel.comparison.canRevealInFinder($0) },
+            reveal: { appModel.comparison.revealInFinder($0) },
+            copyPath: { appModel.comparison.copyPath($0) },
             canChooseOtherScans: { appModel.canCompareScanSnapshots },
             chooseOtherScans: { appModel.compareScanSnapshots() },
             close: { appModel.closeScanComparison() }

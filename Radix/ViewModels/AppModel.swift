@@ -164,7 +164,7 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var exportConfirmation: ExportConfirmationState?
     let trashFlow = TrashFlowController()
-    let comparisonFlow = ComparisonFlowController()
+    let comparison: ComparisonModel
     let workspaceTour = WorkspaceTourController()
     private let tourSession = WorkspaceTourSessionController(directoryRootURL: TourPracticeDirectory.defaultRootURL)
 
@@ -193,17 +193,6 @@ final class AppModel: ObservableObject {
         return model
     }
 
-    private(set) var scanComparison: ScanComparison? {
-        get { comparisonFlow.scanComparison }
-        set { comparisonFlow.setScanComparison(newValue) }
-    }
-
-    var scanComparisonBrowser: ScanComparisonBrowserModel? { comparisonFlow.browser }
-
-    var pendingComparisonSetup: ScanComparisonSetup? {
-        get { comparisonFlow.pendingComparisonSetup }
-        set { comparisonFlow.pendingComparisonSetup = newValue }
-    }
     @Published var pendingImportPreview: ScanArchivePreview? {
         didSet {
             synchronizeImportPreviewPresentation()
@@ -317,10 +306,6 @@ final class AppModel: ObservableObject {
     private var deferredNavigationContextSnapshotID: UUID?
     private(set) var exportPanelTask: Task<Void, Never>?
     private var exportPanelRequestID: UUID?
-    private(set) var comparisonPanelTask: Task<Void, Never>?
-    private var comparisonPanelRequestID: UUID?
-    @Published private(set) var isChoosingComparisonSnapshots = false
-    private(set) var comparisonLoadTasks: [UUID: Task<Void, Never>] = [:]
     private var exportConfirmationDismissTask: Task<Void, Never>?
     private var fullDiskAccessRefreshTask: Task<Void, Never>?
     private(set) var targetCapacityDescriptionsRefreshTask: Task<Void, Never>?
@@ -338,6 +323,9 @@ final class AppModel: ObservableObject {
         )
         self.quickLookController = AppQuickLookController(systemActions: dependencies.systemActions)
         self.archiveWorkflow = ArchiveWorkflowCoordinator()
+        self.comparison = ComparisonModel(
+            dependencies: dependencies, scanCoordinator: scanCoordinator, archiveWorkflow: archiveWorkflow
+        )
         self.sidebarScanCacheController = SidebarScanCacheController(
             maxTotalNodeCount: completedScanCacheMaxTotalNodeCount
         )
@@ -418,11 +406,16 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             projectedDiscardPileIDs = pile.matchingNodeIDs(in: scanCoordinator.snapshot)
         }
-        comparisonFlow.onChange = { [weak self] in
-            guard let self else { return }
-            self.synchronizeComparisonSetupPresentation()
-            self.objectWillChange.send()
+        comparison.onPresentationChange = { [weak self] in
+            self?.synchronizeComparisonSetupPresentation()
+            self?.objectWillChange.send()
         }
+        comparison.onStart = { [weak self] in self?.dismissExportConfirmation() }
+        comparison.onFinish = { [weak self] in
+            self?.quickLookController.closePreview()
+            self?.lastErrorMessage = nil
+        }
+        comparison.onError = { [weak self] in self?.presentError($0, title: $1) }
         tourSession.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -468,16 +461,12 @@ final class AppModel: ObservableObject {
         exportPanelTask?.cancel()
         exportPanelTask = nil
         exportPanelRequestID = nil
-        cancelComparisonSnapshotLoading()
-        comparisonPanelTask = nil
-        comparisonPanelRequestID = nil
-        isChoosingComparisonSnapshots = false
         isExportPanelPresented = false
         presentationCoordinator.reset()
         cancelArchiveOperation()
         dismissExportConfirmation()
         showsDiscardPileReview = false
-        pendingComparisonSetup = nil
+        comparison.stop()
         pendingImportPreview = nil
         scanCoordinator.stopScan()
         quickLookController.closePreview()
@@ -533,7 +522,7 @@ final class AppModel: ObservableObject {
 
     private var canApplyAutomaticFolderRefresh: Bool {
         automaticallyRefreshFocusedFolder && isWorkspaceActive && !isWorkspaceDragging && !showsOnboarding
-            && !tourSession.isActive && scanComparison == nil
+            && !tourSession.isActive && comparison.result == nil
             && presentationCoordinator.activeDestination == nil
             && !isArchiveOperationInProgress && !isExportPanelPresented && openScanPanelCount == 0
             && deferredWorkBoxes[.scanStart] == nil && deferredWorkBoxes[.sidebarSelection] == nil
@@ -765,7 +754,7 @@ final class AppModel: ObservableObject {
         case .importPreview:
             cancelImportPreview()
         case .comparisonSetup:
-            cancelComparisonSetup()
+            comparison.cancelSetup()
         case nil:
             break
         }
@@ -800,8 +789,8 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeComparisonSetupPresentation() {
-        if let pendingComparisonSetup {
-            presentationCoordinator.present(.sheet(.comparisonSetup(pendingComparisonSetup.id)))
+        if let setup = comparison.setup {
+            presentationCoordinator.present(.sheet(.comparisonSetup(setup.id)))
         } else {
             dismissPresentation(.comparisonSetup)
         }
@@ -939,7 +928,7 @@ final class AppModel: ObservableObject {
         !tourSession.isActive && !scanCoordinator.isForegroundScanOperationInProgress &&
             !isExportPanelPresented &&
             !isArchiveOperationInProgress && !trashFlow.isDeletingPermanently &&
-            pendingComparisonSetup == nil &&
+            comparison.setup == nil &&
             pendingImportPreview == nil
     }
 
@@ -952,7 +941,7 @@ final class AppModel: ObservableObject {
     }
 
     var canUseWorkspaceCommands: Bool {
-        scanComparison == nil
+        comparison.result == nil
     }
 
     var canUseCurrentScanInComparisonSetup: Bool {
@@ -1129,7 +1118,7 @@ final class AppModel: ObservableObject {
         if isArchiveOperationInProgress {
             return String(localized: "Cancel the current archive operation before importing a snapshot.", comment: "Error shown when importing is attempted during another archive operation.")
         }
-        if pendingComparisonSetup != nil {
+        if comparison.setup != nil {
             return String(localized: "Finish or cancel the current comparison setup before importing a snapshot.", comment: "Error shown when importing is attempted during comparison setup.")
         }
         if pendingImportPreview != nil {
@@ -1148,7 +1137,7 @@ final class AppModel: ObservableObject {
         if isArchiveOperationInProgress {
             return String(localized: "Cancel the current archive operation before comparing snapshots.", comment: "Error shown when comparison is attempted during another archive operation.")
         }
-        if pendingComparisonSetup != nil {
+        if comparison.setup != nil {
             return String(localized: "Finish or cancel the current comparison setup before comparing snapshots.", comment: "Error shown when comparison is attempted during comparison setup.")
         }
         if pendingImportPreview != nil {
@@ -1163,197 +1152,43 @@ final class AppModel: ObservableObject {
             return
         }
         preemptAutomaticFolderRefresh()
-        beginComparisonSetup()
+        comparison.begin(autosaveFolder: snapshotAutosaveFolder)
     }
 
     func closeScanComparison() {
         // Another comparison that is still being read would open later.
         if archiveWorkflow.operation?.kind == .compare { cancelArchiveOperation() }
-        scanComparison = nil
-    }
-
-    func canRevealComparisonItemInFinder(_ item: ScanComparisonItem) -> Bool {
-        guard let node = currentScanNode(beforeNode: item.beforeNode, afterNode: item.afterNode) else {
-            return false
-        }
-        return dependencies.systemActions.fileExists(node.url)
-    }
-
-    func revealComparisonItemInFinder(_ item: ScanComparisonItem) {
-        guard let node = currentScanNode(beforeNode: item.beforeNode, afterNode: item.afterNode) else {
-            presentError(FileActionError.currentComparisonSnapshotUnavailable)
-            return
-        }
-        guard dependencies.systemActions.fileExists(node.url) else {
-            presentError(FileActionError.unavailable(path: node.url.path))
-            return
-        }
-        dependencies.systemActions.reveal([node.url])
-    }
-
-    func copyComparisonItemPath(_ item: ScanComparisonItem) {
-        guard let url = item.displayNode?.url else {
-            presentError(FileActionError.unsupported)
-            return
-        }
-        do {
-            try dependencies.systemActions.copyPaths([url])
-        } catch {
-            presentError(error)
-        }
+        comparison.close()
     }
 
     func canShowComparisonItemInBrowser(_ item: ScanComparisonItem) -> Bool {
-        guard let nodeID = currentScanNodeID(beforeNode: item.beforeNode, afterNode: item.afterNode) else {
+        guard let nodeID = currentScanNodeID(of: item) else {
             return false
         }
         return isVisibleNavigationNode(nodeID)
     }
 
     func showComparisonItemInBrowser(_ item: ScanComparisonItem) {
-        guard let nodeID = currentScanNodeID(beforeNode: item.beforeNode, afterNode: item.afterNode) else {
+        guard let nodeID = currentScanNodeID(of: item) else {
             presentError(FileActionError.currentComparisonSnapshotUnavailable)
             return
         }
         guard isVisibleNavigationNode(nodeID),
-              let comparisonID = scanComparison?.id,
+              let comparisonID = comparison.result?.id,
               let snapshotID = scanCoordinator.snapshot?.id else { return }
         scheduleDeferredNavigationAction(.revealComparison(
             comparisonID: comparisonID, snapshotID: snapshotID, nodeID: nodeID
         ))
     }
 
-    private func currentScanNode(
-        beforeNode: FileNodeRecord?,
-        afterNode: FileNodeRecord?
-    ) -> FileNodeRecord? {
-        guard let comparison = scanComparison,
-              let currentSnapshotID = scanCoordinator.snapshot?.id else {
-            return nil
-        }
-        if comparison.after.id == currentSnapshotID, let afterNode {
-            return afterNode
-        }
-        if comparison.before.id == currentSnapshotID, let beforeNode {
-            return beforeNode
-        }
-        return nil
-    }
-
-    private func currentScanNodeID(
-        beforeNode: FileNodeRecord?,
-        afterNode: FileNodeRecord?
-    ) -> String? {
-        guard let node = currentScanNode(beforeNode: beforeNode, afterNode: afterNode),
+    private func currentScanNodeID(of item: ScanComparisonItem) -> String? {
+        guard let node = comparison.currentScanNode(of: item),
               scanCoordinator.fileTreeStore?.node(id: node.id) != nil else { return nil }
         return node.id
     }
 
-    func cancelComparisonSetup() {
-        cancelComparisonSnapshotLoading()
-        comparisonFlow.pendingComparisonSetup = nil
-    }
-
-    /// Ignores that the popover went away for the file panel, and comes back after it.
-    func dismissComparisonPopover() {
-        guard !isChoosingComparisonSnapshots else { return }
-        cancelComparisonSetup()
-    }
-
-    /// Compares the later scan with `earlierID`, or with the earlier scan that is chosen.
-    func confirmComparisonSetup(earlierID: ScanComparisonCandidate.ID? = nil) {
-        if let earlierID { chooseEarlierComparisonScan(earlierID) }
-        guard pendingComparisonSetup?.canCompare == true else { return }
-        cancelComparisonSnapshotLoading()
-        switch comparisonFlow.confirmPendingSetup(
-            currentLiveSnapshotID: scanCoordinator.snapshot?.id
-        ) {
-        case .confirmed(let before, let after):
-            startComparison(before: before, after: after)
-        case .staleCurrentSnapshot:
-            presentError(FileActionError.currentComparisonSnapshotUnavailable)
-        case .incomplete:
-            break
-        }
-    }
-
-    func chooseLaterComparisonScan(_ id: ScanComparisonCandidate.ID?) {
-        comparisonFlow.updateSetup { $0.chooseLater(id) }
-    }
-
-    func chooseComparisonScan(_ id: ScanComparisonCandidate.ID, as slot: ScanComparisonSetup.Slot) {
-        comparisonFlow.updateSetup { $0.choose(id, as: slot) }
-    }
-
-    func chooseEarlierComparisonScan(_ id: ScanComparisonCandidate.ID?) {
-        comparisonFlow.updateSetup { $0.chooseEarlier(id) }
-    }
-
-    /// Asks for snapshot files and adds them to the comparison setup.
-    func chooseComparisonSnapshots(as slot: ScanComparisonSetup.Slot? = nil) {
-        guard let setupID = pendingComparisonSetup?.id else { return }
-
-        comparisonPanelTask?.cancel()
-        let requestID = UUID()
-        comparisonPanelRequestID = requestID
-        isChoosingComparisonSnapshots = true
-        comparisonPanelTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.comparisonPanelRequestID == requestID {
-                    self.comparisonPanelTask = nil
-                    self.comparisonPanelRequestID = nil
-                    self.isChoosingComparisonSnapshots = false
-                }
-            }
-            let urls = await self.dependencies.systemActions.presentComparisonSnapshotPanel()
-            guard !Task.isCancelled,
-                  self.comparisonPanelRequestID == requestID,
-                  self.pendingComparisonSetup?.id == setupID else {
-                return
-            }
-            self.addComparisonSnapshots(urls, as: slot)
-        }
-    }
-
-    /// Adds files to the comparison setup and chooses them, or says why that isn't possible.
-    func addComparisonSnapshots(_ urls: [URL], as slot: ScanComparisonSetup.Slot? = nil) {
-        guard !urls.isEmpty else { return }
-        let snapshotURLs = urls.filter { $0.pathExtension.lowercased() == ScanArchiveService.fileExtension }
-        guard !snapshotURLs.isEmpty else {
-            comparisonFlow.updateSetup {
-                $0.errorMessage = String(
-                    localized: "“\(urls[0].lastPathComponent)” isn’t a Radix snapshot.",
-                    comment: "Error shown when a file added to a comparison isn't a saved scan."
-                )
-            }
-            return
-        }
-        var choice: Int?
-        comparisonFlow.updateSetup { choice = $0.beginChoice(isLoading: true) }
-        loadComparisonSnapshots { snapshotURLs } onLoaded: { [weak self] setupID, scans, failure in
-            self?.comparisonFlow.updateSetup(id: setupID) { setup in
-                self?.dependencies.savedSnapshots.record(scans.filter(setup.accepts).compactMap(\.fileURL))
-                setup.addChosenScans(scans, choice: choice, as: slot)
-                if let failure { setup.errorMessage = failure }
-            }
-        }
-    }
-
-    /// Only forgets the snapshot. The file stays where it is.
-    func removeComparisonSnapshot(_ id: ScanComparisonCandidate.ID) {
-        guard case .archive(let url) = id else { return }
-        dependencies.savedSnapshots.remove(url)
-        comparisonFlow.updateSetup { $0.remove(id) }
-    }
-
-    func revealComparisonSnapshotInFinder(_ id: ScanComparisonCandidate.ID) {
-        guard let url = pendingComparisonSetup?.scans.first(where: { $0.id == id })?.fileURL else { return }
-        dependencies.systemActions.reveal([url])
-    }
-
     func exportCurrentScanFromComparisonSetup() {
-        cancelComparisonSetup()
+        comparison.cancelSetup()
         exportCurrentScan()
     }
 
@@ -1364,125 +1199,13 @@ final class AppModel: ObservableObject {
     /// Saves the scan on screen, and from now on every scan, so the next one can be compared.
     func startAutosavingFromComparisonSetup() async {
         guard let snapshot = scanCoordinator.snapshot, canUseCurrentScanInComparisonSetup else { return }
-        cancelComparisonSetup()
+        comparison.cancelSetup()
         if snapshotAutosaveFolder == nil {
             guard let folder = await dependencies.systemActions.presentSnapshotFolderPanel() else { return }
             snapshotAutosaveFolder = folder
         }
         autosaveVolumesOnly = false
         autosaveSnapshot(snapshot)
-    }
-
-    /// Reads the map of a snapshot that was saved without one. Reading the whole file takes a
-    /// while, so this is only for a scan that the user stays on.
-    func loadComparisonOverview(for id: ScanComparisonCandidate.ID) async {
-        guard case .archive(let url) = id, let setupID = pendingComparisonSetup?.id,
-              let overview = try? await Self.overview(at: url, archiveService: dependencies.scanArchiveService),
-              !Task.isCancelled else { return }
-        comparisonFlow.updateSetup(id: setupID) { $0.setOverview(overview, for: id) }
-    }
-
-    @concurrent
-    private nonisolated static func overview(
-        at url: URL, archiveService: any ScanArchiveServicing
-    ) async throws -> ScanMapOverview {
-        ScanMapOverview(try await archiveService.importSnapshot(from: url).snapshot.treeStore)
-    }
-
-    private func beginComparisonSetup() {
-        cancelArchiveOperation()
-        let snapshot = scanCoordinator.snapshot
-        let compared = comparisonFlow.comparedScans
-        pendingComparisonSetup = ScanComparisonSetup(
-            currentScan: snapshot.flatMap { $0.isComplete ? ScanComparisonCandidate(snapshot: $0) : nil },
-            fixedLocation: snapshot.map { ScanComparisonLocation($0.target) } ?? compared?.after.location
-        )
-
-        let knownURLs = dependencies.savedSnapshots.load()
-        let autosaveFolder = snapshotAutosaveFolder
-        loadComparisonSnapshots {
-            let autosaved = autosaveFolder.map(SavedSnapshotStore.snapshots(inFolder:)) ?? []
-            var seen = Set<String>()
-            return (knownURLs + autosaved).filter { seen.insert($0.standardizedFileURL.path).inserted }
-        } onLoaded: { [weak self] setupID, scans, _ in
-            // Files that were deleted, or are on a disk that isn't connected, are just not there.
-            self?.comparisonFlow.updateSetup(id: setupID) { setup in
-                setup.addKnownScans(scans)
-                if let compared { setup.chooseAgain(before: compared.before, after: compared.after) }
-            }
-        }
-    }
-
-    /// Reads only what the snapshots say about themselves, not their contents.
-    private func loadComparisonSnapshots(
-        urls: @escaping @Sendable () -> [URL],
-        onLoaded: @escaping (_ setupID: UUID, _ scans: [ScanComparisonCandidate], _ failure: String?) -> Void
-    ) {
-        guard let setupID = pendingComparisonSetup?.id else { return }
-        comparisonFlow.updateSetup { $0.pendingLoadCount += 1 }
-        let archiveService = dependencies.scanArchiveService
-        let taskID = UUID()
-        comparisonLoadTasks[taskID] = Task { [weak self] in
-            let (scans, failure) = await Self.comparisonCandidates(at: urls, archiveService: archiveService)
-            guard !Task.isCancelled, let self else { return }
-            comparisonLoadTasks[taskID] = nil
-            comparisonFlow.updateSetup(id: setupID) { $0.pendingLoadCount -= 1 }
-            onLoaded(setupID, scans, failure)
-        }
-    }
-
-    @concurrent
-    private nonisolated static func comparisonCandidates(
-        at urls: @Sendable () -> [URL],
-        archiveService: any ScanArchiveServicing
-    ) async -> (scans: [ScanComparisonCandidate], failure: String?) {
-        var scans: [ScanComparisonCandidate] = []
-        var failure: String?
-        for url in urls() {
-            guard !Task.isCancelled else { break }
-            do {
-                scans.append(ScanComparisonCandidate(preview: try await archiveService.previewSnapshot(from: url)))
-            } catch {
-                failure = error.localizedDescription
-            }
-        }
-        return (scans, failure)
-    }
-
-    private func cancelComparisonSnapshotLoading() {
-        comparisonPanelTask?.cancel()
-        comparisonLoadTasks.values.forEach { $0.cancel() }
-        comparisonLoadTasks = [:]
-    }
-
-    /// A comparison on screen stays there until the new one is ready.
-    private func startComparison(before: ScanComparisonCandidate, after: ScanComparisonCandidate) {
-        dismissExportConfirmation()
-        let currentSnapshot = scanCoordinator.snapshot
-        let archiveService = dependencies.scanArchiveService
-        archiveWorkflow.start(
-            kind: .compare,
-            title: String(localized: "Comparing Snapshots", comment: "Progress banner title while comparing snapshots."),
-            message: String(localized: "Reading archives", comment: "Progress banner message while reading archives for comparison."),
-            work: {
-                try await Self.compare(
-                    (before, after), archiveService: archiveService, currentSnapshot: currentSnapshot
-                )
-            },
-            onSuccess: { [weak self] comparison in
-                guard let self else { return }
-                if let currentScan = [before, after].first(where: \.isCurrentScan),
-                   scanCoordinator.snapshot?.id != currentScan.snapshotID {
-                    return
-                }
-                quickLookController.closePreview()
-                comparisonFlow.setScanComparison(comparison, of: (before, after))
-                lastErrorMessage = nil
-            },
-            onFailure: { [weak self] error in
-                self?.presentError(error, title: String(localized: "Comparison Failed", comment: "Alert title shown when comparing snapshots fails."))
-            }
-        )
     }
 
     func confirmImportPreview() {
@@ -1562,108 +1285,6 @@ final class AppModel: ObservableObject {
                 progressReporter.finish()
             }
         )
-    }
-
-    nonisolated private static func snapshot(
-        for candidate: ScanComparisonCandidate,
-        archiveService: any ScanArchiveServicing,
-        currentSnapshot: ScanSnapshot?
-    ) async throws -> ScanSnapshot {
-        switch candidate.source {
-        case .archive(let url):
-            let result = try await archiveService.importSnapshot(from: url)
-            guard candidate.matches(result) else {
-                throw FileActionError.comparisonSnapshotChanged(url.lastPathComponent)
-            }
-            return result.snapshot
-        case .currentSnapshot(let id):
-            guard let currentSnapshot,
-                  currentSnapshot.id == id else {
-                throw FileActionError.currentComparisonSnapshotUnavailable
-            }
-            return currentSnapshot
-        }
-    }
-
-    /// Runs off the main actor: reading two large snapshots takes seconds.
-    @concurrent
-    nonisolated private static func compare(
-        _ candidates: (before: ScanComparisonCandidate, after: ScanComparisonCandidate),
-        archiveService: any ScanArchiveServicing,
-        currentSnapshot: ScanSnapshot?
-    ) async throws -> ScanComparison {
-        let snapshots = try await comparisonSnapshots(
-            candidates: candidates, archiveService: archiveService, currentSnapshot: currentSnapshot
-        )
-        try Task.checkCancellation()
-        return try await ScanComparisonService().compare(before: snapshots.before, after: snapshots.after)
-    }
-
-    nonisolated private static func comparisonSnapshots(
-        candidates: (before: ScanComparisonCandidate, after: ScanComparisonCandidate),
-        archiveService: any ScanArchiveServicing,
-        currentSnapshot: ScanSnapshot?
-    ) async throws -> (before: ScanSnapshot, after: ScanSnapshot) {
-        if shouldLoadComparisonSnapshotsConcurrently(
-            before: candidates.before,
-            after: candidates.after
-        ) {
-            async let before = snapshot(
-                for: candidates.before,
-                archiveService: archiveService,
-                currentSnapshot: currentSnapshot
-            )
-            async let after = snapshot(
-                for: candidates.after,
-                archiveService: archiveService,
-                currentSnapshot: currentSnapshot
-            )
-            return try await (before, after)
-        }
-
-        let before = try await snapshot(
-            for: candidates.before,
-            archiveService: archiveService,
-            currentSnapshot: currentSnapshot
-        )
-        try Task.checkCancellation()
-        let after = try await snapshot(
-            for: candidates.after,
-            archiveService: archiveService,
-            currentSnapshot: currentSnapshot
-        )
-        return (before, after)
-    }
-
-    /// Real Macintosh HD archive imports use about 2.1 KB of peak working set
-    /// per node when decoded concurrently. A 2.3 KB estimate plus a quarter-RAM
-    /// ceiling leaves room for the app, archive buffers, and comparison output.
-    nonisolated static func shouldLoadComparisonSnapshotsConcurrently(
-        before: ScanComparisonCandidate,
-        after: ScanComparisonCandidate,
-        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
-    ) -> Bool {
-        guard case .archive = before.source,
-              case .archive = after.source else {
-            return false
-        }
-
-        func nodeCount(_ candidate: ScanComparisonCandidate) -> UInt64 {
-            let files = UInt64(max(candidate.fileCount, 0))
-            let directories = UInt64(max(candidate.directoryCount, 0))
-            let (subtotal, overflow) = files.addingReportingOverflow(directories)
-            guard !overflow else { return .max }
-            let (total, rootOverflow) = subtotal.addingReportingOverflow(1)
-            return rootOverflow ? .max : total
-        }
-
-        let (totalNodeCount, nodeCountOverflow) = nodeCount(before)
-            .addingReportingOverflow(nodeCount(after))
-        guard !nodeCountOverflow else { return false }
-        let (estimatedWorkingSet, sizeOverflow) = totalNodeCount
-            .multipliedReportingOverflow(by: 2_300)
-        guard !sizeOverflow else { return false }
-        return estimatedWorkingSet <= physicalMemory / 4
     }
 
     private enum ScanStartIntent: Sendable {
@@ -2026,7 +1647,7 @@ final class AppModel: ObservableObject {
             guard isVisibleNavigationNode(nodeID) else { return }
             navigationModel.selectAndFocus(nodeID: nodeID)
         case .revealComparison(let comparisonID, let snapshotID, let nodeID):
-            guard scanComparison?.id == comparisonID,
+            guard comparison.result?.id == comparisonID,
                   scanCoordinator.snapshot?.id == snapshotID,
                   scanCoordinator.fileTreeStore?.node(id: nodeID) != nil,
                   isVisibleNavigationNode(nodeID) else { return }
@@ -3081,9 +2702,9 @@ final class AppModel: ObservableObject {
     private func resetWorkspaceForNewSnapshot() {
         cancelDiscardPilePreparation()
         lastErrorMessage = nil
-        scanComparison = nil
+        comparison.close()
         navigationModel.reset()
-        pendingComparisonSetup = nil
+        comparison.cancelSetup()
         pendingImportPreview = nil
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
