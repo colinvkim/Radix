@@ -750,8 +750,8 @@ struct IncrementalScanServiceTests {
 
         let marked = try #require(result.snapshot.treeStore.node(id: markedURL.path))
         let pile = DiscardPileModel().adding([marked], in: result.snapshot).pile
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: pile.marks, action: .deletePermanently, trashSafetyPolicy: .live(),
+        let preview = try CleanupConfirmationModel.selection(
+            for: pile.marks, action: .deletePermanently, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == [marked])

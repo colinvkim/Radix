@@ -39,8 +39,8 @@ struct TrashFlowControllerTests {
 
         #expect(model.state.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
         #expect(model.state.nodes == [nativeNode])
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: model.state.marks, trashSafetyPolicy: .live(),
+        let preview = try CleanupConfirmationModel.selection(
+            for: model.state.marks, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == (replaced ? [] : [nativeNode]))
@@ -81,8 +81,8 @@ struct TrashFlowControllerTests {
         try #require(original.fileIdentity == alias.fileIdentity)
         try #require(original.fileIdentity == distinctEntries[0].fileIdentity)
         let marks = [original, alias] + distinctEntries
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: marks.map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+        let preview = try CleanupConfirmationModel.selection(
+            for: marks.map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == [original] + distinctEntries)
@@ -112,8 +112,8 @@ struct TrashFlowControllerTests {
         try #require(original.fileIdentity == renamed.fileIdentity)
         let originalStillResolves = manager.fileExists(atPath: originalURL.path)
 
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: [original, renamed].map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
+        let preview = try CleanupConfirmationModel.selection(
+            for: [original, renamed].map { DiscardPileState.Mark(node: $0, scannedAt: .now) }, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
 
@@ -134,8 +134,8 @@ struct TrashFlowControllerTests {
         let sibling = makeTestFileNode(
             id: "/scope/folder-other/file", name: "file", fileIdentity: FileIdentity(device: 1, inode: 4)
         )
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: [child, folder, unavailable, sibling].map { DiscardPileState.Mark(node: $0, scannedAt: .now) },
+        let preview = try CleanupConfirmationModel.selection(
+            for: [child, folder, unavailable, sibling].map { DiscardPileState.Mark(node: $0, scannedAt: .now) },
             trashSafetyPolicy: .live(),
             verifyIdentity: { $0 == unavailable ? .missingCurrentItem : .matches },
             inspectContents: PermanentDeletion.inspect
@@ -175,8 +175,8 @@ struct TrashFlowControllerTests {
         }
         let newestChanges = [changed.id: statusTime(2_000), unchanged.id: statusTime(500), network.id: statusTime(500)]
 
-        let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: marks, action: .deletePermanently, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        let preview = try CleanupConfirmationModel.selection(
+            for: marks, action: .deletePermanently, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
         ) { url in
             guard let newestChange = newestChanges[url.path] else { throw CocoaError(.fileReadNoPermission) }
             return PermanentDeletion.Inspection(
@@ -190,8 +190,8 @@ struct TrashFlowControllerTests {
         #expect(batch.newestChanges == newestChanges)
         #expect(batch.unavailable.map(\.node) == [unreadable, covered])
 
-        let trashPreview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: marks, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
+        let trashPreview = try CleanupConfirmationModel.selection(
+            for: marks, trashSafetyPolicy: .live(), verifyIdentity: { _ in .matches }
         ) { _ in
             Issue.record("Moving to the Trash can be undone, so it does not check for changes.")
             throw CancellationError()
@@ -200,15 +200,10 @@ struct TrashFlowControllerTests {
     }
 
     @Test
-    func testReadOnlyModeRejectsDirectTrashRequestsAndConfirmedMoves() throws {
+    func testReadOnlyModeRejectsConfirmedMoves() {
         let controller = TrashFlowController()
         let node = makeTestFileNode(id: "/selection/file", name: "file")
         #expect(controller.setReadOnlyMode(true))
-        #expect(throws: FileActionError.self) {
-            try controller.stageTrashRequest(for: [node], activeTarget: nil,
-                trashSafetyPolicy: .live(), fileTreeStore: nil)
-        }
-        #expect(controller.pendingTrashSelection == nil)
         var didFinish = false
         controller.startConfirmedMove([node], moveToTrash: { _ in
             Issue.record("Read-only mode must prevent filesystem moves")
