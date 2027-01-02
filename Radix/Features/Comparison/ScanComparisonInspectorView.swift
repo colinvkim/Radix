@@ -43,7 +43,14 @@ struct ScanComparisonInspectorView: View {
 
             if let origin = item.movedFromRelativePath {
                 Section {
-                    detail("Moved From", origin)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Moved From")
+                        Text(origin)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
@@ -85,17 +92,6 @@ struct ScanComparisonInspectorView: View {
                 }
             }
         } : nil)
-    }
-
-    private func detail(_ title: LocalizedStringKey, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     private func actionButton(

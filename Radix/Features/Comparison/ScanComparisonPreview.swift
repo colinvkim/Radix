@@ -24,23 +24,6 @@ struct ScanComparisonPreview: View {
     }
 }
 
-/// The icon and title shown when there is nothing to compare. They are closer together than in a
-/// label, whose spacing is for a whole window.
-struct ScanComparisonEmptyTitle: View {
-    let title: Text
-
-    var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 36))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            title
-                .bold()
-        }
-    }
-}
-
 /// Why a file wasn't added, or what to know about the two scans.
 struct ScanComparisonSetupNote: View {
     let setup: ScanComparisonSetup
@@ -67,7 +50,30 @@ struct ScanComparisonSetupNote: View {
     }
 }
 
+private struct ScanComparisonDropTarget: ViewModifier {
+    let add: ([URL]) -> Void
+
+    @State private var isTargeted = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if isTargeted { Color.accentColor.opacity(0.12) }
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                add(urls)
+                return true
+            } isTargeted: {
+                isTargeted = $0
+            }
+    }
+}
+
 extension View {
+    func acceptsDroppedSnapshots(_ add: @escaping ([URL]) -> Void) -> some View {
+        modifier(ScanComparisonDropTarget(add: add))
+    }
+
     /// Reads the maps of snapshots that were saved without one. That reads a whole file, so it
     /// isn't done for a scan that the pointer only passes.
     func loadsComparisonOverviews(

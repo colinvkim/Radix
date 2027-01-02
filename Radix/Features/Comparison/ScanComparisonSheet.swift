@@ -5,8 +5,6 @@ struct ScanComparisonSheet: View {
     let setup: ScanComparisonSetup
     let actions: ScanComparisonPickerActions
 
-    @State private var isDropTargeted = false
-
     private static let mapSize: CGFloat = 176
 
     var body: some View {
@@ -33,15 +31,7 @@ struct ScanComparisonSheet: View {
         }
         .padding(20)
         .frame(width: 500)
-        .background {
-            if isDropTargeted { Color.accentColor.opacity(0.12) }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            actions.addDroppedFiles(urls)
-            return true
-        } isTargeted: {
-            isDropTargeted = $0
-        }
+        .acceptsDroppedSnapshots(actions.addDroppedFiles)
         .loadsComparisonOverviews(of: [setup.earlier, setup.later], using: actions.loadOverview)
     }
 
@@ -58,13 +48,9 @@ struct ScanComparisonSheet: View {
     private var maps: some View {
         let latest = setup.later ?? setup.earlier
         let style = ScanMapOverviewStyle(later: latest?.overview, rootPath: latest?.location.path ?? "/")
-        let folders = setup.folders
-        let titles = folders.reduce(into: [:]) { titles, folder in
-            titles.merge(ScanComparisonText.menuTitles(of: folder.scans)) { title, _ in title }
-        }
 
         return HStack(spacing: 20) {
-            map(of: setup.earlier, as: .earlier, style: style, folders: folders, titles: titles)
+            map(of: setup.earlier, as: .earlier, style: style)
 
             Image(systemName: "arrow.right")
                 .font(.title2.weight(.medium))
@@ -72,19 +58,18 @@ struct ScanComparisonSheet: View {
                 .padding(.bottom, 58)
                 .accessibilityHidden(true)
 
-            map(of: setup.later, as: .later, style: style, folders: folders, titles: titles)
+            map(of: setup.later, as: .later, style: style)
         }
     }
 
     private func map(
-        of scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot, style: ScanMapOverviewStyle,
-        folders: [ScanComparisonSetup.Folder], titles: [ScanComparisonCandidate.ID: String]
+        of scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot, style: ScanMapOverviewStyle
     ) -> some View {
         VStack(spacing: 0) {
             ScanComparisonPreview(overview: scan?.overview, style: style, size: Self.mapSize)
                 .padding(.bottom, 12)
 
-            menu(for: scan, as: slot, folders: folders, titles: titles)
+            menu(for: scan, as: slot)
 
             Group {
                 if let scan {
@@ -107,10 +92,11 @@ struct ScanComparisonSheet: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func menu(
-        for scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot,
-        folders: [ScanComparisonSetup.Folder], titles: [ScanComparisonCandidate.ID: String]
-    ) -> some View {
+    private func menu(for scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot) -> some View {
+        let folders = setup.folders
+        let titles = folders.reduce(into: [:]) { titles, folder in
+            titles.merge(ScanComparisonText.menuTitles(of: folder.scans)) { title, _ in title }
+        }
         let other = slot == .earlier ? setup.later : setup.earlier
         let title = scan.flatMap { titles[$0.id] }.map { Text($0) } ?? Text("Choose Snapshot")
 
@@ -132,7 +118,7 @@ struct ScanComparisonSheet: View {
 
             Divider()
 
-            Button("Other Snapshot…") { actions.chooseFile(slot) }
+            Button("Other Snapshot…") { actions.chooseFiles(slot) }
         } label: {
             title
         }

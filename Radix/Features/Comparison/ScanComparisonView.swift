@@ -131,19 +131,7 @@ struct ScanComparisonView: View {
         if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
 
         ToolbarItem(placement: .automatic) {
-            Button {
-                isInspectorPresented.toggle()
-            } label: {
-                Label(inspectorToggleTitle, systemImage: "sidebar.trailing")
-            }
-            .labelStyle(.iconOnly)
-            .help(inspectorToggleTitle)
+            InspectorToggleButton(isPresented: $isInspectorPresented)
         }
-    }
-
-    private var inspectorToggleTitle: String {
-        isInspectorPresented
-            ? String(localized: "Hide Inspector", comment: "Toolbar action for hiding the inspector sidebar.")
-            : String(localized: "Show Inspector", comment: "Toolbar action for showing the inspector sidebar.")
     }
 }

@@ -122,13 +122,18 @@ nonisolated enum ScanComparisonText {
         }
     }
 
-    /// The difference between two scans, and the time between them.
-    static func change(from earlier: ScanComparisonCandidate, to later: ScanComparisonCandidate) -> String {
+    static func sizeChange(from earlier: ScanComparisonCandidate, to later: ScanComparisonCandidate) -> String {
         let delta = later.totalAllocatedSize - earlier.totalAllocatedSize
-        let size = delta == 0
+        return delta == 0
             ? String(localized: "Same size", comment: "Shown next to an earlier scan that is as large as the later one.")
             : signedSize(delta)
-        guard delta != 0, let duration = duration(from: earlier.scanDate, to: later.scanDate) else { return size }
+    }
+
+    /// The difference between two scans, and the time between them.
+    static func change(from earlier: ScanComparisonCandidate, to later: ScanComparisonCandidate) -> String {
+        let size = sizeChange(from: earlier, to: later)
+        guard earlier.totalAllocatedSize != later.totalAllocatedSize,
+              let duration = duration(from: earlier.scanDate, to: later.scanDate) else { return size }
         return String(
             localized: "\(size) in \(duration)",
             comment: "How much the size changed between two scans, and the time between them, such as “+15.9 GB in 26 days”."

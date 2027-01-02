@@ -7,8 +7,8 @@ struct ScanComparisonPickerActions {
     let chooseLater: (ScanComparisonCandidate.ID) -> Void
     /// Only when nothing is on screen.
     let choose: (ScanComparisonCandidate.ID, ScanComparisonSetup.Slot) -> Void
-    let chooseFile: (ScanComparisonSetup.Slot) -> Void
-    let chooseFiles: () -> Void
+    /// For one of the two scans, or for the earlier scan of the one on screen.
+    let chooseFiles: (ScanComparisonSetup.Slot?) -> Void
     let addDroppedFiles: ([URL]) -> Void
     let remove: (ScanComparisonCandidate.ID) -> Void
     let revealInFinder: (ScanComparisonCandidate.ID) -> Void
@@ -71,7 +71,6 @@ struct ScanComparisonPickerView: View {
     @State private var isOtherHighlighted = false
     /// Where the pointer was when the keyboard moved the highlight.
     @State private var pointerAtKeyPress: NSPoint?
-    @State private var isDropTargeted = false
     @FocusState private var isFocused: Bool
 
     private static let mapSize: CGFloat = 114
@@ -92,7 +91,7 @@ struct ScanComparisonPickerView: View {
             scans.map { scan in
                 ScanComparisonPickerList.Row(
                     id: scan.id, date: dates[scan.id] ?? "", age: Self.age(of: scan, before: later),
-                    change: Self.change(from: scan, to: later), fileURL: scan.fileURL, canRemove: !scan.isCurrentScan
+                    change: ScanComparisonText.sizeChange(from: scan, to: later), fileURL: scan.fileURL, canRemove: !scan.isCurrentScan
                 )
             }
         } ?? []
@@ -146,18 +145,9 @@ struct ScanComparisonPickerView: View {
                     .padding(.horizontal, 6)
                     .padding(.bottom, 10)
             }
-
         }
         .frame(width: 340)
-        .background {
-            if isDropTargeted { Color.accentColor.opacity(0.12) }
-        }
-        .dropDestination(for: URL.self) { urls, _ in
-            actions.addDroppedFiles(urls)
-            return true
-        } isTargeted: {
-            isDropTargeted = $0
-        }
+        .acceptsDroppedSnapshots(actions.addDroppedFiles)
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
@@ -169,7 +159,7 @@ struct ScanComparisonPickerView: View {
         }
         .onKeyPress(.return) {
             if isOtherHighlighted {
-                actions.chooseFiles()
+                actions.chooseFiles(nil)
             } else if let highlighted {
                 actions.compare(highlighted.id)
             } else {
@@ -299,13 +289,6 @@ struct ScanComparisonPickerView: View {
             : ScanComparisonText.age(of: scan.scanDate, before: later.scanDate) ?? ""
     }
 
-    private static func change(from scan: ScanComparisonCandidate, to later: ScanComparisonCandidate) -> String {
-        let delta = later.totalAllocatedSize - scan.totalAllocatedSize
-        return delta == 0
-            ? String(localized: "Same size", comment: "Shown next to an earlier scan that is as large as the later one.")
-            : ScanComparisonText.signedSize(delta)
-    }
-
     // MARK: Nothing to choose
 
     @ViewBuilder
@@ -316,7 +299,7 @@ struct ScanComparisonPickerView: View {
                 .accessibilityLabel(Text("Looking for Snapshots"))
         } else if let later = setup.later {
             ContentUnavailableView {
-                ScanComparisonEmptyTitle(title: Text("Nothing to Compare Yet"))
+                emptyTitle(Text("Nothing to Compare Yet"))
             } description: {
                 if !later.isLive {
                     Text("Add an older snapshot of “\(later.displayName)” to see what changed.")
@@ -338,12 +321,24 @@ struct ScanComparisonPickerView: View {
             }
         } else {
             ContentUnavailableView {
-                ScanComparisonEmptyTitle(title: Text("No Snapshots Yet"))
+                emptyTitle(Text("No Snapshots Yet"))
             } description: {
                 Text("Add two snapshots of the same folder, or drag them here.")
             } actions: {
                 otherSnapshotButton
             }
+        }
+    }
+
+    /// Closer together than in a label, whose spacing is for a whole window.
+    private func emptyTitle(_ title: Text) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 36))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            title
+                .bold()
         }
     }
 
@@ -354,7 +349,7 @@ struct ScanComparisonPickerView: View {
     }
 
     private var otherSnapshotButton: some View {
-        Button(Self.otherSnapshotTitle, action: actions.chooseFiles)
+        Button(Self.otherSnapshotTitle) { actions.chooseFiles(nil) }
             .help("Choose a snapshot file to compare with")
     }
 

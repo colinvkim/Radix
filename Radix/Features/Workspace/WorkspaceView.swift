@@ -253,13 +253,7 @@ struct WorkspaceView: View {
                 }
 
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        isInspectorPresented.toggle()
-                    } label: {
-                        Label(inspectorToggleTitle, systemImage: "sidebar.trailing")
-                    }
-                    .labelStyle(.iconOnly)
-                    .help(inspectorToggleTitle)
+                    InspectorToggleButton(isPresented: $isInspectorPresented)
                     .workspaceTourAnchor(.inspector)
                 }
             }
@@ -340,9 +334,23 @@ private extension WorkspaceView {
         .accessibilityLabel("Disk map style")
         .workspaceTourAnchor(.visualization)
     }
+}
 
-    var inspectorToggleTitle: String {
-        isInspectorPresented
+struct InspectorToggleButton: View {
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Label(title, systemImage: "sidebar.trailing")
+        }
+        .labelStyle(.iconOnly)
+        .help(title)
+    }
+
+    private var title: String {
+        isPresented
             ? String(localized: "Hide Inspector", comment: "Toolbar action for hiding the inspector sidebar.")
             : String(localized: "Show Inspector", comment: "Toolbar action for showing the inspector sidebar.")
     }

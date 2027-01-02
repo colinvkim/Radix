@@ -183,18 +183,10 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         return earlierScans(than: later)
     }
 
-    /// The scans that have an earlier one to compare them with.
+    /// The scans of the folder on screen that have an earlier one to compare them with.
     var laterScans: [ScanComparisonCandidate] {
-        var olderLocations = Set<ScanComparisonLocation>()
-        var hasPassedCurrent = false
-        return scans.reversed().filter { scan in
-            defer {
-                olderLocations.insert(scan.location)
-                if scan.id == currentID { hasPassedCurrent = true }
-            }
-            guard currentID != nil, scan.id != currentID else { return olderLocations.contains(scan.location) }
-            return hasPassedCurrent
-        }.reversed()
+        guard let current = scans.firstIndex(where: { $0.id == currentID }) else { return Array(scans.dropLast()) }
+        return Array(scans[...current].prefix(scans.count - 1))
     }
 
     struct Folder: Identifiable, Equatable {
@@ -381,21 +373,14 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
             errorMessage = message(refusingCopy: scan)
             return
         }
-        if let slot { return choose(scan.id, as: slot) }
-        switch (earlier, later) {
-        case (nil, _): choose(scan.id, as: .earlier)
-        case (_, nil): choose(scan.id, as: .later)
-        case (_, let later?) where later.location != scan.location:
-            laterID = nil
-            choose(scan.id, as: .earlier)
-        case (_, let later?): choose(scan.id, as: ScanComparisonCandidate.isLater(later, scan) ? .earlier : .later)
-        }
+        let isOlder = later.map { ScanComparisonCandidate.isLater($0, scan) } ?? false
+        choose(scan.id, as: slot ?? (earlier == nil || isOlder ? .earlier : .later))
     }
 
     private func message(refusingCopy scan: ScanComparisonCandidate) -> String {
         String(
             localized: "“\(scan.fileURL?.lastPathComponent ?? scan.displayName)” is a copy of the scan you’re comparing.",
-            comment: "Shown when a snapshot added to a comparison is the same scan as the one already chosen as the later scan."
+            comment: "Shown when a snapshot added to a comparison is the same scan as one that is already chosen."
         )
     }
 
