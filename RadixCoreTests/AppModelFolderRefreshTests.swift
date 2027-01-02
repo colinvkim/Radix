@@ -22,7 +22,7 @@ struct AppModelFolderRefreshTests {
         #expect(model.canUndoDiscardPileChange)
         model.undoDiscardPileChange()
         #expect(task.isCancelled)
-        #expect(model.discardPile.nodeIDs.isEmpty)
+        #expect(model.discardPile.state.nodeIDs.isEmpty)
         #expect(model.canRedoDiscardPileChange)
     }
 
@@ -322,8 +322,8 @@ struct AppModelFolderRefreshTests {
         #expect(model.scanState.snapshot?.id == fixture.snapshot.id)
         #expect(model.navigation.focusedNodeID == fixture.downloads.id)
         #expect(model.navigation.selectedNodeID == fixture.keptDownload.id)
-        #expect(model.discardPile.nodeIDs == [fixture.markedDownload.id])
-        #expect(model.discardPileRootNodeIDs.contains(fixture.markedDownload.id))
+        #expect(model.discardPile.state.nodeIDs == [fixture.markedDownload.id])
+        #expect(model.discardPile.nodeIDsInScan.contains(fixture.markedDownload.id))
 
         #expect(model.scanState.snapshot?.treeStore.node(id: fixture.document.id) == fixture.document)
         #expect(model.scanState.scanCompletionNotice == nil)
@@ -349,7 +349,7 @@ struct AppModelFolderRefreshTests {
         #expect(model.scanState.snapshot?.id == fixture.snapshot.id)
         #expect(model.navigation.focusedNodeID == fixture.documents.id)
         #expect(model.navigation.selectedNodeID == fixture.document.id)
-        #expect(model.discardPile.nodeIDs == [fixture.markedDownload.id])
+        #expect(model.discardPile.state.nodeIDs == [fixture.markedDownload.id])
         #expect(model.scanState.snapshot?.treeStore.node(id: newDownload.id) == newDownload)
         #expect(harness.watcher.requests.count == 1)
         #expect(model.scanState.scanErrorMessage == nil)

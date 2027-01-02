@@ -749,7 +749,7 @@ struct IncrementalScanServiceTests {
         #expect(result.snapshot.treeStore.node(id: lateURL.path) == nil)
 
         let marked = try #require(result.snapshot.treeStore.node(id: markedURL.path))
-        let pile = TrashFlowController().discardPileAdding([marked], in: result.snapshot).pile
+        let pile = DiscardPileModel().adding([marked], in: result.snapshot).pile
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
             marks: pile.marks, action: .deletePermanently, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect

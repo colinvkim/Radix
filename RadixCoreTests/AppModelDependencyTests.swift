@@ -133,7 +133,7 @@ struct AppModelDependencyTests {
         if isRedo {
             model.undoDiscardPileChange()
         } else {
-            model.clearDiscardPile()
+            model.discardPile.clear()
         }
         #expect(model.discardPile.isEmpty)
         #expect(isRedo ? model.canRedoDiscardPileChange : model.canUndoDiscardPileChange)
@@ -144,7 +144,7 @@ struct AppModelDependencyTests {
         model.undoDiscardPileChange()
         model.redoDiscardPileChange()
         #expect(model.discardPile.isEmpty)
-        #expect(isRedo ? model.discardPileUndoManager.canRedo : model.discardPileUndoManager.canUndo)
+        #expect(isRedo ? model.discardPile.undoManager.canRedo : model.discardPile.undoManager.canUndo)
 
         model.setReadOnlyMode(false)
         if isRedo {
@@ -154,7 +154,7 @@ struct AppModelDependencyTests {
             #expect(model.canUndoDiscardPileChange)
             model.undoDiscardPileChange()
         }
-        #expect(model.discardPile.nodeIDs == [file.id])
+        #expect(model.discardPile.state.nodeIDs == [file.id])
     }
 
     @Test
@@ -189,7 +189,7 @@ struct AppModelDependencyTests {
         #expect(model.pendingTrashSelection == nil)
         #expect(model.pendingCloudFileAction == nil)
         #expect(model.presentationCoordinator.activeDialog == nil)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(!model.addNodesToDiscardPile([file]))
         #expect(!model.addNodeIDsToDiscardPile([file.id], snapshotID: snapshot.id))
         #expect(!model.requestMoveNodesToTrash([file]))
@@ -202,7 +202,7 @@ struct AppModelDependencyTests {
         model.pendingTrashSelection = .init(nodes: [file])
         model.confirmPendingCleanup(.moveToTrash)
         #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(model.scanState.fileTreeStore?.node(id: file.id) != nil)
 
         model.dismissErrorPresentation()
@@ -355,16 +355,16 @@ struct AppModelDependencyTests {
         #expect(model.addNodeIDsToDiscardPile([practice.id], snapshotID: snapshot.id))
         #expect(model.workspaceTour.step == .review)
         model.workspaceTour.reviewOpened()
-        model.removeDiscardPileNodes(ids: [practice.id])
+        model.discardPile.remove(ids: [practice.id])
 
-        #expect(Set(model.discardPile.nodeIDs) == [existing.id])
+        #expect(Set(model.discardPile.state.nodeIDs) == [existing.id])
         #expect(model.workspaceTour.step == .removeMark)
         #expect(model.scanState.fileTreeStore?.node(id: practice.id) != nil)
         #expect(trashCalls == 0)
         model.workspaceTour.advance()
         #expect(model.workspaceTour.step == .finished)
         model.workspaceTour.stop()
-        #expect(Set(model.discardPile.nodeIDs) == [existing.id])
+        #expect(Set(model.discardPile.state.nodeIDs) == [existing.id])
     }
 
     @Test
@@ -992,7 +992,7 @@ struct AppModelDependencyTests {
         #expect(movedURLs == [file.url])
         #expect(model.scanState.snapshot?.treeStore.node(id: file.id) != nil)
         #expect(model.movingToTrashRootNodeIDs == [file.id])
-        #expect(model.discardPileRootNodeIDs.isEmpty)
+        #expect(model.discardPile.nodeIDsInScan.isEmpty)
 
         model.select(nodeID: file.id)
         #expect(model.navigation.selectedNodes.isEmpty)
@@ -1137,9 +1137,9 @@ struct AppModelDependencyTests {
         try await waitUntil("old async trash completion recorded", timeout: 2) {
             model.usageStats.bytesMovedToTrash == oldFile.allocatedSize
         }
-        #expect(model.discardPile.nodeIDs == [newFile.id])
-        #expect(model.discardPileSnapshot.summary.itemCount == 1)
-        #expect(model.discardPileSnapshot.summary.totalAllocatedSize == newFile.allocatedSize)
+        #expect(model.discardPile.state.nodeIDs == [newFile.id])
+        #expect(model.discardPile.contents.summary.itemCount == 1)
+        #expect(model.discardPile.contents.summary.totalAllocatedSize == newFile.allocatedSize)
     }
 
     @Test
@@ -1171,7 +1171,7 @@ struct AppModelDependencyTests {
         let startedURLs = await probe.movedURLs()
         #expect(startedURLs == [second.url])
         #expect(model.movingToTrashRootNodeIDs == [first.id, second.id])
-        #expect(model.discardPileRootNodeIDs == [first.id, second.id])
+        #expect(model.discardPile.nodeIDsInScan == [first.id, second.id])
 
         model.suspendMainWindowActivity()
         await probe.finish()
@@ -1180,7 +1180,7 @@ struct AppModelDependencyTests {
             model.usageStats.bytesMovedToTrash == first.allocatedSize
         }
         #expect(model.lastErrorMessage == nil)
-        #expect(model.discardPile.nodeIDs == [second.id])
+        #expect(model.discardPile.state.nodeIDs == [second.id])
     }
 
     @Test
@@ -1398,7 +1398,7 @@ struct AppModelDependencyTests {
         }
         model.confirmPendingCloudFileAction()
 
-        #expect(model.discardPile.nodeIDs == (replaced ? [] : [cloudFile.id]))
+        #expect(model.discardPile.state.nodeIDs == (replaced ? [] : [cloudFile.id]))
         #expect(model.pendingCloudFileAction == nil)
         #expect(model.lastErrorMessage == (replaced ? FileActionError.changedSinceScan(path: cloudFile.id).localizedDescription : nil))
     }
@@ -1421,12 +1421,12 @@ struct AppModelDependencyTests {
         try #require(model.addNodesToDiscardPile([cloudFile]))
         try #require(model.pendingCloudFileAction?.kind == .addToDiscardPile)
         model.confirmPendingCloudFileAction()
-        try #require(model.discardPile.nodeIDs == [cloudFile.id])
+        try #require(model.discardPile.state.nodeIDs == [cloudFile.id])
 
         model.navigation.select(nodeIDs: [cloudFile.id, localFile.id], primaryNodeID: localFile.id)
         #expect(model.addSelectedNodesToDiscardPile())
         #expect(model.pendingCloudFileAction == nil)
-        #expect(Set(model.discardPile.nodeIDs) == [cloudFile.id, localFile.id])
+        #expect(Set(model.discardPile.state.nodeIDs) == [cloudFile.id, localFile.id])
     }
 
     @Test(arguments: ["/Users", "/System/Volumes/Data/Users"])
@@ -1523,12 +1523,12 @@ struct AppModelDependencyTests {
         }
 
         #expect(recorder.movedToTrashURLs == [visible.url])
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
         try await waitUntil("visible node removed from snapshot", timeout: 2) {
             model.scanState.snapshot?.treeStore.node(id: visible.id) == nil
         }
         #expect(model.scanState.snapshot?.treeStore.node(id: queued.id) != nil)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
     }
 
     @Test
@@ -1567,7 +1567,7 @@ struct AppModelDependencyTests {
         try await waitUntil("visible node removed from snapshot", timeout: 2) {
             model.scanState.snapshot?.treeStore.node(id: visible.id) == nil
         }
-        #expect(model.discardPile.nodeIDs == [firstQueued.id, secondQueued.id])
+        #expect(model.discardPile.state.nodeIDs == [firstQueued.id, secondQueued.id])
     }
 
     @Test(arguments: [false, true])
@@ -1604,7 +1604,7 @@ struct AppModelDependencyTests {
 
         #expect(model.pendingTrashSelection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(model.lastErrorMessage == "This item does not support that action.")
     }
 
@@ -1638,7 +1638,7 @@ struct AppModelDependencyTests {
 
         #expect(model.pendingTrashSelection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(model.lastErrorMessage == "This item does not support that action.")
     }
 
@@ -1667,7 +1667,7 @@ struct AppModelDependencyTests {
         #expect(model.pendingTrashSelection == nil)
         #expect(model.navigation.selectedNodeIDs == [queued.id])
         #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
     }
 
     @Test
@@ -1691,7 +1691,7 @@ struct AppModelDependencyTests {
         #expect(model.pendingTrashSelection == nil)
         #expect(model.navigation.selectedNodeIDs == [queued.id, visible.id])
         #expect(model.lastErrorMessage == FileActionError.unsupported.localizedDescription)
-        #expect(model.discardPile.nodeIDs == [queued.id])
+        #expect(model.discardPile.state.nodeIDs == [queued.id])
     }
 
     @Test
@@ -1712,14 +1712,14 @@ struct AppModelDependencyTests {
         #expect(model.addNodesToDiscardPile([first, second, third]))
 
         var publicationCount = 0
-        let cancellable = model.trashFlow.$discardPile.dropFirst().sink { _ in
+        let cancellable = model.objectWillChange.sink {
             publicationCount += 1
         }
         defer { cancellable.cancel() }
 
-        model.removeDiscardPileNodes(ids: [first.id, third.id])
+        model.discardPile.remove(ids: [first.id, third.id])
 
-        #expect(model.discardPile.nodeIDs == [second.id])
+        #expect(model.discardPile.state.nodeIDs == [second.id])
         #expect(publicationCount == 1)
     }
 
@@ -1738,12 +1738,12 @@ struct AppModelDependencyTests {
         let file = installSelection(on: model)
         #expect(model.addNodesToDiscardPile([file]))
         model.presentDiscardPileReview()
-        model.removeDiscardPileNode(id: file.id)
+        model.discardPile.remove(ids: [file.id])
         model.dismissDiscardPileReview()
         model.presentDiscardPileReview()
         #expect(model.canUndoDiscardPileChange)
         model.undoDiscardPileChange()
-        #expect(model.discardPile.nodeIDs == [file.id])
+        #expect(model.discardPile.state.nodeIDs == [file.id])
         #expect(model.canRedoDiscardPileChange)
         model.redoDiscardPileChange()
         #expect(model.discardPile.isEmpty)
@@ -1763,14 +1763,14 @@ struct AppModelDependencyTests {
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
         #expect(model.addNodesToDiscardPile([second, first]))
         #expect(model.addNodesToDiscardPile([folder]))
-        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.discardPile.state.nodeIDs == [folder.id])
         model.undoDiscardPileChange()
-        #expect(model.discardPile.nodeIDs == [second.id, first.id])
-        model.clearDiscardPile()
+        #expect(model.discardPile.state.nodeIDs == [second.id, first.id])
+        model.discardPile.clear()
         model.navigation.setFocusedNodeID(folder.id)
         model.navigation.select(nodeIDs: [first.id, second.id], primaryNodeID: first.id)
         model.undoDiscardPileChange()
-        #expect(model.discardPile.nodeIDs == [second.id, first.id])
+        #expect(model.discardPile.state.nodeIDs == [second.id, first.id])
         #expect(model.navigation.selectedNodeIDs == [first.id, second.id])
         #expect(model.navigation.focusedNodeID == folder.id)
         model.redoDiscardPileChange()
@@ -1782,13 +1782,13 @@ struct AppModelDependencyTests {
         let model = AppModel(dependencies: makeDependencies())
         let file = installSelection(on: model)
         #expect(model.addNodesToDiscardPile([file]))
-        model.clearDiscardPile()
+        model.discardPile.clear()
         let existing = try #require(model.scanState.snapshot)
         model.scanState.restoreCompletedSnapshot(try #require(existing.removingNode(id: file.id)))
         #expect(model.canUndoDiscardPileChange)
         model.undoDiscardPileChange()
-        #expect(model.discardPileSnapshot.nodes == [file])
-        #expect(model.discardPileRootNodeIDs.isEmpty)
+        #expect(model.discardPile.contents.nodes == [file])
+        #expect(model.discardPile.nodeIDsInScan.isEmpty)
 
         installSelection(on: model)
         #expect(model.canRedoDiscardPileChange)
@@ -1805,7 +1805,7 @@ struct AppModelDependencyTests {
         let file = installSelection(on: model)
         model.scanState.selectedTarget = model.scanState.snapshot?.target
         #expect(model.addNodesToDiscardPile([file]))
-        model.clearDiscardPile()
+        model.discardPile.clear()
         #expect(model.canUndoDiscardPileChange)
         #expect(model.requestMoveNodesToTrash([file]))
         #expect(!(model.canUndoDiscardPileChange))
@@ -1818,8 +1818,8 @@ struct AppModelDependencyTests {
         #expect(!(model.canUndoDiscardPileChange))
         try await waitUntil("trash clears collection history") { model.usageStats.bytesMovedToTrash > 0 }
         #expect(model.discardPile.isEmpty)
-        #expect(!(model.discardPileUndoManager.canUndo))
-        #expect(!(model.discardPileUndoManager.canRedo))
+        #expect(!(model.discardPile.undoManager.canUndo))
+        #expect(!(model.discardPile.undoManager.canRedo))
     }
 
     @Test
@@ -1843,7 +1843,7 @@ struct AppModelDependencyTests {
         #expect(verified.withLock { $0 } == [file])
         #expect(model.pendingTrashSelection?.nodes.isEmpty == true)
         #expect(model.pendingTrashSelection?.discardPileBatch?.unavailable.map(\.node) == [file])
-        #expect(model.discardPileSnapshot.nodes == [file])
+        #expect(model.discardPile.contents.nodes == [file])
     }
 
     @Test(arguments: [false, true])
@@ -1881,7 +1881,7 @@ struct AppModelDependencyTests {
         await preparation.value
         #expect(!model.isPreparingDiscardPileTrash)
         #expect(model.pendingTrashSelection?.nodes == (dismissed ? nil : [file]))
-        #expect(model.discardPileSnapshot.nodes == [file])
+        #expect(model.discardPile.contents.nodes == [file])
     }
 
     @Test
@@ -1904,7 +1904,7 @@ struct AppModelDependencyTests {
         session.end(operation: .copy)
 
         #expect(didAdd)
-        #expect(model.discardPile.nodeIDs == [first.id, second.id])
+        #expect(model.discardPile.state.nodeIDs == [first.id, second.id])
     }
 
     @Test
@@ -2017,7 +2017,7 @@ struct AppModelDependencyTests {
         model.addNodesToDiscardPile([parentFirst ? folder : child])
         model.addNodesToDiscardPile([parentFirst ? child : folder])
 
-        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.discardPile.state.nodeIDs == [folder.id])
     }
 
     @Test
@@ -2036,9 +2036,9 @@ struct AppModelDependencyTests {
         let before = model.navigation.browserContent(excluding: model.movingToTrashRootNodeIDs)
 
         try #require(model.addSelectedNodesToDiscardPile())
-        #expect(model.discardPileRootNodeIDs == [first.id, second.id])
+        #expect(model.discardPile.nodeIDsInScan == [first.id, second.id])
         try #require(model.addNodesToDiscardPile([folder]))
-        #expect(model.discardPileRootNodeIDs == [folder.id])
+        #expect(model.discardPile.nodeIDsInScan == [folder.id])
         let after = model.navigation.browserContent(excluding: model.movingToTrashRootNodeIDs)
         #expect(after.nodes.map(\.id) == [first.id, second.id])
         #expect(after.refreshID == before.refreshID)
@@ -2085,7 +2085,7 @@ struct AppModelDependencyTests {
         }
         model.scanState.restoreCompletedSnapshot(snapshot(containing: marked))
         try #require(model.addNodesToDiscardPile([marked]))
-        try #require(model.discardPileRootNodeIDs.contains(marked.id))
+        try #require(model.discardPile.nodeIDsInScan.contains(marked.id))
 
         var didPublish = false
         let cancellable = model.objectWillChange.sink { didPublish = true }
@@ -2093,10 +2093,10 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(snapshot(containing: replacement))
 
         #expect(didPublish)
-        #expect(!model.discardPileRootNodeIDs.contains(marked.id))
+        #expect(!model.discardPile.nodeIDsInScan.contains(marked.id))
 
         #expect(model.addNodesToDiscardPile([replacement]))
-        #expect(model.discardPileRootNodeIDs.contains(replacement.id))
+        #expect(model.discardPile.nodeIDsInScan.contains(replacement.id))
     }
 
     @Test
@@ -2111,7 +2111,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(firstSnapshot)
         model.navigation.reconcileAfterSnapshotApplied(firstSnapshot)
         model.addNodesToDiscardPile([firstFile])
-        #expect(model.discardPileRootNodeIDs == [firstFile.id])
+        #expect(model.discardPile.nodeIDsInScan == [firstFile.id])
 
         let secondFile = makeTestFileNode(id: "/second/file.txt", name: "file.txt")
         let secondRoot = makeTestDirectoryNode(id: "/second", name: "second", children: [secondFile])
@@ -2119,8 +2119,8 @@ struct AppModelDependencyTests {
         let secondSnapshot = makeTestSnapshot(root: secondRoot, store: secondStore)
         model.scanState.restoreCompletedSnapshot(secondSnapshot)
 
-        #expect(model.discardPileSnapshot.nodes == [firstFile])
-        #expect(model.discardPileRootNodeIDs.isEmpty)
+        #expect(model.discardPile.contents.nodes == [firstFile])
+        #expect(model.discardPile.nodeIDsInScan.isEmpty)
     }
 
     @Test
@@ -2151,7 +2151,7 @@ struct AppModelDependencyTests {
         await model.requestDiscardPileCleanup(.moveToTrash)
 
         #expect(model.pendingTrashSelection?.nodes.map(\.id) == [folder.id])
-        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.discardPile.state.nodeIDs == [folder.id])
 
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("confirmed trash action completed") {
@@ -2191,8 +2191,8 @@ struct AppModelDependencyTests {
         try #require(model.addNodesToDiscardPile([first]))
         display("/second", nodes: [failed, unattempted])
         try #require(model.addNodesToDiscardPile([failed, unattempted]))
-        #expect(model.discardPileSnapshot.nodes == [first, failed, unattempted])
-        #expect(model.discardPileRootNodeIDs == [failed.id, unattempted.id])
+        #expect(model.discardPile.contents.nodes == [first, failed, unattempted])
+        #expect(model.discardPile.nodeIDsInScan == [failed.id, unattempted.id])
 
         await model.requestDiscardPileCleanup(.moveToTrash)
         try #require(model.pendingTrashSelection?.nodes == [first, failed, unattempted])
@@ -2201,7 +2201,7 @@ struct AppModelDependencyTests {
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("cross-location Trash reports its failed item") { model.lastErrorMessage != nil }
         #expect(attempted == [first, failed])
-        #expect(model.discardPileSnapshot.nodes == [failed, unattempted])
+        #expect(model.discardPile.contents.nodes == [failed, unattempted])
         #expect(model.usageStats.bytesMovedToTrash == first.allocatedSize)
     }
 
@@ -2251,7 +2251,7 @@ struct AppModelDependencyTests {
 
         #expect(manager.fileExists(atPath: rescuedURL.path))
         #expect(manager.fileExists(atPath: destination.appending(path: children[1].name).path))
-        #expect(model.discardPile.nodes == (hasDestination ? [children[0]] : children))
+        #expect(model.discardPile.state.nodes == (hasDestination ? [children[0]] : children))
     }
 
     @Test
@@ -2294,7 +2294,7 @@ struct AppModelDependencyTests {
         model.confirmPendingCleanup(.deletePermanently)
         #expect(model.presentationCoordinator.activeSheet == .discardPileReview)
         #expect(deleted.isEmpty)
-        #expect(model.discardPileSnapshot.nodes == nodes)
+        #expect(model.discardPile.contents.nodes == nodes)
 
         await model.requestDiscardPileCleanup(.deletePermanently)
         model.confirmPendingCleanup(.moveToTrash)
@@ -2305,7 +2305,7 @@ struct AppModelDependencyTests {
         #expect(model.presentationCoordinator.activeSheet == nil)
         try await waitUntil("permanent deletion reports the incomplete item") { model.lastErrorMessage != nil }
         #expect(deleted == [first.id])
-        #expect(model.discardPileSnapshot.nodes == [failed, unattempted])
+        #expect(model.discardPile.contents.nodes == [failed, unattempted])
         #expect(model.usageStats.bytesMovedToTrash == 0)
     }
 
@@ -2425,7 +2425,7 @@ struct AppModelDependencyTests {
 
         #expect(manager.fileExists(atPath: scannedURL.path))
         #expect(manager.fileExists(atPath: addedURL.path))
-        #expect(model.discardPile.nodeIDs == [folder.id])
+        #expect(model.discardPile.state.nodeIDs == [folder.id])
         #expect(model.lastErrorMessage == FileActionError.changedAfterConfirmation(path: folder.url.path).localizedDescription)
     }
 
@@ -2582,7 +2582,7 @@ struct AppModelDependencyTests {
                 scanService.finish(scanIndex: 1)
                 try #require(scanService.requests.count == 2)
             }
-            #expect(model.discardPile.nodeIDs.contains(folder.id))
+            #expect(model.discardPile.state.nodeIDs.contains(folder.id))
             model.resumeMainWindowActivity()
         } else {
             model.openScanSnapshotArchive(archiveURL)
@@ -2774,7 +2774,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(snapshot)
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
         model.addNodesToDiscardPile([first, second])
-        #expect(model.discardPile.nodeIDs == [first.id, second.id])
+        #expect(model.discardPile.state.nodeIDs == [first.id, second.id])
 
         let updatedRoot = makeTestDirectoryNode(id: "/selection", name: "selection", children: [first])
         let updatedStore = FileTreeStore(root: updatedRoot, childrenByID: [updatedRoot.id: [first]])
@@ -2791,7 +2791,7 @@ struct AppModelDependencyTests {
         )
         model.scanState.restoreCompletedSnapshot(updatedSnapshot)
 
-        #expect(model.discardPileSnapshot.nodes == [first, second])
+        #expect(model.discardPile.contents.nodes == [first, second])
     }
 
     @Test
@@ -3993,7 +3993,7 @@ struct AppModelDependencyTests {
         case .cancelled:
             model.clearSelection()
         case .marked:
-            model.trashFlow.replaceDiscardPile(
+            model.discardPile.replace(
                 DiscardPileState(marks: [.init(node: node, treeID: current.treeStore.contentID, scannedAt: current.startedAt)])
             )
         case .movingToTrash:

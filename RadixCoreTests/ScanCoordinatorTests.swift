@@ -142,7 +142,7 @@ struct ScanCoordinatorTests {
         #expect(model.scanState.snapshot?.treeStore.node(id: incoming.id) != nil)
         #expect(model.navigation.focusedNodeID == folder.id)
         #expect(model.navigation.selectedNodeIDs == [child.id])
-        #expect(model.discardPile.nodeIDs == [child.id])
+        #expect(model.discardPile.state.nodeIDs == [child.id])
         #expect(model.scanState.scanCompletionNotice == nil)
         model.cleanup()
     }
@@ -1819,8 +1819,8 @@ struct ScanCoordinatorTests {
         service.yield(.finished(makeCoordinatorSnapshot(target: secondTarget)), scanIndex: 1)
         service.finish(scanIndex: 1)
         try await waitUntil("second sidebar scan finished") { model.scanState.snapshot?.target == secondTarget }
-        #expect(model.discardPileSnapshot.nodes == [kept, replaced])
-        #expect(model.discardPileRootNodeIDs.isEmpty)
+        #expect(model.discardPile.contents.nodes == [kept, replaced])
+        #expect(model.discardPile.nodeIDsInScan.isEmpty)
 
         model.selectSidebarTargetAfterViewUpdate(id: firstTarget.id)
         if rescansOnReturn {
@@ -1831,8 +1831,8 @@ struct ScanCoordinatorTests {
         try await waitUntil("first sidebar target restored") { model.scanState.snapshot?.target == firstTarget }
 
         let expectedIDs = rescansOnReturn ? [kept.id] : [kept.id, replaced.id]
-        #expect(model.discardPileSnapshot.nodes == [kept, replaced])
-        #expect(model.discardPileRootNodeIDs == Set(expectedIDs))
+        #expect(model.discardPile.contents.nodes == [kept, replaced])
+        #expect(model.discardPile.nodeIDsInScan == Set(expectedIDs))
     }
 
     @Test(arguments: [false, true])
@@ -2090,7 +2090,7 @@ struct ScanCoordinatorTests {
         }
         try await waitUntil("updated scan publishes") { model.scanState.phase == .displaying }
         #expect(model.scanState.snapshot?.treeStore.node(id: moved.id) == nil)
-        #expect(model.discardPileSnapshot.nodes.map(\.id) == [kept.id])
+        #expect(model.discardPile.contents.nodes.map(\.id) == [kept.id])
 
         // The next explicit scan should produce the first archive, even though
         // the earlier folder rescan needed a whole-target restart.
@@ -2154,13 +2154,13 @@ struct ScanCoordinatorTests {
 
         model.selectSidebarTargetAfterViewUpdate(id: scope.id)
         try await waitUntil("scope displays again") { model.scanState.snapshot?.target == scope }
-        try #require(model.discardPileSnapshot.nodes.map(\.id) == [marked.id])
-        try #require(model.discardPileRootNodeIDs.contains(marked.id))
+        try #require(model.discardPile.contents.nodes.map(\.id) == [marked.id])
+        try #require(model.discardPile.nodeIDsInScan.contains(marked.id))
 
         move.finish()
         try await waitUntil("confirmed move finishes") { model.usageStats.bytesMovedToTrash > 0 }
         try #require(!FileManager.default.fileExists(atPath: fileURL.path))
-        try #require(model.discardPileSnapshot.nodes.isEmpty)
+        try #require(model.discardPile.contents.nodes.isEmpty)
 
         if model.scanState.fileTreeStore?.node(id: marked.id) != nil {
             #expect(model.movingToTrashRootNodeIDs.contains(marked.id))
@@ -2220,7 +2220,7 @@ struct ScanCoordinatorTests {
 
         model.selectSidebarTargetAfterViewUpdate(id: target.id)
         try await waitUntil("initial snapshot restores from cache") { model.scanState.snapshot?.id == initial.id }
-        try #require(model.discardPileSnapshot.nodes.map(\.fileIdentity) == [oldIdentity])
+        try #require(model.discardPile.contents.nodes.map(\.fileIdentity) == [oldIdentity])
         try #require(model.scanState.refreshFolderInBackground(id: folder.id))
         let replacement = makeTestFileNode(id: fileURL.path, name: marked.name, fileIdentity: newIdentity)
         let replacementFolder = makeTestDirectoryNode(id: folder.id, name: folder.displayName, children: [replacement])
@@ -2234,8 +2234,8 @@ struct ScanCoordinatorTests {
             model.scanState.snapshot?.treeStore.node(id: marked.id)?.fileIdentity == newIdentity
         }
         try #require(model.scanState.snapshot?.id == initial.id)
-        #expect(model.discardPileSnapshot.nodes == [marked])
-        #expect(model.discardPileRootNodeIDs.isEmpty)
+        #expect(model.discardPile.contents.nodes == [marked])
+        #expect(model.discardPile.nodeIDsInScan.isEmpty)
         await model.requestDiscardPileCleanup(.moveToTrash)
         #expect(model.pendingTrashSelection?.nodes.isEmpty == true)
         #expect(model.pendingTrashSelection?.discardPileBatch?.unavailable.map(\.node) == [marked])
@@ -2294,8 +2294,8 @@ struct ScanCoordinatorTests {
         try await waitUntil("fresh summary scan finishes") { model.scanState.snapshot?.target == target }
         try #require(model.scanState.fileTreeStore?.node(id: summarized.id)?.isAutoSummarized == true)
         try #require(model.scanState.fileTreeStore?.node(id: marked.id) == nil)
-        #expect(model.discardPileSnapshot.nodes == [marked])
-        #expect(!model.discardPileRootNodeIDs.contains(marked.id))
+        #expect(model.discardPile.contents.nodes == [marked])
+        #expect(!model.discardPile.nodeIDsInScan.contains(marked.id))
 
         model.expandSummarizedNode(summarized) {}
         try await waitUntil("second expansion request") { service.requests.count == 5 }
@@ -2304,7 +2304,7 @@ struct ScanCoordinatorTests {
         try await waitUntil("same file appears after second expansion") {
             model.scanState.fileTreeStore?.node(id: marked.id)?.fileIdentity == marked.fileIdentity
         }
-        #expect(model.discardPileSnapshot.nodes.map(\.id) == [marked.id])
+        #expect(model.discardPile.contents.nodes.map(\.id) == [marked.id])
     }
 
     @Test

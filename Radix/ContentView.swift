@@ -22,7 +22,7 @@ struct ContentView: View {
     @FocusState private var focusedWorkspaceTarget: WorkspaceFocusTarget?
 
     var body: some View {
-        let discardPileSnapshot = appModel.discardPileSnapshot
+        let discardPileSnapshot = appModel.discardPile.contents
 
         NavigationSplitView(columnVisibility: workspaceColumnVisibility) {
             SidebarView(
@@ -49,7 +49,7 @@ struct ContentView: View {
                 ),
                 maxRenderedDepth: appModel.maxRenderedDepth,
                 showFreeSpaceInDiskMaps: appModel.showFreeSpaceInDiskMaps,
-                discardPileRootNodeIDs: appModel.discardPileRootNodeIDs,
+                discardPileRootNodeIDs: appModel.discardPile.nodeIDsInScan,
                 movingToTrashRootNodeIDs: appModel.movingToTrashRootNodeIDs,
                 startupDiskTarget: appModel.startupDiskTarget,
                 fullDiskAccessStatus: appModel.fullDiskAccessStatus,
@@ -98,7 +98,7 @@ struct ContentView: View {
                         scanState: appModel.scanState,
                         navigation: appModel.navigation,
                         fullDiskAccessStatus: appModel.fullDiskAccessStatus,
-                        discardPileRootNodeIDs: appModel.discardPileRootNodeIDs,
+                        discardPileRootNodeIDs: appModel.discardPile.nodeIDsInScan,
                         actions: selectionInspectorActions
                     )
                 }
@@ -173,10 +173,10 @@ struct ContentView: View {
                     pendingCleanup: appModel.pendingDiscardPileCleanup,
                     actions: DiscardPileReviewActions(
                         removeNodes: { nodeIDs in
-                            appModel.removeDiscardPileNodes(ids: nodeIDs)
+                            appModel.discardPile.remove(ids: nodeIDs)
                         },
                         clear: {
-                            appModel.clearDiscardPile()
+                            appModel.discardPile.clear()
                         },
                         dismiss: {
                             appModel.dismissDiscardPileReview()
@@ -724,7 +724,7 @@ private extension ContentView {
             selectAndFocusNodeAfterViewUpdate: { appModel.selectAndFocusAfterViewUpdate(nodeID: $0) },
             expandSummarizedNode: { appModel.expandSummarizedNode($0) {} },
             selectedFileActions: primarySelectedFileActions,
-            removeDiscardPileNode: { appModel.removeDiscardPileNode(id: $0) },
+            removeDiscardPileNode: { appModel.discardPile.remove(ids: [$0]) },
             presentDiscardPileReview: { appModel.presentDiscardPileReview() },
             bulkFileActions: bulkFileActions,
             openFullDiskAccessSettings: { appModel.prepareAndOpenFullDiskAccessSettings() }

@@ -2,30 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-struct DiscardPileSummary: Equatable, Sendable {
-    let itemCount: Int
-    let totalAllocatedSize: Int64
-
-    init(nodes: [FileNodeRecord]) {
-        self.itemCount = nodes.count
-        self.totalAllocatedSize = nodes.reduce(into: Int64(0)) { total, node in
-            total = ScanIntegerMath.addingClamped(total, node.allocatedSize)
-        }
-    }
-
-    var isEmpty: Bool { itemCount == 0 }
-
-    var markedItemsText: String {
-        let size = RadixFormatters.size(totalAllocatedSize)
-        return String(localized: "\(itemCount) items • \(size)", comment: "Discard Pile status showing the marked item count and total allocated size. The item count controls pluralization.")
-    }
-}
-
-struct DiscardPileSnapshot: Equatable, Sendable {
-    let nodes: [FileNodeRecord]
-    let summary: DiscardPileSummary
-}
-
 nonisolated enum FileActionError: LocalizedError, Sendable {
     case noSelection
     case unavailable(path: String)
@@ -158,6 +134,7 @@ final class AppModel: ObservableObject {
             synchronizeErrorPresentation()
         }
     }
+    let discardPile = DiscardPileModel()
     let trashFlow = TrashFlowController()
     let comparison: ComparisonModel
     let snapshots: SnapshotModel
@@ -204,12 +181,6 @@ final class AppModel: ObservableObject {
         set { trashFlow.pendingCloudFileAction = newValue }
     }
 
-    private(set) var discardPile: DiscardPileState {
-        get { trashFlow.discardPile }
-        set { trashFlow.replaceDiscardPile(newValue) }
-    }
-
-    private var projectedDiscardPileIDs: Set<FileNodeRecord.ID> = []
     private var discardPilePreparation: (id: UUID, task: Task<PendingTrashSelection, Error>)?
 
     private var optimisticTrashVisibility: TrashFlowController.OptimisticTrashVisibilityState {
@@ -389,10 +360,7 @@ final class AppModel: ObservableObject {
             self.objectWillChange.send()
             self.fileTransferReconciliation.resumeIfPossible()
         }
-        trashFlow.onDiscardPileChange = { [weak self] pile in
-            guard let self else { return }
-            projectedDiscardPileIDs = pile.matchingNodeIDs(in: scanCoordinator.snapshot)
-        }
+        discardPile.onChange = { [weak self] in self?.objectWillChange.send() }
         comparison.onPresentationChange = { [weak self] in
             self?.synchronizeComparisonSetupPresentation()
             self?.objectWillChange.send()
@@ -590,19 +558,11 @@ final class AppModel: ObservableObject {
         sidebarModel
     }
 
-    var discardPileSnapshot: DiscardPileSnapshot {
-        discardPile.contents
-    }
-
     var isPreparingDiscardPileTrash: Bool { discardPilePreparation != nil }
 
     var canMoveDiscardPileToTrash: Bool {
         !discardPile.isEmpty && !isReadOnlyMode && scanCoordinator.snapshotSource.allowsFileMutation
             && canUseWorkspaceCommands && !trashFlow.isMovingFiles && !isPreparingDiscardPileTrash
-    }
-
-    var discardPileRootNodeIDs: Set<FileNodeRecord.ID> {
-        projectedDiscardPileIDs
     }
 
     var movingToTrashRootNodeIDs: Set<FileNodeRecord.ID> {
@@ -617,9 +577,9 @@ final class AppModel: ObservableObject {
 
     var selectionIsInDiscardPile: Bool {
         let selectedNodeIDs = navigationModel.selectedNodeIDs
-        guard !selectedNodeIDs.isEmpty, !discardPileRootNodeIDs.isEmpty,
+        guard !selectedNodeIDs.isEmpty, !discardPile.nodeIDsInScan.isEmpty,
               let tree = scanCoordinator.fileTreeStore else { return false }
-        let markedNodes = tree.preparedNodeSet(for: discardPileRootNodeIDs)
+        let markedNodes = tree.preparedNodeSet(for: discardPile.nodeIDsInScan)
         return selectedNodeIDs.allSatisfy { tree.isNodeOrDescendant($0, of: markedNodes) }
     }
 
@@ -677,11 +637,11 @@ final class AppModel: ObservableObject {
         tourSession.begin(returningTo: .init(
             scan: scanCoordinator.captureWorkspace(),
             navigation: navigationModel.state,
-            discardPile: discardPile,
+            discardPile: discardPile.state,
             sidebarTargetID: sidebarModel.activeTargetID,
             visualization: scanVisualizationMode
         ))
-        discardPile = DiscardPileState()
+        discardPile.replace(DiscardPileState())
         workspaceTour.start(snapshotID: nil, isReady: false)
     }
 
@@ -705,7 +665,7 @@ final class AppModel: ObservableObject {
         quickLookController.closePreview()
         scanCoordinator.restoreWorkspace(saved.scan)
         navigationModel.restore(saved.navigation)
-        discardPile = saved.discardPile
+        discardPile.replace(saved.discardPile)
         sidebarModel.setActiveTargetID(saved.sidebarTargetID)
         scanVisualizationMode = saved.visualization
         tourSession.finish()
@@ -1692,8 +1652,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var discardPileUndoManager: UndoManager { trashFlow.discardPileUndoManager }
-
     private var canReplayDiscardPileChange: Bool {
         !isReadOnlyMode && scanCoordinator.snapshot?.isComplete == true &&
             scanCoordinator.snapshotSource.allowsFileMutation &&
@@ -1704,38 +1662,23 @@ final class AppModel: ObservableObject {
     }
 
     var canUndoDiscardPileChange: Bool {
-        canReplayDiscardPileChange && discardPileUndoManager.canUndo
+        canReplayDiscardPileChange && discardPile.undoManager.canUndo
     }
 
     var canRedoDiscardPileChange: Bool {
-        canReplayDiscardPileChange && discardPileUndoManager.canRedo
+        canReplayDiscardPileChange && discardPile.undoManager.canRedo
     }
-
-    var discardPileUndoTitle: String { discardPileUndoManager.undoMenuItemTitle }
-    var discardPileRedoTitle: String { discardPileUndoManager.redoMenuItemTitle }
 
     func undoDiscardPileChange() {
         guard canUndoDiscardPileChange else { return }
         preemptAutomaticFolderRefresh()
-        discardPileUndoManager.undo()
+        discardPile.undoManager.undo()
     }
 
     func redoDiscardPileChange() {
         guard canRedoDiscardPileChange else { return }
         preemptAutomaticFolderRefresh()
-        discardPileUndoManager.redo()
-    }
-
-    func removeDiscardPileNode(id nodeID: FileNodeRecord.ID) {
-        removeDiscardPileNodes(ids: [nodeID])
-    }
-
-    func removeDiscardPileNodes(ids nodeIDs: Set<FileNodeRecord.ID>) {
-        trashFlow.removeDiscardPileNodes(ids: nodeIDs)
-    }
-
-    func clearDiscardPile() {
-        trashFlow.clearDiscardPile()
+        discardPile.undoManager.redo()
     }
 
     func requestDiscardPileCleanup(_ action: TrashFlowController.DiscardPileCleanupAction) async {
@@ -1746,7 +1689,7 @@ final class AppModel: ObservableObject {
             try validateSnapshotAllowsMutation()
             guard canUseWorkspaceCommands, !trashFlow.isMovingFiles else { throw FileActionError.unsupported }
 
-            let pile = discardPile
+            let pile = discardPile.state
             let marks = pile.marks
             let policy = scanCoordinator.trashSafetyPolicy
             let verifyIdentity = dependencies.systemActions.verifyTrashIdentity
@@ -1773,7 +1716,7 @@ final class AppModel: ObservableObject {
                 task.cancel()
             }
             guard !Task.isCancelled, discardPilePreparation?.id == id,
-                  discardPile == pile,
+                  discardPile.state == pile,
                   canUseWorkspaceCommands, !trashFlow.isMovingFiles,
                   pendingTrashSelection == nil, pendingCloudFileAction == nil else { return }
             try validateSnapshotAllowsMutation()
@@ -1857,7 +1800,7 @@ final class AppModel: ObservableObject {
             throw FileActionError.unsupported
         }
         let nodes = topLevelTrashNodes(from: requestedNodes)
-        let (updatedPile, addedNodeIDs, newNodeIDs) = trashFlow.discardPileAdding(nodes, in: snapshot)
+        let (updatedPile, addedNodeIDs, newNodeIDs) = discardPile.adding(nodes, in: snapshot)
         if !cloudWarningAccepted,
            let cloudImpact = cloudStorageImpact(of: nodes.filter { addedNodeIDs.contains($0.id) }) {
             pendingCloudFileAction = PendingCloudFileAction(
@@ -1867,7 +1810,7 @@ final class AppModel: ObservableObject {
             return
         }
 
-        trashFlow.changeDiscardPile(
+        discardPile.change(
             updatedPile,
             actionName: String(localized: "Add to Discard Pile", comment: "Action for marking one selected item for possible deletion.")
         )
@@ -1989,7 +1932,7 @@ final class AppModel: ObservableObject {
         incompleteNode: FileNodeRecord? = nil
     ) {
         guard !removedNodes.isEmpty || incompleteNode != nil else { return }
-        trashFlow.invalidateDiscardPileHistory()
+        discardPile.invalidateHistory()
         sidebarScanCacheController.clearCache()
         reconcileScanAfterTrash(
             removedNodes,
@@ -1998,7 +1941,7 @@ final class AppModel: ObservableObject {
             nodesNeedingRescan: [incompleteNode].compactMap { $0 }
         )
         if !removedNodes.isEmpty {
-            trashFlow.removeMovedDiscardPileNodes(
+            discardPile.removeMoved(
                 removedNodes, from: originalSnapshot, includeSnapshotDescendants: discardPileBatch == nil
             )
         }
@@ -2370,7 +2313,7 @@ final class AppModel: ObservableObject {
     }
 
     func directTrashOverlapsProtectedNodes(_ nodes: [FileNodeRecord]) -> Bool {
-        let protectedIDs = discardPileRootNodeIDs.union(movingToTrashRootNodeIDs)
+        let protectedIDs = discardPile.nodeIDsInScan.union(movingToTrashRootNodeIDs)
         guard !nodes.isEmpty, !protectedIDs.isEmpty,
               let tree = scanCoordinator.fileTreeStore else { return false }
 
@@ -2599,11 +2542,7 @@ final class AppModel: ObservableObject {
                 }
                 quickLookController.closePreview()
                 syncOptimisticTrashVisibility(with: snapshot)
-                let matchingNodeIDs = discardPile.matchingNodeIDs(in: snapshot)
-                if matchingNodeIDs != projectedDiscardPileIDs {
-                    objectWillChange.send()
-                    projectedDiscardPileIDs = matchingNodeIDs
-                }
+                discardPile.showScan(snapshot)
                 fileTransferReconciliation.displayedSnapshotDidChange()
                 if let snapshotID = snapshot?.id,
                    snapshotID == deferredNavigationContextSnapshotID {

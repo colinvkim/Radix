@@ -33,21 +33,21 @@ struct TrashFlowControllerTests {
             return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [node]]))
         }
         let initial = snapshot(nativeNode)
-        let controller = TrashFlowController()
-        controller.changeDiscardPile(controller.discardPileAdding([nativeNode], in: initial).pile, actionName: "Add")
+        let model = DiscardPileModel()
+        model.change(model.adding([nativeNode], in: initial).pile, actionName: "Add")
         let refreshed = snapshot(foundationNode)
 
-        #expect(controller.discardPile.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
-        #expect(controller.discardPile.nodes == [nativeNode])
+        #expect(model.state.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
+        #expect(model.state.nodes == [nativeNode])
         let preview = try TrashFlowController.prepareDiscardPileTrashRequest(
-            marks: controller.discardPile.marks, trashSafetyPolicy: .live(),
+            marks: model.state.marks, trashSafetyPolicy: .live(),
             verifyIdentity: SystemIntegration.verifyTrashIdentity, inspectContents: PermanentDeletion.inspect
         )
         #expect(preview.nodes == (replaced ? [] : [nativeNode]))
         #expect(preview.discardPileBatch?.unavailable.map(\.node) == (replaced ? [nativeNode] : []))
 
         try FileManager.default.moveItem(at: fileURL, to: fixture.appending(path: "after-scan.txt"))
-        #expect(controller.discardPile.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
+        #expect(model.state.matchingNodeIDs(in: refreshed) == (replaced ? [] : [nativeNode.id]))
     }
 
     @Test
@@ -147,87 +147,6 @@ struct TrashFlowControllerTests {
     }
 
     @Test
-    func testDiscardPileRemovalAndClearRestoreExactOrderedBatches() {
-        let original = makePile(["first", "second", "third"])
-        let controller = TrashFlowController(discardPile: original)
-        controller.removeDiscardPileNodes(ids: ["/first", "/third"])
-        #expect(controller.discardPile == makePile(["second"]))
-        controller.discardPileUndoManager.undo()
-        #expect(controller.discardPile == original)
-        controller.discardPileUndoManager.redo()
-        #expect(controller.discardPile == makePile(["second"]))
-        controller.clearDiscardPile()
-        #expect(controller.discardPile.isEmpty)
-        controller.discardPileUndoManager.undo()
-        #expect(controller.discardPile == makePile(["second"]))
-        controller.discardPileUndoManager.redo()
-        #expect(controller.discardPile.isEmpty)
-    }
-
-    @Test
-    func testCompletedDirectTrashMovePrunesOnlyMovedItems() {
-        let child = makeTestFileNode(id: "/selection/folder/child", name: "child")
-        let folder = makeTestDirectoryNode(id: "/selection/folder", name: "folder", children: [child])
-        let kept = makeTestFileNode(id: "/selection/kept", name: "kept")
-        let root = makeTestDirectoryNode(id: "/selection", name: "selection", children: [folder, kept])
-        let store = FileTreeStore(root: root, childrenByID: [root.id: [folder, kept], folder.id: [child]])
-        let snapshot = makeTestSnapshot(root: root, store: store)
-        let controller = TrashFlowController()
-        controller.changeDiscardPile(controller.discardPileAdding([child, kept], in: snapshot).pile, actionName: "Add")
-
-        controller.removeMovedDiscardPileNodes([folder], from: snapshot, includeSnapshotDescendants: true)
-
-        #expect(controller.discardPile.nodeIDs == [kept.id])
-    }
-
-    @Test
-    func testNoOpEditsKeepRedoAndNewEditReplacesIt() {
-        let controller = TrashFlowController()
-        let first = makePile(["first"])
-        controller.changeDiscardPile(first, actionName: "Add")
-        controller.changeDiscardPile(first, actionName: "Duplicate")
-        controller.removeDiscardPileNodes(ids: ["/unknown"])
-        controller.discardPileUndoManager.undo()
-        #expect(controller.discardPile.isEmpty)
-        #expect(!(controller.discardPileUndoManager.canUndo))
-        #expect(controller.discardPileUndoManager.canRedo)
-        controller.clearDiscardPile()
-        controller.removeDiscardPileNodes(ids: [])
-        #expect(controller.discardPileUndoManager.canRedo)
-        controller.changeDiscardPile(makePile(["second"]), actionName: "Add")
-        #expect(!(controller.discardPileUndoManager.canRedo))
-        controller.discardPileUndoManager.undo()
-        #expect(controller.discardPile.isEmpty)
-    }
-
-    @Test
-    func testDiscardPileHistoryIsBoundedToFiftyUserEdits() {
-        let controller = TrashFlowController()
-        for count in 1...60 {
-            controller.changeDiscardPile(makePile((1...count).map(String.init)), actionName: "Add")
-        }
-        var undoCount = 0
-        while controller.discardPileUndoManager.canUndo {
-            controller.discardPileUndoManager.undo()
-            undoCount += 1
-        }
-        #expect(undoCount == 50)
-        #expect(controller.discardPile.nodeIDs.count == 10)
-        for _ in 0..<50 { controller.discardPileUndoManager.redo() }
-        #expect(controller.discardPile.nodeIDs.count == 60)
-    }
-
-    @Test
-    func testProgrammaticPileReplacementInvalidatesHistory() {
-        let controller = TrashFlowController()
-        controller.changeDiscardPile(makePile(["first"]), actionName: "Add")
-        controller.discardPileUndoManager.undo()
-        #expect(controller.discardPileUndoManager.canRedo)
-        controller.replaceDiscardPile(DiscardPileState())
-        #expect(!(controller.discardPileUndoManager.canRedo))
-    }
-
-    @Test
     func testPermanentDeletionPreviewComparesWithTheScanAndHoldsBackUncheckedItems() throws {
         func identity(_ inode: UInt64) -> FileIdentity {
             FileIdentity(device: 1, inode: inode, birthTime: Date(timeIntervalSince1970: 1))
@@ -278,12 +197,6 @@ struct TrashFlowControllerTests {
             throw CancellationError()
         }
         #expect(trashPreview.discardPileBatch?.scanDifferences.isEmpty == true)
-    }
-
-    private func makePile(_ names: [String]) -> DiscardPileState {
-        DiscardPileState(marks: names.map {
-            .init(node: makeTestFileNode(id: "/" + $0, name: $0), scannedAt: .distantPast)
-        })
     }
 
     @Test
