@@ -28,7 +28,6 @@ struct ScanComparisonPicker {
     let actions: ScanComparisonPickerActions
 }
 
-/// Opens the list of earlier scans below it.
 struct ScanComparisonButton: View {
     let title: String
     let picker: ScanComparisonPicker
@@ -353,7 +352,6 @@ struct ScanComparisonPickerView: View {
             .help("Choose a snapshot file to compare with")
     }
 
-    /// Continues the list.
     private var otherSnapshotRow: some View {
         otherSnapshotButton
             .buttonStyle(ScanComparisonPickerRowStyle(isHighlighted: isOtherHighlighted))

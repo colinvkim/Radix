@@ -186,12 +186,10 @@ final class ScanComparisonBrowserModel: ObservableObject {
 
     private lazy var allTotals = ScanComparisonTotals(rows: comparison.rows)
 
-    /// The totals of the open folder.
     var totals: ScanComparisonTotals {
         folder.map(ScanComparisonTotals.init(folder:)) ?? allTotals
     }
 
-    /// The kinds of changes in the open folder.
     var kindSummaries: [KindSummary] {
         let totals = self.totals
         return ScanComparisonChangeKind.allCases.compactMap { kind in

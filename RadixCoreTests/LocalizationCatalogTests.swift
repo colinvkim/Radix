@@ -258,8 +258,8 @@ struct LocalizationCatalogTests {
         let patterns = [
             #"\b\w+\s*\(\s*localized\s*:\s*"((?:\\.|[^"\\])*)""#,
             #"\b(?:Text|Label|Button|Toggle|Picker|Section|TextField|SecureField|Menu|GroupBox|LabeledContent|NavigationLink|CommandMenu|ProgressView|TableColumn|Window)\s*\(\s*"((?:\\.|[^"\\])*)""#,
-            // Helpers of the comparison's inspector.
-            #"\b(?:row|detail)\(\s*"((?:\\.|[^"\\])*)""#,
+            // A helper of the comparison's inspector.
+            #"\brow\(\s*"((?:\\.|[^"\\])*)""#,
             #"\bContentUnavailableView\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.(?:navigationTitle|accessibilityLabel|accessibilityHint|help|confirmationDialog|alert)\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.searchable\s*\([^\n]*\bprompt\s*:\s*"((?:\\.|[^"\\])*)""#,

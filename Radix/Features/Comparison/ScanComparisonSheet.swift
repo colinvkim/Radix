@@ -43,8 +43,6 @@ struct ScanComparisonSheet: View {
         }
     }
 
-    // MARK: Scans
-
     private var maps: some View {
         let latest = setup.later ?? setup.earlier
         let style = ScanMapOverviewStyle(later: latest?.overview, rootPath: latest?.location.path ?? "/")

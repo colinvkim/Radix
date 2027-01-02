@@ -127,7 +127,6 @@ struct FileBrowserSearchFilterBar: View {
     }
 }
 
-/// Opens and closes the list below the map.
 struct ContentsToggleButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var showsContents: Bool

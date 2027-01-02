@@ -1,6 +1,5 @@
 import Foundation
 
-/// What a comparison says in words.
 nonisolated enum ScanComparisonText {
     /// With a sign, which also says without color whether space was added or freed.
     static func signedSize(_ size: Int64) -> String {
@@ -193,7 +192,6 @@ nonisolated enum ScanComparisonText {
 }
 
 nonisolated extension DiskMapReadout {
-    /// The open folder of a comparison.
     static func comparedFolder(
         _ folder: ScanComparisonItem?, movedSize: Int64, in comparison: ScanComparison
     ) -> DiskMapReadout {

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The earlier scans to choose from.
 struct ScanComparisonPickerList: View {
     struct Row: Identifiable {
         let id: ScanComparisonCandidate.ID

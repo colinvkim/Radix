@@ -162,7 +162,6 @@ nonisolated enum ImportedSnapshotLiveActionCapability: String, Codable, Sendable
 
 nonisolated struct ImportedSnapshotContext: Sendable {
     let sourceURL: URL
-    /// When the snapshot was saved.
     let exportedAt: Date?
     let importedAt: Date
     let pathMode: ScanArchivePathMode

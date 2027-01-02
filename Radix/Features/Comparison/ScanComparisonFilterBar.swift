@@ -109,7 +109,6 @@ struct ScanComparisonFilterBar: View {
     }
 }
 
-/// Filters the map and the list.
 private struct ScanComparisonKindFilter: View {
     @ObservedObject var browser: ScanComparisonBrowserModel
 

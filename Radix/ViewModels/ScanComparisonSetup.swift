@@ -85,7 +85,6 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
         self.overview = ScanMapOverview(snapshot.treeStore)
     }
 
-    /// Whether this is the scan on screen.
     var isCurrentScan: Bool {
         if case .currentSnapshot = source { return true }
         return false
@@ -198,7 +197,6 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         var id: ScanComparisonLocation { location }
     }
 
-    /// Every scan, by folder.
     var folders: [Folder] {
         let groups = Dictionary(grouping: scans, by: \.location)
         let uses = groups.values.reduce(into: [String: Int]()) { $0[$1[0].displayName, default: 0] += 1 }
@@ -308,7 +306,6 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         return latestChoice
     }
 
-    /// Whether a scan can be added here.
     func accepts(_ candidate: ScanComparisonCandidate) -> Bool {
         fixedLocation == nil || candidate.location == fixedLocation
     }
