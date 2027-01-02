@@ -14,9 +14,13 @@ nonisolated struct DiskMapColorBranch {
 nonisolated struct DiskMapColorBranchContext {
     private let indexByID: [String: Int]
 
-    /// - Parameter visibleNodeIDs: The items drawn on their own, largest first.
+    /// - Parameters:
+    ///   - visibleNodeIDs: The items drawn on their own, largest first.
+    ///   - children: Everything in the folder, largest first. The largest items choose a color even
+    ///     if they aren't drawn, so that the others have the same one in every map of the folder.
     init(
         visibleNodeIDs: some Sequence<String>,
+        children: [FileNodeRecord] = [],
         cancellationCheck: () throws -> Void
     ) rethrows {
         let colorCount = DiskMapPalette.hues.count
@@ -38,6 +42,12 @@ nonisolated struct DiskMapColorBranchContext {
         for id in visibleNodeIDs {
             try cancellationCheck()
             if !DiskMapFreeSpaceVisualization.isCapacityNodeID(id) { ids.append(id) }
+        }
+        if ids.count < colorCount {
+            let visibleIDs = Set(ids)
+            ids += children.lazy.map(\.id)
+                .filter { !visibleIDs.contains($0) && !DiskMapFreeSpaceVisualization.isCapacityNodeID($0) }
+                .prefix(colorCount - ids.count)
         }
         for id in ids.prefix(colorCount).sorted() {
             assignColor(to: id, besides: nil)

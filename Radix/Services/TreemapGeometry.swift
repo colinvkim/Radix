@@ -70,6 +70,7 @@ nonisolated enum TreemapLayout {
         )
         let colorBranchContext = try DiskMapColorBranchContext(
             visibleNodeIDs: rootEntries.lazy.compactMap(\.nodeID),
+            children: visibleChildren,
             cancellationCheck: cancellationCheck
         )
 

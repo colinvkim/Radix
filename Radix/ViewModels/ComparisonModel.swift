@@ -124,12 +124,18 @@ final class ComparisonModel {
         if let earlierID { chooseEarlier(earlierID) }
         guard let setup, let scans = setup.chosenScans else { return }
         cancelLoading()
-        setSetup(nil)
-        if let currentSnapshotID = setup.currentSnapshotID, scanCoordinator.snapshot?.id != currentSnapshotID {
+        if let currentScan = setup.currentScan, !isOnScreen(currentScan) {
+            setSetup(nil)
             onError?(FileActionError.currentComparisonSnapshotUnavailable, nil)
             return
         }
+        // Closing the setup opens a snapshot that waits for it, unless Radix is already comparing.
         compare(scans.before, scans.after)
+        setSetup(nil)
+    }
+
+    private func isOnScreen(_ scan: ScanComparisonCandidate) -> Bool {
+        scanCoordinator.snapshot.map(scan.matches) == true
     }
 
     func chooseLater(_ id: ScanComparisonCandidate.ID?) {
@@ -212,17 +218,17 @@ final class ComparisonModel {
     /// Reads the map of a snapshot that was saved without one. Reading the whole file takes a
     /// while, so this is only for a scan that the user stays on.
     func loadOverview(for id: ScanComparisonCandidate.ID) async {
-        guard case .archive(let url) = id, let setupID = setup?.id,
-              let overview = try? await Self.overview(at: url, archiveService: dependencies.scanArchiveService),
+        guard let setup, let scan = setup.scans.first(where: { $0.id == id }), case .archive(let url) = id,
+              let overview = try? await Self.overview(of: scan, at: url, archiveService: dependencies.scanArchiveService),
               !Task.isCancelled else { return }
-        updateSetup(id: setupID) { $0.setOverview(overview, for: id) }
+        updateSetup(id: setup.id) { $0.setOverview(overview, for: scan) }
     }
 
     @concurrent
     private nonisolated static func overview(
-        at url: URL, archiveService: any ScanArchiveServicing
+        of scan: ScanComparisonCandidate, at url: URL, archiveService: any ScanArchiveServicing
     ) async throws -> ScanMapOverview {
-        ScanMapOverview(try await archiveService.importSnapshot(from: url).snapshot.treeStore)
+        ScanMapOverview(try await snapshot(for: scan, at: url, archiveService: archiveService).treeStore)
     }
 
     /// Reads only what the snapshots say about themselves, not their contents.
@@ -285,8 +291,11 @@ final class ComparisonModel {
             },
             onSuccess: { [weak self] comparison in
                 guard let self else { return }
-                if let currentScan = [before, after].first(where: \.isCurrentScan),
-                   scanCoordinator.snapshot?.id != currentScan.snapshotID {
+                if let currentScan = [before, after].first(where: \.isCurrentScan), !isOnScreen(currentScan) {
+                    // Another scan on screen says enough. Files that are gone from this one don't.
+                    if scanCoordinator.snapshot?.id == currentScan.snapshotID {
+                        onError?(FileActionError.currentComparisonSnapshotUnavailable, nil)
+                    }
                     return
                 }
                 onFinish?()
@@ -305,11 +314,7 @@ final class ComparisonModel {
     ) async throws -> ScanSnapshot {
         switch candidate.source {
         case .archive(let url):
-            let result = try await archiveService.importSnapshot(from: url)
-            guard candidate.matches(result) else {
-                throw FileActionError.comparisonSnapshotChanged(url.lastPathComponent)
-            }
-            return result.snapshot
+            return try await snapshot(for: candidate, at: url, archiveService: archiveService)
         case .currentSnapshot(let id):
             guard let currentSnapshot,
                   currentSnapshot.id == id else {
@@ -317,6 +322,17 @@ final class ComparisonModel {
             }
             return currentSnapshot
         }
+    }
+
+    /// Fails if the file is a different scan by now.
+    nonisolated private static func snapshot(
+        for candidate: ScanComparisonCandidate, at url: URL, archiveService: any ScanArchiveServicing
+    ) async throws -> ScanSnapshot {
+        let result = try await archiveService.importSnapshot(from: url)
+        guard candidate.matches(result) else {
+            throw FileActionError.comparisonSnapshotChanged(url.lastPathComponent)
+        }
+        return result.snapshot
     }
 
     /// Runs off the main actor: reading two large snapshots takes seconds.
@@ -436,6 +452,10 @@ final class ComparisonModel {
     /// The item in the scan on screen, if that is one of the two.
     func currentScanNode(of item: ScanComparisonItem) -> FileNodeRecord? {
         guard let comparison = result, let currentID = scanCoordinator.snapshot?.id else { return nil }
+        // Refreshing a folder keeps the ID of a scan, so both can have the one of the scan on screen.
+        if let before = comparedScans?.before, before.isCurrentScan {
+            return before.snapshotID == currentID ? item.beforeNode : nil
+        }
         if comparison.after.id == currentID, let node = item.afterNode { return node }
         if comparison.before.id == currentID, let node = item.beforeNode { return node }
         return nil

@@ -936,8 +936,9 @@ final class AppModel: ObservableObject {
         canPresentScanSnapshotPanel
     }
 
+    /// Files that are being moved are still in the scan, and would look as if they were kept.
     var canCompareScanSnapshots: Bool {
-        canPresentScanSnapshotPanel
+        canPresentScanSnapshotPanel && !trashFlow.isMovingFiles
     }
 
     var canUseWorkspaceCommands: Bool {

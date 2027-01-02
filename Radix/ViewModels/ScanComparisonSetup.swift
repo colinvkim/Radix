@@ -38,6 +38,8 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
     /// Where the scan is saved, also when it is the one on screen.
     let fileURL: URL?
     private let contentDigest: ScanArchiveContentDigest?
+    /// The contents of the scan on screen. Removing files changes them, but not the scan's ID.
+    private let treeContentID: UUID?
     let totalAllocatedSize: Int64
     let fileCount: Int
     let directoryCount: Int
@@ -56,6 +58,7 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
         self.savedAt = preview.exportedAt
         self.fileURL = preview.archiveURL.standardizedFileURL
         self.contentDigest = preview.contentDigest
+        self.treeContentID = nil
         self.totalAllocatedSize = preview.totalAllocatedSize
         self.fileCount = preview.fileCount
         self.directoryCount = preview.directoryCount
@@ -78,6 +81,7 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
             self.fileURL = nil
         }
         self.contentDigest = nil
+        self.treeContentID = snapshot.treeStore.contentID
         self.totalAllocatedSize = snapshot.aggregateStats.totalAllocatedSize
         self.fileCount = snapshot.aggregateStats.fileCount
         self.directoryCount = snapshot.aggregateStats.directoryCount
@@ -121,6 +125,11 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
         return snapshotID == snapshot.id
             && location == ScanComparisonLocation(snapshot.target)
             && abs(scanDate.timeIntervalSince(snapshot.comparisonDate)) < 1
+    }
+
+    /// Whether the scan on screen still has the contents that were listed.
+    func matches(_ snapshot: ScanSnapshot) -> Bool {
+        snapshotID == snapshot.id && treeContentID == snapshot.treeStore.contentID
     }
 
     /// Snapshot files only have whole seconds.
@@ -239,12 +248,11 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         }
     }
 
-    var currentSnapshotID: UUID? {
-        scan(currentID)?.snapshotID
-    }
+    var currentScan: ScanComparisonCandidate? { scan(currentID) }
 
-    mutating func setOverview(_ overview: ScanMapOverview, for id: ScanComparisonCandidate.ID) {
-        guard let index = scans.firstIndex(where: { $0.id == id }) else { return }
+    /// Does nothing if the file was added again with another scan in the meantime.
+    mutating func setOverview(_ overview: ScanMapOverview, for scan: ScanComparisonCandidate) {
+        guard let index = scans.firstIndex(of: scan) else { return }
         scans[index].overview = overview
     }
 
