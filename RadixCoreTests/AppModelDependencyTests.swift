@@ -4561,9 +4561,10 @@ private func installSelection(
     return file
 }
 
-private func makeArchiveImportResult(
+func makeArchiveImportResult(
     archiveURL: URL,
-    snapshot: ScanSnapshot
+    snapshot: ScanSnapshot,
+    digest: String = "checksum"
 ) throws -> ScanArchiveImportResult {
     let manifest = try ScanArchiveDocument(
         exportedAt: Date(timeIntervalSince1970: 3),
@@ -4576,7 +4577,7 @@ private func makeArchiveImportResult(
             warnings: "warnings.json",
             stats: "stats.json"
         ),
-        nodeChecksum: "checksum",
+        nodeChecksum: digest,
         formatVersion: 4
     )
     return ScanArchiveImportResult(

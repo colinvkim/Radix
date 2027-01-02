@@ -135,7 +135,7 @@ struct ScanComparisonSheet: View {
                 if let earlier = setup.earlier { actions.compare(earlier.id) }
             }
             .keyboardShortcut(.defaultAction)
-            .disabled(!setup.canCompare)
+            .disabled(!setup.canCompare || setup.isLoadingChoice)
         }
     }
 }

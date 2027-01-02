@@ -334,6 +334,7 @@ func makeComparisonSnapshot(
         source = .imported(
             ImportedSnapshotContext(
                 sourceURL: sourceURL,
+                exportedAt: Date(timeIntervalSince1970: 3),
                 pathMode: .absolute,
                 liveActionCapability: .pathValidation
             ))

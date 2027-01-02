@@ -45,8 +45,9 @@ struct SavedSnapshotStore {
 
     func record(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
-        let added = urls.map(\.standardizedFileURL.path)
-        let paths = added + persistence.loadSavedSnapshotPaths().filter { !added.contains($0) }
+        var seen = Set<String>()
+        let paths = (urls.map(\.standardizedFileURL.path) + persistence.loadSavedSnapshotPaths())
+            .filter { seen.insert($0).inserted }
         persistence.saveSavedSnapshotPaths(Array(paths.prefix(limit)))
     }
 

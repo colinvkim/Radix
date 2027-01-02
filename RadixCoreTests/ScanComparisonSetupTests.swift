@@ -119,6 +119,43 @@ struct ScanComparisonSetupTests {
         #expect(opened.chosenNames == ["current", names.cleaned])
     }
 
+    /// The file that the scan on screen was opened from can be replaced with a later version.
+    @Test
+    func replacedFileOfTheOpenScanIsAnotherScan() {
+        let id = UUID()
+        let current = scan("a", day: 30, size: 90, isCurrent: true, id: id, savedAt: 100)
+        let unchanged = ScanComparisonSetup(currentScan: current, savedScans: [scan("a", day: 30, size: 90, id: id, savedAt: 100)])
+        #expect(unchanged.scans.count == 1)
+        let replaced = ScanComparisonSetup(currentScan: current, savedScans: [scan("a", day: 30, size: 10, id: id, savedAt: 200)])
+        #expect(replaced.chosenNames == ["current", "a"])
+    }
+
+    /// Radix may have removed files from the scan, which keeps its ID and date.
+    @Test
+    func fileWithOtherContentsIsNotTheListedScan() throws {
+        let url = URL(filePath: "/tmp/a.radixscan")
+        let snapshot = makeComparisonSnapshot(rootPath: Self.home, fileSize: 10)
+        let listed = ScanComparisonCandidate(preview: try makeArchivePreview(archiveURL: url, snapshot: snapshot, digest: "x"))
+        #expect(listed.matches(try makeArchiveImportResult(archiveURL: url, snapshot: snapshot, digest: "x")))
+        #expect(!listed.matches(try makeArchiveImportResult(archiveURL: url, snapshot: snapshot, digest: "y")))
+    }
+
+    @Test(arguments: [true, false])
+    func choosingAReplacedFileAgainReadsItAgain(isSameScan: Bool) {
+        let id = UUID()
+        var setup = ScanComparisonSetup()
+        setup.addKnownScans([scan("a", day: 3, size: 90, id: id, digest: "x"), scan("b", day: 10)])
+        setup.choose(ids(in: setup)["a"]!, as: .earlier)
+        setup.choose(ids(in: setup)["b"]!, as: .later)
+
+        setup.addChosenScans([scan("a", day: 3, size: 10, id: isSameScan ? id : UUID(), digest: "y")], as: .earlier)
+
+        #expect(setup.scans.count == 2)
+        #expect(setup.chosenNames == ["a", "b"])
+        #expect(setup.earlier?.totalAllocatedSize == 10)
+        #expect(setup.errorMessage == nil)
+    }
+
     @Test
     func versionOnScreenIsChosenAgain() {
         let id = UUID()
@@ -226,6 +263,24 @@ struct ScanComparisonSetupTests {
         #expect(setup.later?.isCurrentScan == true)
         #expect(!setup.canCompare)
         #expect(setup.scans.count == 1)
+    }
+
+    @Test
+    func waitsForAFileThatTheUserAskedFor() {
+        var setup = ScanComparisonSetup()
+        setup.addKnownScans([scan("a", day: 1), scan("b", day: 2)])
+        #expect(!setup.isLoadingChoice)
+
+        let first = setup.beginChoice(isLoading: true)
+        #expect(setup.isLoadingChoice)
+        setup.addKnownScans([scan("c", day: 3)])
+        #expect(setup.isLoadingChoice)
+        setup.addChosenScans([], choice: first)
+        #expect(!setup.isLoadingChoice)
+
+        _ = setup.beginChoice(isLoading: true)
+        setup.choose(ids(in: setup)["a"]!, as: .earlier)
+        #expect(!setup.isLoadingChoice)
     }
 
     /// A file that is slow to read must not replace what was chosen after it.
@@ -360,12 +415,13 @@ struct ScanComparisonSetupTests {
 
     @Test
     func addedSnapshotsFillTheEmptySides() {
+        let b = scan("b", day: 10)
         var setup = ScanComparisonSetup(savedScans: [scan("listed", day: 5)])
-        setup.addChosenScans([scan("b", day: 10)])
+        setup.addChosenScans([b])
         #expect(setup.earlier?.fileName == "b")
         #expect(setup.later == nil)
 
-        setup.addChosenScans([scan("b", day: 10)])
+        setup.addChosenScans([b])
         #expect(setup.errorMessage != nil)
         setup.addChosenScans([scan("a", day: 1)])
         #expect(setup.chosenNames == ["a", "b"])
@@ -379,13 +435,14 @@ struct ScanComparisonSetupTests {
 
     @Test
     func aFileGoesToTheSideItWasPickedFor() {
+        let b = scan("b", day: 10)
         var setup = ScanComparisonSetup()
-        setup.addChosenScans([scan("b", day: 10)], as: .later)
+        setup.addChosenScans([b], as: .later)
         #expect(setup.earlier == nil)
         #expect(setup.later?.fileName == "b")
 
         // The same scan on both sides says why that isn't possible.
-        setup.addChosenScans([scan("b", day: 10)], as: .earlier)
+        setup.addChosenScans([b], as: .earlier)
         #expect(setup.later?.fileName == "b")
         #expect(setup.errorMessage != nil)
 
@@ -576,7 +633,7 @@ struct SavedSnapshotStoreTests {
         store.record([URL(filePath: "/tmp/x/../a.radixscan", directoryHint: .isDirectory)])
         #expect(store.load().map(\.path) == ["/tmp/a.radixscan", "/tmp/c.radixscan", "/tmp/b.radixscan"])
 
-        store.record([URL(filePath: "/tmp/d.radixscan")])
+        store.record([URL(filePath: "/tmp/d.radixscan"), URL(filePath: "/tmp/d.radixscan")])
         #expect(store.load().map(\.lastPathComponent) == ["d.radixscan", "a.radixscan", "c.radixscan"])
 
         store.remove(URL(filePath: "/tmp/a.radixscan", directoryHint: .isDirectory))

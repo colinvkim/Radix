@@ -133,6 +133,12 @@ nonisolated struct ScanArchiveContentDigest: Equatable, Sendable {
     let appVersion: String
     let nodes: String
 
+    init(_ manifest: ScanArchiveDocument) {
+        formatVersion = manifest.formatVersion
+        appVersion = manifest.createdBy.appVersion
+        nodes = manifest.integrity.nodes
+    }
+
     /// Another version of Radix may write the same scan differently.
     func isKnownToDiffer(from other: Self) -> Bool {
         formatVersion == other.formatVersion && appVersion == other.appVersion && nodes != other.nodes
@@ -190,9 +196,7 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
         self.inaccessibleItemCount = stats.inaccessibleItemCount
         self.scanOptions = manifest.snapshot.scanOptions
         self.overview = stats.overview
-        self.contentDigest = ScanArchiveContentDigest(
-            formatVersion: manifest.formatVersion, appVersion: manifest.createdBy.appVersion, nodes: manifest.integrity.nodes
-        )
+        self.contentDigest = ScanArchiveContentDigest(manifest)
     }
 }
 

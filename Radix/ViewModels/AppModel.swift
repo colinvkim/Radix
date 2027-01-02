@@ -1330,7 +1330,7 @@ final class AppModel: ObservableObject {
             return
         }
         var choice: Int?
-        comparisonFlow.updateSetup { choice = $0.beginChoice() }
+        comparisonFlow.updateSetup { choice = $0.beginChoice(isLoading: true) }
         loadComparisonSnapshots { snapshotURLs } onLoaded: { [weak self] setupID, scans, failure in
             self?.comparisonFlow.updateSetup(id: setupID) { setup in
                 self?.dependencies.savedSnapshots.record(scans.filter(setup.accepts).compactMap(\.fileURL))
@@ -1571,11 +1571,11 @@ final class AppModel: ObservableObject {
     ) async throws -> ScanSnapshot {
         switch candidate.source {
         case .archive(let url):
-            let snapshot = try await archiveService.importSnapshot(from: url).snapshot
-            guard candidate.matches(snapshot) else {
+            let result = try await archiveService.importSnapshot(from: url)
+            guard candidate.matches(result) else {
                 throw FileActionError.comparisonSnapshotChanged(url.lastPathComponent)
             }
-            return snapshot
+            return result.snapshot
         case .currentSnapshot(let id):
             guard let currentSnapshot,
                   currentSnapshot.id == id else {

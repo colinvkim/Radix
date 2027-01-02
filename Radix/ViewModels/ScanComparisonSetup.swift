@@ -96,7 +96,10 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
     /// its ID and date, but isn't the same as the copy saved before.
     func isSameScan(as other: ScanComparisonCandidate) -> Bool {
         guard snapshotID == other.snapshotID else { return false }
-        if isCurrentScan != other.isCurrentScan, let fileURL, fileURL.path == other.fileURL?.path { return true }
+        if isCurrentScan != other.isCurrentScan, let fileURL, fileURL.path == other.fileURL?.path {
+            // The file may have been replaced since it was opened.
+            return savedAt == other.savedAt
+        }
         if let contentDigest, let digest = other.contentDigest, contentDigest.isKnownToDiffer(from: digest) { return false }
         return hasSameDate(as: other)
             && totalAllocatedSize == other.totalAllocatedSize
@@ -111,8 +114,11 @@ nonisolated struct ScanComparisonCandidate: Identifiable, Equatable, Sendable {
     }
 
     /// Whether what was read from the file is still the scan that was listed.
-    func matches(_ snapshot: ScanSnapshot) -> Bool {
-        snapshotID == snapshot.id
+    func matches(_ result: ScanArchiveImportResult) -> Bool {
+        let snapshot = result.snapshot
+        // Removing files in Radix changes only the contents.
+        if let contentDigest, contentDigest.isKnownToDiffer(from: ScanArchiveContentDigest(result.manifest)) { return false }
+        return snapshotID == snapshot.id
             && location == ScanComparisonLocation(snapshot.target)
             && abs(scanDate.timeIntervalSince(snapshot.comparisonDate)) < 1
     }
@@ -157,6 +163,8 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
     private var didChoose = false
     /// Counts what the user chose or asked for, so that a slow file doesn't replace a newer choice.
     private var latestChoice = 0
+    /// Whether a file that the user asked for is still being read, and nothing else was chosen since.
+    private(set) var isLoadingChoice = false
 
     init(
         currentScan: ScanComparisonCandidate? = nil,
@@ -301,8 +309,9 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
 
     /// Call it when the user asks for something, and give the result to `addChosenScans`.
     @discardableResult
-    mutating func beginChoice() -> Int {
+    mutating func beginChoice(isLoading: Bool = false) -> Int {
         latestChoice += 1
+        isLoadingChoice = isLoading
         return latestChoice
     }
 
@@ -315,7 +324,10 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
     mutating func addChosenScans(_ candidates: [ScanComparisonCandidate], choice: Int? = nil, as slot: Slot? = nil) {
         errorMessage = nil
         merge(candidates)
-        if choice == nil || choice == latestChoice { choose(candidates.filter(accepts), as: slot) }
+        if choice == nil || choice == latestChoice {
+            isLoadingChoice = false
+            choose(candidates.filter(accepts), as: slot)
+        }
         if let other = candidates.first(where: { !accepts($0) }) { errorMessage = message(refusing: other) }
     }
 
@@ -423,6 +435,10 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
     }
 
     private mutating func merge(_ candidates: [ScanComparisonCandidate]) {
+        // A file that was replaced since it was listed is another scan.
+        for candidate in candidates where scan(candidate.id).map({ !$0.isSameScan(as: candidate) }) == true {
+            remove(candidate.id)
+        }
         var ids = Set(scans.map(\.id))
         var versions = Dictionary(grouping: scans, by: \.snapshotID)
         // Of several copies, the one that was saved first has the date of that version.
