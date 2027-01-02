@@ -117,15 +117,19 @@ nonisolated enum ScanComparisonText {
         return dates
     }
 
+    static var differentSettings: String {
+        String(localized: "These scans used different settings, so some items may only look added or removed.", comment: "Note about comparing two scans that used different settings.")
+    }
+
+    static var unknownSettings: String {
+        String(localized: "One of these scans doesn’t say which settings it used, so some items may only look added or removed.", comment: "Note about comparing two scans when the settings of one are unknown.")
+    }
+
     static func notes(on coverage: ScanComparisonCoverage) -> [String] {
         coverage.issues.map { issue in
             switch issue {
-            case .differentTargets:
-                String(localized: "The scans are of different locations.", comment: "Note about a comparison whose scans are of different folders.")
-            case .differentScanOptions:
-                String(localized: "The scans used different settings, so some items may only look added or removed.", comment: "Note about a comparison whose scans used different settings.")
-            case .unknownScanOptions:
-                String(localized: "One of the scans doesn’t say which settings it used, so some items may only look added or removed.", comment: "Note about a comparison when the settings of a scan are unknown.")
+            case .differentScanOptions: differentSettings
+            case .unknownScanOptions: unknownSettings
             case .beforeIncomplete:
                 String(localized: "The earlier scan was stopped before it finished.", comment: "Note about a comparison whose earlier scan is incomplete.")
             case .afterIncomplete:

@@ -4208,6 +4208,21 @@ struct AppModelDependencyTests {
     }
 
     @Test
+    func testSnapshotOfAnotherFolderDoesNotReplaceTheOpenScan() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10])
+        let model = AppModel(dependencies: makeDependencies(scanArchiveService: fixture.makeService()))
+        model.scanState.restoreCompletedSnapshot(makeComparisonSnapshot(rootPath: "/open-folder", fileSize: 42))
+        model.compareScanSnapshots()
+        let openScan = model.pendingComparisonSetup?.later
+        #expect(openScan != nil)
+
+        model.addComparisonSnapshots(fixture.urls)
+        try await waitUntil("the file is refused") { model.pendingComparisonSetup?.errorMessage != nil }
+        #expect(model.pendingComparisonSetup?.later == openScan)
+        #expect(model.pendingComparisonSetup?.scans.count == 1)
+    }
+
+    @Test
     func testImportedSnapshotIsComparedAsAFile() async throws {
         let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
         let model = AppModel(

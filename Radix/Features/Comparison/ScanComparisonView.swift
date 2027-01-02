@@ -72,9 +72,9 @@ struct ScanComparisonView: View {
         ContentUnavailableView {
             Label("No Changes", systemImage: "equal.circle")
         } description: {
-            Text("Everything Radix can compare is the same in both scans.")
+            Text("Radix found no differences between these scans.")
         } actions: {
-            Button("Choose Other Scans…", action: actions.chooseOtherScans)
+            Button("Compare with Another Scan…", action: actions.chooseOtherScans)
                 .disabled(!actions.canChooseOtherScans())
         }
     }
@@ -113,7 +113,7 @@ struct ScanComparisonView: View {
 
         ToolbarItem(placement: .automatic) {
             ScanComparisonButton(
-                title: String(localized: "Choose Other Scans", comment: "Toolbar action that chooses which scans to compare again."),
+                title: String(localized: "Compare with Another Scan", comment: "Toolbar action that chooses another earlier scan for the comparison."),
                 picker: picker
             )
         }

@@ -190,7 +190,7 @@ struct ScanComparisonServiceTests {
 
         #expect(comparison.rows.isEmpty)
         #expect(comparison.summary.allocatedDelta == 0)
-        #expect(comparison.summary.fileCountDelta == 0)
+        #expect(comparison.summary.beforeFileCount == comparison.summary.afterFileCount)
     }
 
     @Test(arguments: ["/", "/Volumes/Test"])
@@ -425,7 +425,7 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows[0].kind == .grew)
         #expect(comparison.rows[0].allocatedDelta == 90)
         #expect(!(comparison.rows.contains { $0.isDirectory }))
-        #expect(comparison.summary.fileCountDelta == 0)
+        #expect(comparison.summary.beforeFileCount == comparison.summary.afterFileCount)
         #expect(comparison.summary.grewCount == 1)
         #expect(comparison.summary.changedCount == 1)
         #expect(comparison.summary.allocatedDelta == 90)
@@ -1762,10 +1762,7 @@ struct ScanComparisonServiceTests {
 
         let comparison = try await ScanComparisonService().compare(before: before, after: after)
 
-        #expect(comparison.coverage.confidence == .high)
         #expect(comparison.coverage.issues.isEmpty)
-        #expect(comparison.coverage.targetsMatch)
-        #expect(comparison.coverage.scanOptionsMatch == true)
     }
 
     @Test

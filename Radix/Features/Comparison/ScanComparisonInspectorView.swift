@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// The selected change, or without a selection the open folder and the two scans.
+/// The selected change, or without a selection the kinds of changes and the two scans. What the
+/// open folder gained or lost is already above the map.
 struct ScanComparisonInspectorView: View {
     @ObservedObject var browser: ScanComparisonBrowserModel
     let actions: ScanComparisonActions
@@ -112,7 +113,6 @@ struct ScanComparisonInspectorView: View {
     private var overview: some View {
         let comparison = browser.comparison
         let folder = browser.item(at: browser.folderPath)
-        let notes = ScanComparisonText.notes(on: comparison.coverage)
 
         return Form {
             Section {
@@ -123,23 +123,6 @@ struct ScanComparisonInspectorView: View {
                 )
             }
 
-            Section {
-                if let folder {
-                    ScanComparisonBalance(
-                        delta: folder.allocatedDelta,
-                        freed: folder.reclaimedAllocatedSize, added: folder.increasedAllocatedSize,
-                        sizes: folder.sizes, movedSize: browser.movedSize(into: folder.relativePath)
-                    )
-                } else {
-                    ScanComparisonBalance(
-                        delta: comparison.summary.allocatedDelta,
-                        freed: comparison.summary.grossReclaimedAllocatedSize,
-                        added: comparison.summary.grossIncreasedAllocatedSize,
-                        sizes: nil, movedSize: 0
-                    )
-                }
-            }
-
             if !comparison.rows.isEmpty {
                 Section("Changes") {
                     kindsTable
@@ -148,17 +131,6 @@ struct ScanComparisonInspectorView: View {
 
             Section("Scans") {
                 scansTable(comparison)
-            }
-
-            if !notes.isEmpty {
-                Section("Notes") {
-                    ForEach(notes, id: \.self) { note in
-                        Text(note)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
             }
         }
     }

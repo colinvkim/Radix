@@ -200,6 +200,25 @@ struct ScanComparisonSetupTests {
     }
 
     @Test
+    func scanOfAnotherLocationIsRefusedWhenTheLocationStays() {
+        var setup = ScanComparisonSetup(currentScan: scan(day: 30, isCurrent: true), savedScans: [scan("a", day: 1)])
+        let names = setup.chosenNames
+        setup.addChosenScansOfSameLocation([scan("backup", root: "/Volumes/Backup", day: 5)])
+        #expect(setup.chosenNames == names)
+        #expect(setup.scans.count == 2)
+        #expect(setup.errorMessage == "“backup.radixscan” is a scan of “Backup”, not “example”.")
+
+        // The others are still added.
+        setup.addChosenScansOfSameLocation([scan("elsewhere", root: "/tmp/example", day: 6), scan("b", day: 2)])
+        #expect(setup.earlier?.fileName == "b")
+        #expect(setup.errorMessage == "“elsewhere.radixscan” is a scan of “/tmp/example”, not “/Users/example”.")
+
+        setup.addChosenScansOfSameLocation([scan("c", day: 3)])
+        #expect(setup.earlier?.fileName == "c")
+        #expect(setup.errorMessage == nil)
+    }
+
+    @Test
     func addingACopyOfTheLaterScanSaysSo() {
         let id = UUID()
         var setup = ScanComparisonSetup(currentScan: scan(day: 30, isCurrent: true, id: id), savedScans: [scan("a", day: 1)])

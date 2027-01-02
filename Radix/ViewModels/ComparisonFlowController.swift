@@ -24,10 +24,6 @@ final class ComparisonFlowController {
         browser = comparison.map { ScanComparisonBrowserModel(comparison: $0) }
     }
 
-    var hasPendingSetup: Bool {
-        pendingComparisonSetup != nil
-    }
-
     enum SetupConfirmationOutcome {
         case confirmed(before: ScanComparisonCandidate, after: ScanComparisonCandidate)
         case staleCurrentSnapshot

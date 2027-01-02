@@ -151,7 +151,7 @@ struct ScanComparisonMapView: View {
             if isFiltered {
                 Text("The changes here are hidden by the filter.")
             } else {
-                Text("Items only moved. They’re in the list below.")
+                Text("Items were only moved. See the list below.")
             }
         }
     }

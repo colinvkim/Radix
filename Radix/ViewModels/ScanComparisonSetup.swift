@@ -154,15 +154,9 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         guard let before, let after = later else { return nil }
         switch (before.scanOptions, after.scanOptions) {
         case let (beforeOptions?, afterOptions?) where beforeOptions != afterOptions:
-            return String(
-                localized: "These scans used different settings, so some items may only look added or removed.",
-                comment: "Note shown before comparing scans made with different settings."
-            )
+            return ScanComparisonText.differentSettings
         case (nil, _), (_, nil):
-            return String(
-                localized: "One of these scans doesn’t say which settings it used, so some items may only look added or removed.",
-                comment: "Note shown before comparing scans when the settings of one are unknown."
-            )
+            return ScanComparisonText.unknownSettings
         default:
             return nil
         }
@@ -222,6 +216,21 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
             laterID = open.id
             keepValidEarlierScan()
         }
+    }
+
+    /// Like `addChosenScans(_:)`, but only takes scans of the later scan's location and says why
+    /// another one isn't there.
+    mutating func addChosenScansOfSameLocation(_ candidates: [ScanComparisonCandidate]) {
+        guard let later, let other = candidates.first(where: { $0.location != later.location }) else {
+            addChosenScans(candidates)
+            return
+        }
+        addChosenScans(candidates.filter { $0.location == later.location })
+        let usesPaths = other.displayName == later.displayName
+        errorMessage = String(
+            localized: "“\(other.archiveURL?.lastPathComponent ?? other.displayName)” is a scan of “\(usesPaths ? other.path : other.displayName)”, not “\(usesPaths ? later.path : later.displayName)”.",
+            comment: "Shown when a snapshot of another folder is added to a comparison. The names are of the file, the folder that was scanned, and the folder being compared."
+        )
     }
 
     /// Adds scans that the user pointed at, and chooses them.

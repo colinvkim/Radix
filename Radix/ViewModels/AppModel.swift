@@ -1322,11 +1322,24 @@ final class AppModel: ObservableObject {
         }
         loadComparisonSnapshots { snapshotURLs } onLoaded: { [weak self] setupID, scans, failure in
             self?.dependencies.savedSnapshots.record(scans.compactMap(\.archiveURL))
+            let keepsLocation = self?.isComparingOpenLocation == true
             self?.comparisonFlow.updateSetup(id: setupID) { setup in
-                setup.addChosenScans(scans)
+                if keepsLocation {
+                    setup.addChosenScansOfSameLocation(scans)
+                } else {
+                    setup.addChosenScans(scans)
+                }
                 if let failure { setup.errorMessage = failure }
             }
         }
+    }
+
+    /// Whether the later scan is of the folder on screen, which the popover then stays with.
+    private var isComparingOpenLocation: Bool {
+        guard let later = pendingComparisonSetup?.later else { return false }
+        return [scanComparison?.after.rootPath, scanCoordinator.snapshot?.target.url.path]
+            .compactMap { $0 }
+            .contains { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL.path == later.location.path }
     }
 
     /// Only forgets the snapshot. The file stays where it is.

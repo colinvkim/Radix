@@ -126,18 +126,6 @@ nonisolated struct ScanComparisonSummary: Equatable, Sendable {
         afterLogicalSize - beforeLogicalSize
     }
 
-    var fileCountDelta: Int {
-        afterFileCount - beforeFileCount
-    }
-
-    var directoryCountDelta: Int {
-        afterDirectoryCount - beforeDirectoryCount
-    }
-
-    var warningCountDelta: Int {
-        afterWarningCount - beforeWarningCount
-    }
-
     /// Items at the same relative path in both scans whose tracked size changed.
     var changedCount: Int {
         grewCount + shrankCount
@@ -298,18 +286,7 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
     }
 }
 
-nonisolated enum ScanComparisonConfidence: String, Equatable, Sendable {
-    /// Both scans are complete, target the same root, use matching known options, and report
-    /// no scan warnings.
-    case high
-    /// The comparison is usable, but warning coverage or unknown scan options limit certainty.
-    case limited
-    /// A fundamental mismatch means the result should be treated as forensic, not a baseline.
-    case low
-}
-
 nonisolated enum ScanComparisonCoverageIssue: Hashable, Sendable {
-    case differentTargets
     case differentScanOptions
     case unknownScanOptions
     case beforeIncomplete
@@ -318,64 +295,22 @@ nonisolated enum ScanComparisonCoverageIssue: Hashable, Sendable {
     case afterWarnings(Int)
 }
 
-/// Facts about whether two snapshots cover comparable filesystem state.
-///
-/// This is deliberately descriptive rather than blocking: callers can reserve low-confidence
-/// comparisons for an advanced workflow while still explaining why the result is uncertain.
+/// Why a comparison may be inexact. It doesn't keep the scans from being compared.
 nonisolated struct ScanComparisonCoverage: Equatable, Sendable {
-    let confidence: ScanComparisonConfidence
     let issues: [ScanComparisonCoverageIssue]
-    let beforeWarningCount: Int
-    let afterWarningCount: Int
-    let targetsMatch: Bool
-    let scanOptionsMatch: Bool?
-    let beforeIsComplete: Bool
-    let afterIsComplete: Bool
 
     init(before: ScanSnapshot, after: ScanSnapshot) {
-        self.beforeWarningCount = before.scanWarnings.count
-        self.afterWarningCount = after.scanWarnings.count
-        self.targetsMatch = before.target.id == after.target.id
-        self.beforeIsComplete = before.isComplete
-        self.afterIsComplete = after.isComplete
-
-        switch (before.scanOptions, after.scanOptions) {
-        case let (beforeOptions?, afterOptions?):
-            self.scanOptionsMatch = beforeOptions == afterOptions
-        default:
-            self.scanOptionsMatch = nil
-        }
-
         var issues: [ScanComparisonCoverageIssue] = []
-        if !targetsMatch {
-            issues.append(.differentTargets)
-        }
-        if scanOptionsMatch == false {
-            issues.append(.differentScanOptions)
-        } else if scanOptionsMatch == nil {
+        if let beforeOptions = before.scanOptions, let afterOptions = after.scanOptions {
+            if beforeOptions != afterOptions { issues.append(.differentScanOptions) }
+        } else {
             issues.append(.unknownScanOptions)
         }
-        if !beforeIsComplete {
-            issues.append(.beforeIncomplete)
-        }
-        if !afterIsComplete {
-            issues.append(.afterIncomplete)
-        }
-        if beforeWarningCount > 0 {
-            issues.append(.beforeWarnings(beforeWarningCount))
-        }
-        if afterWarningCount > 0 {
-            issues.append(.afterWarnings(afterWarningCount))
-        }
+        if !before.isComplete { issues.append(.beforeIncomplete) }
+        if !after.isComplete { issues.append(.afterIncomplete) }
+        if !before.scanWarnings.isEmpty { issues.append(.beforeWarnings(before.scanWarnings.count)) }
+        if !after.scanWarnings.isEmpty { issues.append(.afterWarnings(after.scanWarnings.count)) }
         self.issues = issues
-
-        if !targetsMatch || scanOptionsMatch == false || !beforeIsComplete || !afterIsComplete {
-            self.confidence = .low
-        } else if !issues.isEmpty {
-            self.confidence = .limited
-        } else {
-            self.confidence = .high
-        }
     }
 }
 

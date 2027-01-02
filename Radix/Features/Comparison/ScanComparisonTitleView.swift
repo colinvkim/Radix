@@ -56,7 +56,7 @@ struct ScanComparisonTitleView: View {
         }
 
         Section {
-            Button("Choose Other Scans…", systemImage: "rectangle.split.2x1", action: actions.chooseOtherScans)
+            Button("Compare with Another Scan…", systemImage: "rectangle.split.2x1", action: actions.chooseOtherScans)
                 .disabled(!actions.canChooseOtherScans())
             Button("Close Comparison", systemImage: "xmark", action: actions.close)
         }
@@ -84,7 +84,7 @@ private struct ScanComparisonNotesButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("Some changes may be missing or only look like changes")
+        .help("Some changes may be missing or misleading")
         .popover(isPresented: $showsNotes, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 12) {
                 Label("About These Changes", systemImage: "exclamationmark.triangle.fill")
