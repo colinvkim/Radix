@@ -36403,6 +36403,53 @@
         }
       }
     },
+    "“%@” is a different scan now. Open it again." : {
+      "comment" : "Error shown when a snapshot file was replaced while its import preview was open.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ ist jetzt ein anderer Scan. Öffnen Sie ihn erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» ahora es otro análisis. Vuelve a abrirlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » est maintenant une autre analyse. Ouvrez-la à nouveau."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” ora è un’altra scansione. Aprila di nuovo."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」は別のスキャンに変わりました。もう一度開いてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» теперь содержит другое сканирование. Откройте файл ещё раз."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”现在是另一次扫描。请重新打开。"
+          }
+        }
+      }
+    },
     "“%@” is a different scan now. Start the comparison again." : {
       "comment" : "Error shown when a snapshot file was replaced after it was chosen for a comparison.",
       "localizations" : {

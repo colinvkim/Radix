@@ -3080,6 +3080,49 @@ struct AppModelDependencyTests {
     }
 
     @Test
+    func testReplacedSnapshotFileIsNotImported() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10])
+        let other = makeComparisonSnapshot(rootPath: "/wrong", fileSize: 99, sourceURL: fixture.urls[0])
+        let model = AppModel(dependencies: makeDependencies(
+            scanArchiveService: fixture.makeService(replacingImports: [fixture.urls[0]: other])
+        ))
+        model.importScanSnapshot(from: fixture.urls[0])
+        try await waitUntil("preview is shown") { model.snapshots.importPreview != nil }
+        model.snapshots.confirmImport()
+
+        try await waitUntil("the file is refused") { model.lastErrorMessage != nil }
+        #expect(model.lastErrorMessage == "“comparison-0.radixscan” is a different scan now. Open it again.")
+        #expect(model.scanState.snapshot == nil)
+    }
+
+    /// Cancels when the snapshot is about to replace the scan on screen.
+    @Test
+    func testImportCancelledAtTheLastMomentDoesNotOpen() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10])
+        let savedSnapshots = TestSavedSnapshotPersistence()
+        let model = AppModel(dependencies: makeDependencies(
+            savedSnapshots: savedSnapshots, scanArchiveService: fixture.makeService()
+        ))
+        model.importScanSnapshot(from: fixture.urls[0])
+        try await waitUntil("preview is shown") { model.snapshots.importPreview != nil }
+        try await waitUntil("reading the preview ends") { !model.archiveWorkflow.isRunning }
+        model.snapshots.confirmImport()
+
+        withObservationTracking { _ = model.archiveWorkflow.operation?.message } onChange: {
+            Task { @MainActor in
+                // The app is busy until the short pause before opening is over.
+                usleep(50_000)
+                #expect(model.archiveWorkflow.operation?.message == "Opening snapshot")
+                model.archiveWorkflow.cancel()
+            }
+        }
+        try await waitUntil("import is cancelled") { !model.archiveWorkflow.isRunning }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.scanState.snapshot == nil)
+        #expect(savedSnapshots.paths.isEmpty)
+    }
+
+    @Test
     func testImportScanSnapshotDefersWideRootTableMaterializationUntilAfterSnapshotPublish() async throws {
         let archiveURL = URL(filePath: "/tmp/wide-imported.radixscan", directoryHint: .isDirectory)
         let childCount = 20_000

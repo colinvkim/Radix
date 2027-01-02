@@ -222,7 +222,7 @@ final class SnapshotModel {
     func confirmImport() {
         guard let importPreview, !scanCoordinator.isForegroundScanOperationInProgress,
               !isExportPanelPresented, !archiveWorkflow.isRunning else { return }
-        importSnapshot(from: importPreview.archiveURL)
+        importSnapshot(importPreview)
         closeImportPreview()
     }
 
@@ -235,8 +235,9 @@ final class SnapshotModel {
         setImportPreview(nil)
     }
 
-    private func importSnapshot(from sourceURL: URL) {
+    private func importSnapshot(_ preview: ScanArchivePreview) {
         dismissExportConfirmation()
+        let sourceURL = preview.archiveURL
         let progressReporter = ScanArchiveProgressReporter()
         let archiveService = dependencies.scanArchiveService
         archiveWorkflow.start(
@@ -245,7 +246,12 @@ final class SnapshotModel {
             message: String(localized: "Reading archive", comment: "Progress banner message while reading an imported archive."),
             progressReporter: progressReporter,
             work: {
-                try await archiveService.importSnapshot(from: sourceURL, progressReporter: progressReporter)
+                let result = try await archiveService.importSnapshot(from: sourceURL, progressReporter: progressReporter)
+                // The file may have been replaced while the preview was open.
+                guard ScanComparisonCandidate(preview: preview).matches(result) else {
+                    throw FileActionError.snapshotChanged(sourceURL.lastPathComponent)
+                }
+                return result
             },
             onSuccess: { [weak self] result in
                 guard let self else { return }
@@ -253,6 +259,8 @@ final class SnapshotModel {
                 progressReporter.report(ScanArchiveProgress(phase: .openingSnapshot, message: message))
                 archiveWorkflow.updateCurrentOperation(message: message, progressFraction: nil)
                 try await Task.sleep(for: .milliseconds(1))
+                // It can be cancelled after the sleep is over, for example by a new scan.
+                try Task.checkCancellation()
                 onOpen?(result.snapshot)
                 dependencies.savedSnapshots.record([sourceURL])
                 onSuccess?()

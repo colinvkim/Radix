@@ -43,6 +43,7 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
     case readOnlyMode
     case currentComparisonSnapshotUnavailable
     case comparisonSnapshotChanged(String)
+    case snapshotChanged(String)
 
     var alertTitle: String? {
         switch self {
@@ -90,6 +91,8 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
             return String(localized: "Current scan changed. Start the comparison again.", comment: "Error shown when the live scan changed during comparison setup.")
         case .comparisonSnapshotChanged(let name):
             return String(localized: "“\(name)” is a different scan now. Start the comparison again.", comment: "Error shown when a snapshot file was replaced after it was chosen for a comparison.")
+        case .snapshotChanged(let name):
+            return String(localized: "“\(name)” is a different scan now. Open it again.", comment: "Error shown when a snapshot file was replaced while its import preview was open.")
         }
     }
 }
