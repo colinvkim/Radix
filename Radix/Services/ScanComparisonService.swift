@@ -126,23 +126,20 @@ nonisolated struct ScanComparisonSummary: Equatable, Sendable {
         afterLogicalSize - beforeLogicalSize
     }
 
-    var fileCountDelta: Int {
-        afterFileCount - beforeFileCount
-    }
-
-    var directoryCountDelta: Int {
-        afterDirectoryCount - beforeDirectoryCount
-    }
-
-    var warningCountDelta: Int {
-        afterWarningCount - beforeWarningCount
-    }
-
     /// Items at the same relative path in both scans whose tracked size changed.
     var changedCount: Int {
         grewCount + shrankCount
     }
 
+    func count(of kind: ScanComparisonChangeKind) -> Int {
+        switch kind {
+        case .added: addedCount
+        case .removed: removedCount
+        case .grew: grewCount
+        case .shrank: shrankCount
+        case .moved: movedCount
+        }
+    }
 }
 
 nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
@@ -204,10 +201,6 @@ nonisolated struct ScanComparisonRow: Identifiable, Equatable, Sendable {
         (afterLogicalSize ?? 0) - (beforeLogicalSize ?? 0)
     }
 
-    var absoluteAllocatedDelta: Int64 {
-        abs(allocatedDelta)
-    }
-
     /// The filesystem location this row points at — the after node when present (added, grew,
     /// shrank), otherwise the before node (removed). Used for Finder reveal and path copy.
     var fileURL: URL? {
@@ -226,6 +219,8 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
     let parentPath: String?
     let childPaths: [String]
     let directChangeKind: ScanComparisonChangeKind?
+    /// Where the comparison's rows have the change of this path itself.
+    let rowIndex: Int?
     let beforeNode: FileNodeRecord?
     let afterNode: FileNodeRecord?
     let increasedAllocatedSize: Int64
@@ -289,42 +284,9 @@ nonisolated struct ScanComparisonAggregateChange: Identifiable, Equatable, Senda
             )
         }
     }
-
-    func impact(for kind: ScanComparisonChangeKind) -> Int64 {
-        if kind == .moved {
-            return Int64(movedCount)
-        }
-        return ScanIntegerMath.saturatingAdd(
-            increasedAllocatedSizeByKind[kind, default: 0],
-            reclaimedAllocatedSizeByKind[kind, default: 0]
-        )
-    }
-
-    func impact(for changeKinds: Set<ScanComparisonChangeKind>) -> Int64 {
-        var storageImpact: Int64 = 0
-        var hasStorageKind = false
-        for kind in changeKinds where kind != .moved {
-            hasStorageKind = true
-            storageImpact = ScanIntegerMath.saturatingAdd(storageImpact, impact(for: kind))
-        }
-        if hasStorageKind { return storageImpact }
-        return changeKinds.contains(.moved) ? Int64(movedCount) : 0
-    }
-}
-
-
-nonisolated enum ScanComparisonConfidence: String, Equatable, Sendable {
-    /// Both scans are complete, target the same root, use matching known options, and report
-    /// no scan warnings.
-    case high
-    /// The comparison is usable, but warning coverage or unknown scan options limit certainty.
-    case limited
-    /// A fundamental mismatch means the result should be treated as forensic, not a baseline.
-    case low
 }
 
 nonisolated enum ScanComparisonCoverageIssue: Hashable, Sendable {
-    case differentTargets
     case differentScanOptions
     case unknownScanOptions
     case beforeIncomplete
@@ -333,64 +295,25 @@ nonisolated enum ScanComparisonCoverageIssue: Hashable, Sendable {
     case afterWarnings(Int)
 }
 
-/// Facts about whether two snapshots cover comparable filesystem state.
-///
-/// This is deliberately descriptive rather than blocking: callers can reserve low-confidence
-/// comparisons for an advanced workflow while still explaining why the result is uncertain.
+/// Why a comparison may be inexact. It doesn't keep the scans from being compared.
 nonisolated struct ScanComparisonCoverage: Equatable, Sendable {
-    let confidence: ScanComparisonConfidence
     let issues: [ScanComparisonCoverageIssue]
-    let beforeWarningCount: Int
-    let afterWarningCount: Int
-    let targetsMatch: Bool
-    let scanOptionsMatch: Bool?
-    let beforeIsComplete: Bool
-    let afterIsComplete: Bool
 
     init(before: ScanSnapshot, after: ScanSnapshot) {
-        self.beforeWarningCount = before.scanWarnings.count
-        self.afterWarningCount = after.scanWarnings.count
-        self.targetsMatch = before.target.id == after.target.id
-        self.beforeIsComplete = before.isComplete
-        self.afterIsComplete = after.isComplete
-
-        switch (before.scanOptions, after.scanOptions) {
-        case let (beforeOptions?, afterOptions?):
-            self.scanOptionsMatch = beforeOptions == afterOptions
-        default:
-            self.scanOptionsMatch = nil
-        }
-
         var issues: [ScanComparisonCoverageIssue] = []
-        if !targetsMatch {
-            issues.append(.differentTargets)
-        }
-        if scanOptionsMatch == false {
-            issues.append(.differentScanOptions)
-        } else if scanOptionsMatch == nil {
+        if let beforeOptions = before.scanOptions, let afterOptions = after.scanOptions {
+            if beforeOptions != afterOptions { issues.append(.differentScanOptions) }
+        } else {
             issues.append(.unknownScanOptions)
         }
-        if !beforeIsComplete {
-            issues.append(.beforeIncomplete)
-        }
-        if !afterIsComplete {
-            issues.append(.afterIncomplete)
-        }
-        if beforeWarningCount > 0 {
-            issues.append(.beforeWarnings(beforeWarningCount))
-        }
-        if afterWarningCount > 0 {
-            issues.append(.afterWarnings(afterWarningCount))
-        }
+        if !before.isComplete { issues.append(.beforeIncomplete) }
+        if !after.isComplete { issues.append(.afterIncomplete) }
+        // Other warnings don't keep a change from showing up.
+        let beforeCount = before.scanWarnings.count(where: \.affectsCoverage)
+        let afterCount = after.scanWarnings.count(where: \.affectsCoverage)
+        if beforeCount > 0 { issues.append(.beforeWarnings(beforeCount)) }
+        if afterCount > 0 { issues.append(.afterWarnings(afterCount)) }
         self.issues = issues
-
-        if !targetsMatch || scanOptionsMatch == false || !beforeIsComplete || !afterIsComplete {
-            self.confidence = .low
-        } else if !issues.isEmpty {
-            self.confidence = .limited
-        } else {
-            self.confidence = .high
-        }
     }
 }
 
@@ -403,6 +326,9 @@ nonisolated struct ScanComparison: Identifiable, Equatable, Sendable {
     let rows: [ScanComparisonRow]
     /// Inclusive path rollups built from the final, non-overlapping evidence rows.
     let changeTree: ScanComparisonChangeTree
+    /// For each folder, how much moved in from outside, minus what moved out. It changes the size
+    /// of the folder without using or freeing space.
+    let movedSizes: [String: Int64]
 
     init(
         beforeSnapshot: ScanSnapshot,
@@ -415,9 +341,33 @@ nonisolated struct ScanComparison: Identifiable, Equatable, Sendable {
         self.before = ComparedSnapshotSummary(snapshot: beforeSnapshot)
         self.after = ComparedSnapshotSummary(snapshot: afterSnapshot)
         self.rows = rows
+        self.movedSizes = summary.movedCount > 0 ? Self.movedSizes(in: rows) : [:]
         self.summary = summary
         self.coverage = ScanComparisonCoverage(before: beforeSnapshot, after: afterSnapshot)
         self.changeTree = changeTree
+    }
+
+    private static func movedSizes(in rows: [ScanComparisonRow]) -> [String: Int64] {
+        var sizes: [String: Int64] = [:]
+        for row in rows {
+            guard row.kind == .moved, let origin = row.movedFromRelativePath else { continue }
+            let size = row.beforeAllocatedSize ?? row.afterAllocatedSize ?? 0
+            let target = Array(row.relativePath.utf8)
+            let source = Array(origin.utf8)
+            // A move within a folder doesn't change its size.
+            var shared = 0
+            for index in 0..<min(target.count, source.count) {
+                guard target[index] == source[index] else { break }
+                if target[index] == UInt8(ascii: "/") { shared = index + 1 }
+            }
+            for (path, change) in [(target, size), (source, -size)] {
+                for index in shared..<path.count where path[index] == UInt8(ascii: "/") {
+                    let folder = String(decoding: path[..<index], as: UTF8.self)
+                    sizes[folder] = ScanIntegerMath.saturatingAdd(sizes[folder] ?? 0, change)
+                }
+            }
+        }
+        return sizes
     }
 }
 
@@ -852,6 +802,7 @@ nonisolated struct ScanComparisonService: Sendable {
 
     private struct AggregateAccumulator {
         var directChangeKind: ScanComparisonChangeKind?
+        var rowIndex: Int?
         var increasedAllocatedSize: Int64 = 0
         var reclaimedAllocatedSize: Int64 = 0
         var addedCount = 0
@@ -986,11 +937,12 @@ nonisolated struct ScanComparisonService: Sendable {
         var accumulators: [AggregateAccumulator] = [AggregateAccumulator()]
         accumulators.reserveCapacity(rows.count * 2)
 
-        for row in rows {
+        for (rowIndex, row) in rows.enumerated() {
             try Task.checkCancellation()
             let index = tree.index(of: row.relativePath.withoutEmptyPathComponents)
             while accumulators.count < tree.paths.count { accumulators.append(AggregateAccumulator()) }
             accumulators[index].include(row)
+            accumulators[index].rowIndex = rowIndex
         }
         // Each parent comes before its children, so all of them are complete when added to it.
         for index in accumulators.indices.dropFirst().reversed() {
@@ -1025,6 +977,7 @@ nonisolated struct ScanComparisonService: Sendable {
                 parentPath: tree.parents[index] == 0 ? nil : tree.paths[tree.parents[index]],
                 childPaths: try sortedChildPaths(of: index),
                 directChangeKind: accumulator.directChangeKind,
+                rowIndex: accumulator.rowIndex,
                 beforeNode: beforeNode,
                 afterNode: afterNode,
                 increasedAllocatedSize: accumulator.increasedAllocatedSize,

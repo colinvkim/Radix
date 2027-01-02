@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import os
 
-extension ScanArchiveService {
+nonisolated extension ScanArchiveService {
     /// Writes the version 6 tree section and returns the checksum of its bytes.
     func writeTree(
         _ treeStore: FileTreeStore,

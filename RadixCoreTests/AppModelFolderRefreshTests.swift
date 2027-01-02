@@ -412,6 +412,7 @@ private struct AppFolderRefreshHarness {
                 persistence: TestRecentTargetPersistence(),
                 isAvailable: { _ in false }
             ),
+            savedSnapshots: SavedSnapshotStore(persistence: TestSavedSnapshotPersistence()),
             systemActions: systemActions,
             scanService: scanner,
             fileSystemChangeWatcher: watcher,

@@ -16,7 +16,7 @@ nonisolated protocol ScanArchiveServicing: Sendable {
     ) async throws -> ScanArchiveImportResult
 }
 
-extension ScanArchiveServicing {
+nonisolated extension ScanArchiveServicing {
     func importSnapshot(from sourceURL: URL) async throws -> ScanArchiveImportResult {
         try await importSnapshot(from: sourceURL, progressReporter: nil)
     }
@@ -127,11 +127,30 @@ nonisolated final class ScanArchiveProgressReporter: Sendable {
     }
 }
 
+/// Tells versions of a scan apart without reading them.
+nonisolated struct ScanArchiveContentDigest: Equatable, Sendable {
+    let formatVersion: Int
+    let appVersion: String
+    let nodes: String
+
+    init(_ manifest: ScanArchiveDocument) {
+        formatVersion = manifest.formatVersion
+        appVersion = manifest.createdBy.appVersion
+        nodes = manifest.integrity.nodes
+    }
+
+    /// Another version of Radix may write the same scan differently.
+    func isKnownToDiffer(from other: Self) -> Bool {
+        formatVersion == other.formatVersion && appVersion == other.appVersion && nodes != other.nodes
+    }
+}
+
 nonisolated struct ScanArchivePreview: Identifiable, Sendable {
     let archiveURL: URL
     let archiveSize: Int64
     let exportedAt: Date
     let appVersion: String
+    let snapshotID: UUID
     let target: ScanArchiveTargetV1
     let startedAt: Date
     let finishedAt: Date?
@@ -145,6 +164,8 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
     let accessibleItemCount: Int
     let inaccessibleItemCount: Int
     let scanOptions: ScanOptions?
+    let overview: ScanMapOverview?
+    let contentDigest: ScanArchiveContentDigest
 
     var id: URL {
         archiveURL
@@ -160,6 +181,7 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
         self.archiveSize = archiveSize
         self.exportedAt = manifest.exportedAt
         self.appVersion = manifest.createdBy.appVersion
+        self.snapshotID = manifest.snapshot.id
         self.target = manifest.snapshot.target
         self.startedAt = manifest.snapshot.startedAt
         self.finishedAt = manifest.snapshot.finishedAt
@@ -173,6 +195,8 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
         self.accessibleItemCount = stats.accessibleItemCount
         self.inaccessibleItemCount = stats.inaccessibleItemCount
         self.scanOptions = manifest.snapshot.scanOptions
+        self.overview = stats.overview
+        self.contentDigest = ScanArchiveContentDigest(manifest)
     }
 }
 
@@ -324,10 +348,14 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             snapshot.scanWarnings.map(ScanArchiveWarningV1.init),
             to: warningsURL
         )
-        let statsChecksum = try writeJSON(
-            ScanArchiveStatsV1(snapshot.aggregateStats),
+        var statsChecksum = try writeJSON(
+            ScanArchiveStatsV1(snapshot.aggregateStats, overview: ScanMapOverview(snapshot.treeStore)),
             to: statsURL
         )
+        // File names can be long. A snapshot with a larger section couldn't be opened.
+        if try fileByteCount(at: statsURL) > Self.maximumStatsByteCount {
+            statsChecksum = try writeJSON(ScanArchiveStatsV1(snapshot.aggregateStats), to: statsURL)
+        }
         let sectionByteCounts = try ScanArchiveSectionByteCounts(
             nodes: fileByteCount(at: nodesURL),
             topology: nil,
@@ -537,6 +565,7 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             volumeCapacity: manifest.snapshot.volumeCapacity,
             source: .imported(ImportedSnapshotContext(
                 sourceURL: sourceURL,
+                exportedAt: manifest.exportedAt,
                 pathMode: manifest.snapshot.pathMode,
                 liveActionCapability: manifest.snapshot.pathMode == .absolute ? .pathValidation : .disabled
             ))

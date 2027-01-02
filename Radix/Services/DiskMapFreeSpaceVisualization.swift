@@ -1,15 +1,19 @@
 import Foundation
 
-nonisolated protocol DiskMapTreeReading: Sendable {
-    var rootID: String { get }
-
+/// What a treemap needs to know to lay out its tiles.
+nonisolated protocol TreemapTreeReading: Sendable {
     func node(id: String?) -> FileNodeRecord?
-    func parentID(of id: String?) -> String?
-    func children(of id: String?) -> [FileNodeRecord]
     func children(
         of id: String?,
         cancellationCheck: () throws -> Void
     ) throws -> [FileNodeRecord]
+}
+
+nonisolated protocol DiskMapTreeReading: TreemapTreeReading {
+    var rootID: String { get }
+
+    func parentID(of id: String?) -> String?
+    func children(of id: String?) -> [FileNodeRecord]
     func path(to id: String?) -> [FileNodeRecord]
     /// The first node above each of `nodeIDs` that is in `containerIDs`. Nodes in
     /// `excludedIDs` don't count as one of `nodeIDs`.

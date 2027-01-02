@@ -173,14 +173,14 @@ struct LocalizationCatalogTests {
                 render("Move %lld Items to Trash", count) == "Переместить \(count) \(items) в Корзину")
             let adjective = items == "объект" ? "сгруппированный" : "сгруппированных"
             #expect(render("%lld grouped items", count) == "\(count) \(adjective) \(items)")
-            let changes = items == "объект" ? "изменению" : "изменениям"
-            #expect(render("%lld changes summarized", count) == "Сводка по \(count) \(changes)")
+            let changes = ["объект": "изменение", "объекта": "изменения"][items] ?? "изменений"
+            #expect(render("%lld changes", count) == "\(count) \(changes)")
         }
         #expect(
             render(
-                "Limited coverage: %lld unreadable locations. Missing entries below them are not necessarily deleted.",
+                "%lld locations couldn’t be read in the earlier scan. Changes there are left out.",
                 Int64(22))
-                == "Ограниченный охват: не удалось прочитать 22 расположения. Отсутствующие в них объекты не обязательно были удалены.")
+                == "Не удалось прочитать 22 расположения в более раннем сканировании. Изменения в них не учитываются.")
         #expect(
             render(
                 "Radix will ask macOS to move %lld selected items to the Trash:\n%@%@",
@@ -258,6 +258,8 @@ struct LocalizationCatalogTests {
         let patterns = [
             #"\b\w+\s*\(\s*localized\s*:\s*"((?:\\.|[^"\\])*)""#,
             #"\b(?:Text|Label|Button|Toggle|Picker|Section|TextField|SecureField|Menu|GroupBox|LabeledContent|NavigationLink|CommandMenu|ProgressView|TableColumn|Window)\s*\(\s*"((?:\\.|[^"\\])*)""#,
+            // A helper of the comparison's inspector.
+            #"\brow\(\s*"((?:\\.|[^"\\])*)""#,
             #"\bContentUnavailableView\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.(?:navigationTitle|accessibilityLabel|accessibilityHint|help|confirmationDialog|alert)\s*\(\s*"((?:\\.|[^"\\])*)""#,
             #"\.searchable\s*\([^\n]*\bprompt\s*:\s*"((?:\\.|[^"\\])*)""#,

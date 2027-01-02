@@ -4,7 +4,6 @@ struct FileBrowserSearchFilterBar: View {
     /// Also the height of the closed file list, which leaves only this bar.
     static let height: CGFloat = 40
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var scope: FileBrowserFindTarget
     @Binding var query: FileBrowserQuery
     let isLoading: Bool
@@ -53,30 +52,9 @@ struct FileBrowserSearchFilterBar: View {
                 filterEditorButton
             }
 
-            tableToggle
+            ContentsToggleButton(showsContents: $showsTable)
         }
-        .padding(.horizontal, 10)
-        .frame(height: Self.height)
-        .controlSize(.small)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
-    }
-
-    private var tableToggle: some View {
-        Button {
-            withAnimation(WorkspaceContentsVisibility.animation(reduceMotion: reduceMotion)) {
-                showsTable.toggle()
-            }
-        } label: {
-            HStack(spacing: 5) {
-                Text(WorkspaceContentsVisibility.title(isShown: showsTable))
-                Image(systemName: "chevron.up")
-                    .imageScale(.small)
-                    .rotationEffect(.degrees(showsTable ? 180 : 0))
-            }
-        }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .foregroundStyle(.secondary)
+        .contentsBar()
     }
 
     private var scopeMenu: some View {
@@ -146,6 +124,39 @@ struct FileBrowserSearchFilterBar: View {
         .popover(isPresented: $showsFilterEditor, arrowEdge: .bottom) {
             FileBrowserFilterEditor(query: $query)
         }
+    }
+}
+
+struct ContentsToggleButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Binding var showsContents: Bool
+
+    var body: some View {
+        Button {
+            withAnimation(WorkspaceContentsVisibility.animation(reduceMotion: reduceMotion)) {
+                showsContents.toggle()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(WorkspaceContentsVisibility.title(isShown: showsContents))
+                Image(systemName: "chevron.up")
+                    .imageScale(.small)
+                    .rotationEffect(.degrees(showsContents ? 180 : 0))
+            }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .foregroundStyle(.secondary)
+    }
+}
+
+extension View {
+    /// The bar above the list, which stays when the list is closed.
+    func contentsBar() -> some View {
+        padding(.horizontal, 10)
+            .frame(height: FileBrowserSearchFilterBar.height)
+            .controlSize(.small)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
     }
 }
 

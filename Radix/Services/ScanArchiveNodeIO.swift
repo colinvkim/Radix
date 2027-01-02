@@ -95,7 +95,7 @@ nonisolated private struct ScanArchiveTreeBuilder {
     }
 }
 
-extension ScanArchiveService {
+nonisolated extension ScanArchiveService {
     private func prepareCompactTopology(
         _ topology: ScanArchiveTopology,
         expectedNodeCount: Int

@@ -45,7 +45,8 @@ struct AppSystemActions {
     var trashSafetyPolicy: () -> TrashSafetyPolicy
     var presentScanPanel: @MainActor (ScanOpenPanel, NSWindow?, @escaping @MainActor (URL?) -> Void) -> Void
     var presentExportScanPanel: (String) async -> URL?
-    var presentComparisonSnapshotPanel: () async -> URL?
+    var presentComparisonSnapshotPanel: () async -> [URL]
+    var presentSnapshotFolderPanel: () async -> URL?
     var fileExists: (URL) -> Bool
     var verifyTrashIdentity: @Sendable (FileNodeRecord) -> TrashIdentityVerificationResult
     var inspectContents: @Sendable (URL) throws -> PermanentDeletion.Inspection
@@ -106,6 +107,9 @@ struct AppSystemActions {
         },
         presentComparisonSnapshotPanel: {
             await SystemIntegration.presentComparisonSnapshotPanel()
+        },
+        presentSnapshotFolderPanel: {
+            await SystemIntegration.presentSnapshotFolderPanel()
         },
         fileExists: { url in
             FileManager.default.fileExists(atPath: url.path)

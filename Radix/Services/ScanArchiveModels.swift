@@ -493,8 +493,11 @@ nonisolated struct ScanArchiveStatsV1: Codable, Sendable {
     let directoryCount: Int
     let accessibleItemCount: Int
     let inaccessibleItemCount: Int
+    /// Absent in snapshots from before Radix saved it.
+    let overview: ScanMapOverview?
 
-    init(_ stats: ScanAggregateStats) {
+    init(_ stats: ScanAggregateStats, overview: ScanMapOverview? = nil) {
+        self.overview = overview
         self.totalAllocatedSize = stats.totalAllocatedSize
         self.totalLogicalSize = stats.totalLogicalSize
         self.fileCount = stats.fileCount

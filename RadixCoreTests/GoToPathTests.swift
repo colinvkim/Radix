@@ -404,6 +404,7 @@ private func makePathApp(
     let model = AppModel(dependencies: AppDependencies(
         preferences: TestAppPreferencesStore(preferences: AppPreferences(scan: .defaults, didCompleteOnboarding: true)),
         recentTargets: RecentTargetStore(persistence: TestRecentTargetPersistence(), isAvailable: { _ in false }),
+        savedSnapshots: SavedSnapshotStore(persistence: TestSavedSnapshotPersistence()),
         systemActions: .inert,
         usageStats: TestAppUsageStatsStore()
     ))

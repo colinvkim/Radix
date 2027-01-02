@@ -40,14 +40,17 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows.map(\.allocatedDelta) == [2])
         #expect(comparison.changeTree.rootPaths == ["d"])
 
-        let output = try await ScanComparisonBrowserModel.process(
-            .init(
-                rows: comparison.rows, changeTree: comparison.changeTree, query: ScanComparisonRowQuery(searchText: "", sortOrder: []),
-                searchIndex: nil, projection: nil, isSortOnly: false
-            ))
         let filePath = String(repeating: "d/", count: 500) + "file"
-        #expect(output.projection.node(withID: .path(filePath))?.allocatedDelta == 2)
-        #expect(output.projection.node(withID: .path("missing")) == nil)
+        #expect(comparison.changeTree.nodesByPath[filePath]?.allocatedDelta == 2)
+        #expect(comparison.changeTree.nodes(to: filePath).count == 501)
+
+        let layout = try await ScanComparisonMapLayout.layoutInBackground(
+            for: ScanComparisonMapRequest(
+                comparison: comparison, folderPath: "", changeKinds: ScanComparisonBrowserModel.allChangeKinds, depthLimit: 1_000,
+                totals: ScanComparisonTotals(rows: comparison.rows)
+            ),
+            size: CGSize(width: 400, height: 300))
+        #expect(!layout.segments.isEmpty)
     }
 
     /// Listing a folder that was summarized before is not a storage change.
@@ -187,7 +190,7 @@ struct ScanComparisonServiceTests {
 
         #expect(comparison.rows.isEmpty)
         #expect(comparison.summary.allocatedDelta == 0)
-        #expect(comparison.summary.fileCountDelta == 0)
+        #expect(comparison.summary.beforeFileCount == comparison.summary.afterFileCount)
     }
 
     @Test(arguments: ["/", "/Volumes/Test"])
@@ -422,7 +425,7 @@ struct ScanComparisonServiceTests {
         #expect(comparison.rows[0].kind == .grew)
         #expect(comparison.rows[0].allocatedDelta == 90)
         #expect(!(comparison.rows.contains { $0.isDirectory }))
-        #expect(comparison.summary.fileCountDelta == 0)
+        #expect(comparison.summary.beforeFileCount == comparison.summary.afterFileCount)
         #expect(comparison.summary.grewCount == 1)
         #expect(comparison.summary.changedCount == 1)
         #expect(comparison.summary.allocatedDelta == 90)
@@ -949,29 +952,6 @@ struct ScanComparisonServiceTests {
     }
 
     @Test
-    func groupedChangesInsideFolderNamedRootHaveDistinctSelection() async throws {
-        let children = ["one", "two"].map { makeTestFileNode(id: "/root/root/" + $0, name: $0) }
-        func snapshot(_ files: [FileNodeRecord], siblings: [FileNodeRecord]) -> ScanSnapshot {
-            let folder = makeTestDirectoryNode(id: "/root/root", name: "root", children: files)
-            let root = makeTestDirectoryNode(id: "/root", name: "root", children: [folder] + siblings)
-            return makeTestSnapshot(root: root, store: FileTreeStore(
-                root: root, childrenByID: [root.id: [folder] + siblings, folder.id: files]
-            ))
-        }
-        let comparison = try await ScanComparisonService().compare(
-            before: snapshot([], siblings: []),
-            after: snapshot(children, siblings: [makeTestFileNode(id: "/root/other", name: "other")])
-        )
-        let projection = comparison.changeTree.significantProjection(
-            changeKinds: [.added], maximumNamedChildren: 1, cancellationCheck: {}
-        )
-        let outer = try #require(projection.roots.first { $0.isRemainder })
-        let inner = try #require(projection.roots.first?.children?.first { $0.isRemainder })
-        #expect(inner.id != outer.id)
-        #expect(projection.node(withID: outer.id)?.relativePath == "")
-    }
-
-    @Test
     func testUnambiguousFileIdentityMoveIsReportedAtDestination() async throws {
         let identity = FileIdentity(device: 1, inode: 900)
         let beforeFile = makeTestFileNode(
@@ -1037,14 +1017,6 @@ struct ScanComparisonServiceTests {
         let location = try #require(comparison.changeTree.nodesByPath["Documents"])
         #expect(location.movedCount == 1)
         #expect(location.afterNode?.id == "/scan/Documents")
-
-        let movedProjection = comparison.changeTree.significantProjection(changeKinds: [.moved], cancellationCheck: {})
-        #expect(movedProjection.roots.map(\.relativePath) == ["Documents"])
-        let allActivityProjection = comparison.changeTree.significantProjection(
-            changeKinds: Set(ScanComparisonChangeKind.allCases),
-            cancellationCheck: {}
-        )
-        #expect(allActivityProjection.roots.map(\.relativePath) == ["Documents"])
     }
 
     @Test
@@ -1790,10 +1762,7 @@ struct ScanComparisonServiceTests {
 
         let comparison = try await ScanComparisonService().compare(before: before, after: after)
 
-        #expect(comparison.coverage.confidence == .high)
         #expect(comparison.coverage.issues.isEmpty)
-        #expect(comparison.coverage.targetsMatch)
-        #expect(comparison.coverage.scanOptionsMatch == true)
     }
 
     @Test
@@ -1841,7 +1810,7 @@ struct ScanComparisonServiceTests {
             searchText: "",
             sortOrder: [
                 ScanComparisonRowComparator(field: .allocatedDelta, order: .reverse),
-                ScanComparisonRowComparator(field: .relativePath, order: .reverse),
+                ScanComparisonRowComparator(field: .name, order: .reverse),
             ]
         )
 
@@ -2158,73 +2127,6 @@ struct ScanComparisonServiceTests {
     }
 
     @Test
-    func testSignificantProjectionCoversGrowthAndReclamationIndependently() async throws {
-        let beforeNodes = [
-            makeTestFileNode(id: "/scan/growth.bin", name: "growth.bin", size: 0),
-            makeTestFileNode(id: "/scan/reclaimed.bin", name: "reclaimed.bin", size: 5),
-            makeTestFileNode(id: "/scan/tail.bin", name: "tail.bin", size: 0),
-        ]
-        let beforeRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: beforeNodes)
-        let beforeStore = FileTreeStore(root: beforeRoot, childrenByID: [beforeRoot.id: beforeNodes])
-        let afterNodes = [
-            makeTestFileNode(id: "/scan/growth.bin", name: "growth.bin", size: 95),
-            makeTestFileNode(id: "/scan/reclaimed.bin", name: "reclaimed.bin", size: 0),
-            makeTestFileNode(id: "/scan/tail.bin", name: "tail.bin", size: 5),
-        ]
-        let afterRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: afterNodes)
-        let afterStore = FileTreeStore(root: afterRoot, childrenByID: [afterRoot.id: afterNodes])
-        let comparison = try await ScanComparisonService().compare(
-            before: makeTestSnapshot(root: beforeRoot, store: beforeStore),
-            after: makeTestSnapshot(root: afterRoot, store: afterStore)
-        )
-
-        let projection = comparison.changeTree.significantProjection(
-            changeKinds: Set(ScanComparisonChangeKind.allCases),
-            coverageTarget: 0.95,
-            cancellationCheck: {}
-        )
-
-        #expect(projection.namedRootCount == 2)
-        #expect(projection.hiddenRootCount == 1)
-        #expect(projection.roots.contains { $0.relativePath == "growth.bin" })
-        #expect(projection.roots.contains { $0.relativePath == "reclaimed.bin" })
-        let condition1 = (projection.roots.contains(where: \.isRemainder))
-        #expect(condition1)
-    }
-
-    @Test
-    func testSignificantProjectionHonorsExactChangeKindSelection() async throws {
-        let grewBefore = makeTestFileNode(id: "/scan/grew.bin", name: "grew.bin", size: 10)
-        let beforeRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: [grewBefore])
-        let beforeStore = FileTreeStore(root: beforeRoot, childrenByID: [beforeRoot.id: [grewBefore]])
-
-        let grewAfter = makeTestFileNode(id: "/scan/grew.bin", name: "grew.bin", size: 20)
-        let added = makeTestFileNode(id: "/scan/added.bin", name: "added.bin", size: 50)
-        let afterRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: [grewAfter, added])
-        let afterStore = FileTreeStore(
-            root: afterRoot,
-            childrenByID: [
-                afterRoot.id: [grewAfter, added]
-            ])
-        let comparison = try await ScanComparisonService().compare(
-            before: makeTestSnapshot(root: beforeRoot, store: beforeStore),
-            after: makeTestSnapshot(root: afterRoot, store: afterStore)
-        )
-
-        let addedProjection = comparison.changeTree.significantProjection(changeKinds: [.added], cancellationCheck: {})
-        let grewProjection = comparison.changeTree.significantProjection(changeKinds: [.grew], cancellationCheck: {})
-        let combinedProjection = comparison.changeTree.significantProjection(changeKinds: [.added, .grew], cancellationCheck: {})
-
-        #expect(addedProjection.roots.map(\.relativePath) == ["added.bin"])
-        #expect(addedProjection.roots.first?.increasedAllocatedSize == 50)
-        #expect(addedProjection.roots.first?.directChangeKind == .added)
-        #expect(grewProjection.roots.map(\.relativePath) == ["grew.bin"])
-        #expect(grewProjection.roots.first?.increasedAllocatedSize == 10)
-        #expect(grewProjection.roots.first?.directChangeKind == .grew)
-        #expect(Set(combinedProjection.roots.map(\.relativePath)) == ["added.bin", "grew.bin"])
-    }
-
-    @Test
     func testComparisonClampsAggregateStorageOverflow() async throws {
         let beforeRoot = makeTestDirectoryNode(id: "/scan", name: "scan", children: [])
         let beforeStore = FileTreeStore(root: beforeRoot)
@@ -2263,12 +2165,12 @@ struct ScanComparisonServiceTests {
             before: makeTestSnapshot(root: beforeRoot, store: beforeStore),
             after: makeTestSnapshot(root: afterRoot, store: afterStore)
         )
-        let projection = comparison.changeTree.significantProjection(changeKinds: [.added], cancellationCheck: {})
 
         #expect(comparison.rows.count == 2)
         #expect(comparison.summary.grossIncreasedAllocatedSize == Int64.max)
-        #expect(projection.totalImpact == Int64.max)
-        #expect(projection.representedImpact == Int64.max)
+        let request = ScanComparisonMapRequest(comparison: comparison, folderPath: "", changeKinds: [.added], depthLimit: 3,
+            totals: ScanComparisonTotals(rows: comparison.rows))
+        #expect(request.amount(on: .added) == Int64.max)
     }
 
     @Test
@@ -2423,23 +2325,22 @@ struct ScanComparisonServiceTests {
     }
 
     @Test
-    func testSignificantProjectionHonorsCancellationAtEarlyMiddleAndFinalPolls() async throws {
+    func testMapLayoutHonorsCancellationAtEarlyMiddleAndFinalPolls() async throws {
         let files = (0..<600).map {
             makeTestFileNode(id: "/root/file-\($0).bin", name: "file-\($0).bin", size: Int64($0))
         }
-        let comparison = try await ScanComparisonService().compare(
-            before: cloneSnapshot([]), after: cloneSnapshot(files)
+        let comparison = try await ScanComparisonService().compare(before: cloneSnapshot([]), after: cloneSnapshot(files))
+        let request = ScanComparisonMapRequest(
+            comparison: comparison, folderPath: "", changeKinds: [.added], depthLimit: 4,
+            totals: ScanComparisonTotals(rows: comparison.rows)
         )
-        var checks = 0
-        _ = comparison.changeTree.significantProjection(
-            changeKinds: [.added], cancellationCheck: { checks += 1 }
-        )
-        for limit in [1, checks / 2, checks] {
+        let size = CGSize(width: 800, height: 400)
+        let completed = CancellationProbe(throwOnCheck: .max)
+        _ = try ScanComparisonMapLayout.layout(for: request, size: size, cancellationCheck: completed.check)
+        for limit in [1, completed.checkCount / 2, completed.checkCount] {
             let probe = CancellationProbe(throwOnCheck: limit)
             #expect(throws: CancellationError.self) {
-                try comparison.changeTree.significantProjection(
-                    changeKinds: [.added], cancellationCheck: probe.check
-                )
+                try ScanComparisonMapLayout.layout(for: request, size: size, cancellationCheck: probe.check)
             }
         }
     }

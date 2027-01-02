@@ -90,6 +90,7 @@ struct WorkspaceView: View {
     let startupDiskTarget: ScanTarget?
     let fullDiskAccessStatus: FullDiskAccessStatus
     let titleSpace: WorkspaceTitleSpace
+    let comparisonPicker: ScanComparisonPicker
     let actions: WorkspaceActions
 
     var body: some View {
@@ -241,17 +242,18 @@ struct WorkspaceView: View {
 
             if scanState.snapshot != nil {
                 ToolbarItem(placement: .automatic) {
+                    ScanComparisonButton(
+                        title: String(localized: "Compare with Earlier Scan", comment: "Toolbar action that lists the earlier scans of the open folder."),
+                        picker: comparisonPicker
+                    )
+                }
+
+                ToolbarItem(placement: .automatic) {
                     visualizationModePicker
                 }
 
                 ToolbarItem(placement: .automatic) {
-                    Button {
-                        isInspectorPresented.toggle()
-                    } label: {
-                        Label(inspectorToggleTitle, systemImage: "sidebar.trailing")
-                    }
-                    .labelStyle(.iconOnly)
-                    .help(inspectorToggleTitle)
+                    InspectorToggleButton(isPresented: $isInspectorPresented)
                     .workspaceTourAnchor(.inspector)
                 }
             }
@@ -332,15 +334,29 @@ private extension WorkspaceView {
         .accessibilityLabel("Disk map style")
         .workspaceTourAnchor(.visualization)
     }
+}
 
-    var inspectorToggleTitle: String {
-        isInspectorPresented
+struct InspectorToggleButton: View {
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Label(title, systemImage: "sidebar.trailing")
+        }
+        .labelStyle(.iconOnly)
+        .help(title)
+    }
+
+    private var title: String {
+        isPresented
             ? String(localized: "Hide Inspector", comment: "Toolbar action for hiding the inspector sidebar.")
             : String(localized: "Show Inspector", comment: "Toolbar action for showing the inspector sidebar.")
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func hidingWindowToolbarBackgroundWhenAvailable() -> some View {
         if #available(macOS 15.0, *) {

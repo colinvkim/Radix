@@ -350,6 +350,10 @@ nonisolated struct TreemapChartLayout: Sendable {
 
     init(
         segments: [TreemapSegment],
+        color: (TreemapSegment, TreemapColorAppearance) -> Color = {
+            TreemapColorResolver.color(for: $0.colorToken, appearance: $1)
+        },
+        sizePrefix: (TreemapSegment) -> String = { _ in "" },
         cancellationCheck: () throws -> Void = Task.checkCancellation
     ) throws {
         var indexByID: [TreemapSegment.ID: Int] = [:]
@@ -372,9 +376,9 @@ nonisolated struct TreemapChartLayout: Sendable {
                 sizeLabels[segment.totalSize] = sizeLabel
             }
             paint.append(TreemapSegmentPaint(
-                lightFill: TreemapColorResolver.color(for: segment.colorToken, appearance: .light),
-                darkFill: TreemapColorResolver.color(for: segment.colorToken, appearance: .dark),
-                sizeLabel: sizeLabel,
+                lightFill: color(segment, .light),
+                darkFill: color(segment, .dark),
+                sizeLabel: sizePrefix(segment) + sizeLabel,
                 labelCharacterCount: segment.label.count
             ))
         }

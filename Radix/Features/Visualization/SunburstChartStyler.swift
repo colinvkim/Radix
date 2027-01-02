@@ -78,6 +78,10 @@ enum SunburstChartStyler {
         if token.role == .freeSpace {
             return 0.3
         }
-        return token.depth == 0 ? 0.95 : max(0.3, 0.74 - (Double(token.depth - 1) * 0.1))
+        return standardOpacity(atDepth: token.depth)
+    }
+
+    static func standardOpacity(atDepth depth: Int) -> Double {
+        depth == 0 ? 0.95 : max(0.3, 0.74 - (Double(depth - 1) * 0.1))
     }
 }

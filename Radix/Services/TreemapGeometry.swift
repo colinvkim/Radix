@@ -30,7 +30,7 @@ nonisolated enum TreemapLayout {
     typealias CancellationCheck = () throws -> Void
 
     nonisolated static func segments(
-        in treeStore: some DiskMapTreeReading,
+        in treeStore: some TreemapTreeReading,
         rootID: String,
         depthLimit: Int,
         size: CGSize,
@@ -47,7 +47,7 @@ nonisolated enum TreemapLayout {
     }
 
     nonisolated static func segments(
-        in treeStore: some DiskMapTreeReading,
+        in treeStore: some TreemapTreeReading,
         rootID: String,
         depthLimit: Int,
         size: CGSize,
@@ -92,7 +92,7 @@ nonisolated enum TreemapLayout {
     }
 
     private nonisolated static func appendSegments(
-        in treeStore: some DiskMapTreeReading,
+        in treeStore: some TreemapTreeReading,
         entries: [Entry],
         parentID: String,
         bounds: CGRect,

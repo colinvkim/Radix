@@ -731,6 +731,7 @@ private func makeNavigationAppDependencies() -> AppDependencies {
             persistence: TestRecentTargetPersistence(),
             isAvailable: { _ in true }
         ),
+        savedSnapshots: SavedSnapshotStore(persistence: TestSavedSnapshotPersistence()),
         systemActions: .inert,
         usageStats: TestAppUsageStatsStore()
     )

@@ -42,24 +42,7 @@ struct InspectorActionBar: View, Equatable {
     }
 
     var body: some View {
-        if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 8) { buttons }
-                .controlSize(.large)
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
-        } else {
-            VStack(spacing: 0) {
-                Divider()
-
-                buttons
-                    .controlSize(.regular)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
-                    .background(.bar)
-            }
-        }
+        InspectorActionBarLayout { buttons }
     }
 
     private var buttons: some View {
@@ -90,11 +73,37 @@ struct InspectorActionBar: View, Equatable {
     }
 }
 
+/// Actions on top of each other at the bottom of the inspector.
+struct InspectorActionBarLayout<Buttons: View>: View {
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 8) { buttons }
+                .controlSize(.large)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+        } else {
+            VStack(spacing: 0) {
+                Divider()
+
+                buttons
+                    .controlSize(.regular)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 12)
+                    .padding(.bottom, 16)
+                    .background(.bar)
+            }
+        }
+    }
+}
+
 extension View {
     /// Keeps the actions at the bottom of the inspector. From macOS 26 they float over the
     /// details, which scroll behind them.
     @ViewBuilder
-    func inspectorActionBar(_ bar: InspectorActionBar?) -> some View {
+    func inspectorActionBar(_ bar: (some View)?) -> some View {
         if #available(macOS 26.0, *) {
             safeAreaBar(edge: .bottom, spacing: 0) { bar }
         } else {
@@ -106,7 +115,7 @@ extension View {
     }
 
     @ViewBuilder
-    fileprivate func inspectorActionStyle(isProminent: Bool) -> some View {
+    func inspectorActionStyle(isProminent: Bool) -> some View {
         if #available(macOS 26.0, *) {
             if isProminent {
                 buttonStyle(.glassProminent)

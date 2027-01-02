@@ -205,8 +205,8 @@ struct ScanArchiveServiceTests {
             #expect(reverse.rows.isEmpty)
             #expect(forward.summary.allocatedDelta == 0)
             #expect(reverse.summary.allocatedDelta == 0)
-            #expect(forward.summary.fileCountDelta == 0)
-            #expect(reverse.summary.fileCountDelta == 0)
+            #expect(forward.summary.beforeFileCount == forward.summary.afterFileCount)
+            #expect(reverse.summary.beforeFileCount == reverse.summary.afterFileCount)
             #expect(forward.coverage == reverse.coverage)
             #expect(forward.changeTree == reverse.changeTree)
         }

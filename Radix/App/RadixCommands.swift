@@ -11,6 +11,7 @@ struct RadixCommands: Commands {
     @FocusedValue(\.isFileListSearchFieldFocused) private var isFileListSearchFieldFocused
     @FocusedValue(\.chartViewportAction) private var chartViewportAction
     @FocusedValue(\.showsContents) private var showsContents
+    @FocusedObject private var comparison: ScanComparisonBrowserModel?
 
     var body: some Commands {
         let selectionIsInDiscardPile = appModel.selectionIsInDiscardPile
@@ -41,7 +42,7 @@ struct RadixCommands: Commands {
         }
 
         SidebarCommands()
-        if canUseWorkspaceCommands, scanState.snapshot != nil {
+        if canUseMapCommands {
             InspectorCommands()
         } else {
             CommandGroup(after: .sidebar) {
@@ -70,7 +71,7 @@ struct RadixCommands: Commands {
                 Text(verbatim: WorkspaceContentsVisibility.title(isShown: showsContents?.wrappedValue == true))
             }
             .keyboardShortcut("l", modifiers: [.command, .control])
-            .disabled(!canUseWorkspaceCommands || scanState.snapshot == nil)
+            .disabled(!canUseMapCommands || comparison?.comparison.rows.isEmpty == true)
         }
 
         CommandGroup(after: .toolbar) {
@@ -131,6 +132,13 @@ struct RadixCommands: Commands {
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
             .disabled(isWorkspaceWindowFocused != true || !appModel.canCompareScanSnapshots)
+
+            if appModel.scanComparison != nil {
+                Button("Close Comparison") {
+                    appModel.closeScanComparison()
+                }
+                .disabled(!canUseComparisonCommands)
+            }
 
             Divider()
 
@@ -225,28 +233,28 @@ struct RadixCommands: Commands {
                     fileListFilterAction?(.currentContents)
                 }
                 .keyboardShortcut("f")
-                .disabled(!canUseWorkspaceCommands || fileListFilterAction == nil)
+                .disabled(!canUseMapCommands || fileListFilterAction == nil)
 
-                Button("Search Entire Scan") {
+                Button(comparison == nil ? "Search Entire Scan" : "Search All Changes") {
                     fileListFilterAction?(.entireScan)
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
-                .disabled(!canUseWorkspaceCommands || fileListFilterAction == nil)
+                .disabled(!canUseMapCommands || fileListFilterAction == nil)
             }
         }
 
         CommandMenu("Navigate") {
             Button("Back", systemImage: "chevron.left") {
-                appModel.navigateBack()
+                if let comparison { comparison.goBack() } else { appModel.navigateBack() }
             }
             .keyboardShortcut("[", modifiers: [.command])
-            .disabled(!canUseWorkspaceCommands || !navigation.canNavigateBack)
+            .disabled(!canUseMapCommands || !(comparison?.canGoBack ?? navigation.canNavigateBack))
 
             Button("Forward", systemImage: "chevron.forward") {
-                appModel.navigateForward()
+                if let comparison { comparison.goForward() } else { appModel.navigateForward() }
             }
             .keyboardShortcut("]", modifiers: [.command])
-            .disabled(!canUseWorkspaceCommands || !navigation.canNavigateForward)
+            .disabled(!canUseMapCommands || !(comparison?.canGoForward ?? navigation.canNavigateForward))
 
             Divider()
 
@@ -257,29 +265,41 @@ struct RadixCommands: Commands {
             .disabled(!canUseWorkspaceCommands || !appModel.canGoToPath)
 
             Button("Go to Parent", systemImage: "arrow.up") {
-                appModel.navigateToParent()
+                if let comparison { comparison.goToParent() } else { appModel.navigateToParent() }
             }
             .keyboardShortcut(.upArrow, modifiers: [.command])
-            .disabled(!canUseWorkspaceCommands || !navigation.canNavigateToParent)
+            .disabled(!canUseMapCommands || !(comparison?.canGoToParent ?? navigation.canNavigateToParent))
 
             Divider()
 
             Button("Zoom Into Selection") {
-                appModel.zoomIntoSelection()
+                if let comparison { comparison.openSelection() } else { appModel.zoomIntoSelection() }
             }
             .keyboardShortcut(.downArrow, modifiers: [.command])
-            .disabled(!canUseWorkspaceCommands || !appModel.canZoomIntoSelection)
+            .disabled(!canUseMapCommands || !(comparison.map { $0.canOpen($0.selectedPath) } ?? appModel.canZoomIntoSelection))
 
             Button("Back to Scan Root") {
-                appModel.resetFocusToRoot()
+                if let comparison { comparison.open("") } else { appModel.resetFocusToRoot() }
             }
-            .disabled(!canUseWorkspaceCommands || navigation.isFocusedAtRoot)
+            .disabled(!canUseMapCommands || !(comparison?.canGoToParent ?? !navigation.isFocusedAtRoot))
         }
     }
 
     private var canUseWorkspaceCommands: Bool {
         isWorkspaceWindowFocused == true && appModel.canUseWorkspaceCommands
             && appModel.presentationCoordinator.activeDestination == nil
+    }
+
+    private var canUseComparisonCommands: Bool {
+        isWorkspaceWindowFocused == true && appModel.scanComparison != nil
+            && appModel.presentationCoordinator.activeDestination == nil
+    }
+
+    /// The commands for the map, the list and the inspector, which a comparison has too.
+    private var canUseMapCommands: Bool {
+        // Without its model the commands would reach the workspace behind the comparison.
+        if appModel.scanComparison != nil { return canUseComparisonCommands && comparison != nil }
+        return canUseWorkspaceCommands && scanState.snapshot != nil
     }
 
     private var commandSelectedFileActions: SelectedFileActions {
