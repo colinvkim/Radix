@@ -95,7 +95,7 @@ struct ScanComparisonPickerView: View {
             scans.map { scan in
                 ScanComparisonPickerList.Row(
                     id: scan.id, date: dates[scan.id] ?? "", age: Self.age(of: scan, before: later),
-                    change: Self.change(from: scan, to: later), path: scan.archiveURL?.path
+                    change: Self.change(from: scan, to: later), fileURL: scan.fileURL, canRemove: !scan.isCurrentScan
                 )
             }
         } ?? []
@@ -106,6 +106,18 @@ struct ScanComparisonPickerView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             if let later = setup.later, let highlighted {
+                if isSheet {
+                    // Nothing else says which folder this is about.
+                    Text(later.displayName)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(later.location.path)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                }
+
                 maps(earlier: highlighted, later: later)
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -128,12 +140,10 @@ struct ScanComparisonPickerView: View {
                 )
             } else {
                 emptyMessage
-                    // As for the maps: a popover would leave the icon out to save space.
+                    .frame(maxWidth: .infinity, minHeight: 140)
+                    // As for the maps: a popover would leave parts out to save space.
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 210)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 20)
-                    .padding(.bottom, 12)
+                    .padding(20)
             }
 
             if let message = setup.errorMessage {
@@ -142,12 +152,23 @@ struct ScanComparisonPickerView: View {
                 note(message, systemImage: "info.circle", style: .secondary)
             }
 
-            Divider()
-                .padding(.horizontal, 16)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
+            if !rows.isEmpty {
+                Divider()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 6)
 
-            footer
+                otherSnapshotRow
+                    .padding(.horizontal, 6)
+                    .padding(.bottom, 10)
+            }
+
+            if isSheet {
+                Button("Cancel", role: .cancel, action: actions.cancel)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 16)
+            }
         }
         .frame(width: 340)
         .background {
@@ -164,6 +185,7 @@ struct ScanComparisonPickerView: View {
         .focused($isFocused)
         .onAppear { isFocused = true }
         .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+            guard !rows.isEmpty else { return .ignored }
             moveHighlight(by: press.key == .upArrow ? -1 : 1, from: highlighted)
             return .handled
         }
@@ -184,6 +206,8 @@ struct ScanComparisonPickerView: View {
             isOtherHighlighted = false
         }
         .task(id: [highlighted, setup.later].compactMap { $0 }.filter { $0.overview == nil }.map(\.id)) {
+            // Without an earlier scan there are no maps.
+            guard highlighted != nil else { return }
             // Reads a whole file, so not for a scan that the pointer only passes.
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             for scan in [highlighted, setup.later] {
@@ -196,7 +220,7 @@ struct ScanComparisonPickerView: View {
     // MARK: Maps
 
     private func maps(earlier: ScanComparisonCandidate, later: ScanComparisonCandidate) -> some View {
-        let style = ScanMapOverviewStyle(later: later.overview, rootPath: later.path)
+        let style = ScanMapOverviewStyle(later: later.overview, rootPath: later.location.path)
 
         return HStack(spacing: 14) {
             map(of: earlier, style: style) {
@@ -210,7 +234,7 @@ struct ScanComparisonPickerView: View {
                 .accessibilityHidden(true)
 
             map(of: later, style: style) {
-                if isSheet, setup.scans.count > 2 {
+                if setup.laterScans.count > 1 {
                     laterScanMenu(later)
                 } else {
                     Text(date(of: later))
@@ -253,7 +277,7 @@ struct ScanComparisonPickerView: View {
     private func laterScanMenu(_ later: ScanComparisonCandidate) -> some View {
         Menu {
             Picker("Later Scan", selection: Binding(get: { later.id }, set: { actions.chooseLater($0) })) {
-                ForEach(setup.scansByLocation, id: \.location) { location, scans in
+                ForEach(setup.laterScansByLocation, id: \.location) { location, scans in
                     Section(location.path) {
                         ForEach(scans) { scan in
                             Text(scan.scanDate.formatted(date: .abbreviated, time: .shortened)).tag(scan.id)
@@ -314,9 +338,9 @@ struct ScanComparisonPickerView: View {
     }
 
     private static func age(of scan: ScanComparisonCandidate, before later: ScanComparisonCandidate) -> String {
-        // Files removed in Radix since then changed the open scan, but not its date.
-        later.snapshotID == scan.snapshotID
-            ? String(localized: "Before you removed files", comment: "Describes a saved copy of the open scan, from before files were removed from it.")
+        // Removing files in Radix changes a scan, but not its date.
+        scan.isBeforeCleanup(of: later)
+            ? String(localized: "Before you removed files", comment: "Describes a saved copy of a scan, from before files were removed from it.")
             : ScanComparisonText.age(of: scan.scanDate, before: later.scanDate) ?? ""
     }
 
@@ -337,44 +361,68 @@ struct ScanComparisonPickerView: View {
                 .accessibilityLabel(Text("Looking for Snapshots"))
         } else if let later = setup.later {
             ContentUnavailableView {
-                Label("Nothing to Compare Yet", systemImage: "clock.arrow.circlepath")
+                emptyTitle(Text("Nothing to Compare Yet"))
             } description: {
-                if !later.isCurrentScan {
+                if !later.isLive {
                     Text("Add an older snapshot of “\(later.displayName)” to see what changed.")
                 } else if autosavesCurrentScan {
                     Text("Radix saves a snapshot after each scan. Scan again later to see what changed.")
-                } else {
-                    Text("Save a snapshot now, and you can see what changed the next time you scan.")
                 }
             } actions: {
-                if later.isCurrentScan, !autosavesCurrentScan {
+                if later.isLive, !autosavesCurrentScan {
                     VStack(spacing: 10) {
                         Button("Save a Snapshot After Each Scan…", action: actions.saveEveryScan)
                         Button("Save Only This Scan…", action: actions.exportSnapshot)
                             .buttonStyle(.link)
+                        otherSnapshotButton
+                            .buttonStyle(.link)
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        otherSnapshotButton
+                        // The way back from a scan that has nothing to compare it with.
+                        if !setup.laterScans.isEmpty { laterScanMenu(later) }
                     }
                 }
             }
         } else {
             ContentUnavailableView {
-                Label("No Scans to Compare", systemImage: "clock.arrow.circlepath")
+                emptyTitle(Text("No Scans to Compare"))
             } description: {
                 Text("Add two snapshots of the same folder, or drag them here.")
+            } actions: {
+                otherSnapshotButton
             }
         }
     }
 
-    // MARK: Footer
+    /// Closer together than in a label, whose spacing is for a whole window.
+    private func emptyTitle(_ title: Text) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .font(.system(size: 36))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            title
+                .bold()
+        }
+    }
+
+    // MARK: Other snapshots
 
     private static var otherSnapshotTitle: String {
         String(localized: "Other Snapshot…", comment: "Below the list of earlier scans. Opens a panel to choose a snapshot file to compare with.")
     }
 
-    @ViewBuilder
-    private var footer: some View {
+    private var otherSnapshotButton: some View {
         Button(Self.otherSnapshotTitle, action: actions.chooseFiles)
-            .buttonStyle(ScanComparisonPickerRowStyle(isHighlighted: isOtherHighlighted))
             .help("Choose a snapshot file to compare with")
+    }
+
+    /// Continues the list.
+    private var otherSnapshotRow: some View {
+        otherSnapshotButton
+            .buttonStyle(ScanComparisonPickerRowStyle(isHighlighted: isOtherHighlighted))
             .onHover { isInside in
                 if isInside {
                     point(at: nil)
@@ -382,15 +430,6 @@ struct ScanComparisonPickerView: View {
                     isOtherHighlighted = false
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 6)
-
-        if isSheet {
-            Button("Cancel", role: .cancel, action: actions.cancel)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
-        }
     }
 
     private func note(_ message: String, systemImage: String, style: some ShapeStyle) -> some View {
@@ -405,6 +444,6 @@ struct ScanComparisonPickerView: View {
         .accessibilityElement(children: .combine)
         .padding(.horizontal, 16)
         .padding(.top, 10)
-        .padding(.bottom, 4)
+        .padding(.bottom, rows.isEmpty ? 16 : 4)
     }
 }

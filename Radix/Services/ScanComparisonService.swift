@@ -308,8 +308,11 @@ nonisolated struct ScanComparisonCoverage: Equatable, Sendable {
         }
         if !before.isComplete { issues.append(.beforeIncomplete) }
         if !after.isComplete { issues.append(.afterIncomplete) }
-        if !before.scanWarnings.isEmpty { issues.append(.beforeWarnings(before.scanWarnings.count)) }
-        if !after.scanWarnings.isEmpty { issues.append(.afterWarnings(after.scanWarnings.count)) }
+        // Other warnings don't keep a change from showing up.
+        let beforeCount = before.scanWarnings.count(where: \.affectsCoverage)
+        let afterCount = after.scanWarnings.count(where: \.affectsCoverage)
+        if beforeCount > 0 { issues.append(.beforeWarnings(beforeCount)) }
+        if afterCount > 0 { issues.append(.afterWarnings(afterCount)) }
         self.issues = issues
     }
 }
@@ -323,6 +326,9 @@ nonisolated struct ScanComparison: Identifiable, Equatable, Sendable {
     let rows: [ScanComparisonRow]
     /// Inclusive path rollups built from the final, non-overlapping evidence rows.
     let changeTree: ScanComparisonChangeTree
+    /// For each folder, how much moved in from outside, minus what moved out. It changes the size
+    /// of the folder without using or freeing space.
+    let movedSizes: [String: Int64]
 
     init(
         beforeSnapshot: ScanSnapshot,
@@ -335,9 +341,33 @@ nonisolated struct ScanComparison: Identifiable, Equatable, Sendable {
         self.before = ComparedSnapshotSummary(snapshot: beforeSnapshot)
         self.after = ComparedSnapshotSummary(snapshot: afterSnapshot)
         self.rows = rows
+        self.movedSizes = summary.movedCount > 0 ? Self.movedSizes(in: rows) : [:]
         self.summary = summary
         self.coverage = ScanComparisonCoverage(before: beforeSnapshot, after: afterSnapshot)
         self.changeTree = changeTree
+    }
+
+    private static func movedSizes(in rows: [ScanComparisonRow]) -> [String: Int64] {
+        var sizes: [String: Int64] = [:]
+        for row in rows {
+            guard row.kind == .moved, let origin = row.movedFromRelativePath else { continue }
+            let size = row.beforeAllocatedSize ?? row.afterAllocatedSize ?? 0
+            let target = Array(row.relativePath.utf8)
+            let source = Array(origin.utf8)
+            // A move within a folder doesn't change its size.
+            var shared = 0
+            for index in 0..<min(target.count, source.count) {
+                guard target[index] == source[index] else { break }
+                if target[index] == UInt8(ascii: "/") { shared = index + 1 }
+            }
+            for (path, change) in [(target, size), (source, -size)] {
+                for index in shared..<path.count where path[index] == UInt8(ascii: "/") {
+                    let folder = String(decoding: path[..<index], as: UTF8.self)
+                    sizes[folder] = ScanIntegerMath.saturatingAdd(sizes[folder] ?? 0, change)
+                }
+            }
+        }
+        return sizes
     }
 }
 

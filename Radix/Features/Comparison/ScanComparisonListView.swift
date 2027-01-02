@@ -78,7 +78,7 @@ struct ScanComparisonListView: View {
 
         return ScrollViewReader { proxy in
             Table(browser.listing, selection: selection, sortOrder: $browser.sortOrder) {
-                TableColumn("Name", sortUsing: ScanComparisonRowComparator(field: .relativePath)) { item in
+                TableColumn("Name", sortUsing: ScanComparisonRowComparator(field: .name)) { item in
                     ScanComparisonNameCell(
                         item: item,
                         location: showsLocation ? item.parentPath : nil
@@ -147,8 +147,7 @@ struct ScanComparisonListView: View {
         }
         if browser.scope == .allChanges, item.parentPath != browser.folderPath {
             Button("Show in Enclosing Folder", systemImage: "arrow.turn.left.up") {
-                browser.scope = .folder
-                browser.open(item.parentPath, selecting: item.relativePath)
+                browser.showInFolder(item)
             }
         }
         ScanComparisonFileActions(item: item, actions: actions)

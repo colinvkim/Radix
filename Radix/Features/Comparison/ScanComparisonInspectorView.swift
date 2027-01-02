@@ -37,7 +37,7 @@ struct ScanComparisonInspectorView: View {
                 ScanComparisonBalance(
                     delta: item.allocatedDelta,
                     freed: item.reclaimedAllocatedSize, added: item.increasedAllocatedSize,
-                    sizes: item.sizes, movedSize: browser.movedSize(into: item.relativePath)
+                    sizes: item.sizes, movedSize: browser.comparison.movedSizes[item.relativePath] ?? 0
                 )
             }
 

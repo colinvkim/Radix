@@ -94,6 +94,193 @@
         }
       }
     },
+    "No Changed Items Found" : {
+      "comment" : "Title shown when the totals of two scans differ, but no single item does.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine geänderten Objekte gefunden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se encontraron elementos modificados"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun élément modifié trouvé"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nessun elemento modificato trovato"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更された項目は見つかりませんでした"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменённые объекты не найдены"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未找到有变化的项目"
+          }
+        }
+      }
+    },
+    "The changes here don’t affect how much space is used. See the list below." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Änderungen hier wirken sich nicht auf den belegten Speicherplatz aus. Sie finden sie in der Liste unten."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los cambios de esta carpeta no afectan al espacio utilizado. Consulta la lista de abajo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les changements de ce dossier n’ont aucun effet sur l’espace utilisé. Consultez la liste ci-dessous."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le modifiche qui presenti non influiscono sullo spazio utilizzato. Consulta l’elenco qui sotto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここにある変更は使用容量に影響しません。下の一覧を確認してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Изменения здесь не влияют на занятое место. Смотрите список ниже."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此处的变化不影响已用空间。请查看下方列表。"
+          }
+        }
+      }
+    },
+    "The number of items is different, but Radix can’t tell which ones changed." : {
+      "comment" : "Shown when two scans have different numbers of files or folders, but no single change was found.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Anzahl der Objekte ist unterschiedlich, aber Radix kann nicht erkennen, welche sich geändert haben."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El número de elementos es distinto, pero Radix no puede saber cuáles cambiaron."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nombre d’éléments est différent, mais Radix ne peut pas déterminer lesquels ont changé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il numero di elementi è diverso, ma Radix non può stabilire quali sono cambiati."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "項目の数は異なりますが、どの項目が変わったかは特定できません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Количество объектов отличается, но Radix не может определить, какие из них изменились."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目数量不同，但 Radix 无法判断哪些项目发生了变化。"
+          }
+        }
+      }
+    },
+    "The total size changed by %@, but Radix can’t tell which items changed." : {
+      "comment" : "Shown when two scans have different total sizes, but no single change was found. The size has a plus or minus sign.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Gesamtgröße hat sich um %@ geändert, aber Radix kann nicht erkennen, welche Objekte sich geändert haben."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El tamaño total cambió en %@, pero Radix no puede saber qué elementos cambiaron."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La taille totale a changé de %@, mais Radix ne peut pas déterminer quels éléments ont changé."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La dimensione totale è cambiata di %@, ma Radix non può stabilire quali elementi sono cambiati."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "合計サイズは%@変わりましたが、どの項目が変わったかは特定できません。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Общий размер изменился на %@, но Radix не может определить, какие объекты изменились."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "总大小变化了 %@，但 Radix 无法判断哪些项目发生了变化。"
+          }
+        }
+      }
+    },
     "·" : {
       "localizations" : {
         "de" : {
@@ -6205,7 +6392,7 @@
       }
     },
     "Before you removed files" : {
-      "comment" : "Describes a saved copy of the open scan, from before files were removed from it.",
+      "comment" : "Describes a saved copy of a scan, from before files were removed from it.",
       "localizations" : {
         "de" : {
           "stringUnit" : {
@@ -18332,7 +18519,8 @@
             "value" : "没有变化"
           }
         }
-      }
+      },
+      "comment" : "Title shown when two scans are the same."
     },
     "No changes since the previous scan" : {
       "localizations" : {
@@ -22208,7 +22396,8 @@
             "value" : "Radix 未发现这两个扫描之间有差异。"
           }
         }
-      }
+      },
+      "comment" : "Shown when two scans are the same."
     },
     "Radix grouped this folder during the scan. Expand it to inspect individual items." : {
       "comment" : "Inspector explanation for a summarized folder.",
@@ -25605,52 +25794,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每次扫描后保存快照…"
-          }
-        }
-      }
-    },
-    "Save a snapshot now, and you can see what changed the next time you scan." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sichern Sie jetzt einen Snapshot, um beim nächsten Scan zu sehen, was sich geändert hat."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guarda una instantánea ahora y podrás ver qué ha cambiado la próxima vez que analices."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Enregistrez un instantané maintenant pour voir ce qui a changé lors de la prochaine analyse."
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Salva un’istantanea ora per vedere cosa è cambiato alla prossima scansione."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "今スナップショットを保存しておくと、次にスキャンしたときに変更点を確認できます。"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сохраните снимок сейчас, чтобы при следующем сканировании увидеть, что изменилось."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "现在保存快照，下次扫描时即可查看发生了哪些变化。"
           }
         }
       }
@@ -35887,6 +36030,53 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "“%@”是您正在比较的扫描的副本。"
+          }
+        }
+      }
+    },
+    "“%@” is a different scan now. Start the comparison again." : {
+      "comment" : "Error shown when a snapshot file was replaced after it was chosen for a comparison.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "„%@“ ist jetzt ein anderer Scan. Starten Sie den Vergleich erneut."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» ahora es otro análisis. Vuelve a iniciar la comparación."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "« %@ » est maintenant une autre analyse. Recommencez la comparaison."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@” ora è un’altra scansione. Avvia nuovamente il confronto."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "「%@」は別のスキャンに変わりました。比較をやり直してください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "«%@» теперь содержит другое сканирование. Начните сравнение заново."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“%@”现在是另一次扫描。请重新开始比较。"
           }
         }
       }

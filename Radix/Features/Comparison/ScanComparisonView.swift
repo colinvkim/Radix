@@ -69,10 +69,11 @@ struct ScanComparisonView: View {
     }
 
     private var noChanges: some View {
-        ContentUnavailableView {
-            Label("No Changes", systemImage: "equal.circle")
+        let message = ScanComparisonText.noChanges(in: browser.comparison.summary)
+        return ContentUnavailableView {
+            Label(message.title, systemImage: "equal.circle")
         } description: {
-            Text("Radix found no differences between these scans.")
+            Text(message.description)
         } actions: {
             Button("Compare with Another Scan…", action: actions.chooseOtherScans)
                 .disabled(!actions.canChooseOtherScans())

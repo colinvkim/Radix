@@ -18,9 +18,16 @@ final class ComparisonFlowController {
 
     var scanComparison: ScanComparison? { browser?.comparison }
 
-    func setScanComparison(_ comparison: ScanComparison?) {
+    /// Where the two scans on screen came from.
+    private(set) var comparedScans: (before: ScanComparisonCandidate, after: ScanComparisonCandidate)?
+
+    func setScanComparison(
+        _ comparison: ScanComparison?,
+        of scans: (before: ScanComparisonCandidate, after: ScanComparisonCandidate)? = nil
+    ) {
         guard comparison != nil || browser != nil else { return }
         browser?.cancel()
+        comparedScans = comparison == nil ? nil : scans
         browser = comparison.map { ScanComparisonBrowserModel(comparison: $0) }
     }
 

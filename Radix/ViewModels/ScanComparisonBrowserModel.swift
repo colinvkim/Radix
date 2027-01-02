@@ -112,6 +112,13 @@ final class ScanComparisonBrowserModel: ObservableObject {
         show(path, selecting: selection)
     }
 
+    /// Leaves the search, which may not find the item by its name alone.
+    func showInFolder(_ item: ScanComparisonItem) {
+        searchText = ""
+        scope = .folder
+        open(item.parentPath, selecting: item.relativePath)
+    }
+
     func openSelection() {
         guard let selectedPath, canOpen(selectedPath) else { return }
         open(selectedPath)
@@ -190,28 +197,6 @@ final class ScanComparisonBrowserModel: ObservableObject {
         return ScanComparisonChangeKind.allCases.compactMap { kind in
             totals.byKind[kind].map { KindSummary(kind: kind, count: $0.count, allocatedDelta: $0.added - $0.freed) }
         }
-    }
-
-    private lazy var movedRows = comparison.summary.movedCount > 0
-        ? comparison.rows.filter { $0.kind == .moved }
-        : []
-    private var movedSizes: [String: Int64] = [:]
-
-    /// How much moved into a folder from outside, minus what moved out. It changes the size of
-    /// the folder without using or freeing space.
-    func movedSize(into path: String) -> Int64 {
-        guard !path.isEmpty, !movedRows.isEmpty else { return 0 }
-        if let size = movedSizes[path] { return size }
-        let size = movedRows.reduce(Int64(0)) { sum, row in
-            guard let origin = row.movedFromRelativePath else { return sum }
-            let isInside = FilePathContainment.remainder(of: row.relativePath, below: path) != nil
-            let wasInside = FilePathContainment.remainder(of: origin, below: path) != nil
-            guard isInside != wasInside else { return sum }
-            let size = row.beforeAllocatedSize ?? row.afterAllocatedSize ?? 0
-            return ScanIntegerMath.saturatingAdd(sum, isInside ? size : -size)
-        }
-        movedSizes[path] = size
-        return size
     }
 
     // MARK: List

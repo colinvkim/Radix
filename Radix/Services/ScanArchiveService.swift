@@ -127,6 +127,18 @@ nonisolated final class ScanArchiveProgressReporter: Sendable {
     }
 }
 
+/// Tells versions of a scan apart without reading them.
+nonisolated struct ScanArchiveContentDigest: Equatable, Sendable {
+    let formatVersion: Int
+    let appVersion: String
+    let nodes: String
+
+    /// Another version of Radix may write the same scan differently.
+    func isKnownToDiffer(from other: Self) -> Bool {
+        formatVersion == other.formatVersion && appVersion == other.appVersion && nodes != other.nodes
+    }
+}
+
 nonisolated struct ScanArchivePreview: Identifiable, Sendable {
     let archiveURL: URL
     let archiveSize: Int64
@@ -147,6 +159,7 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
     let inaccessibleItemCount: Int
     let scanOptions: ScanOptions?
     let overview: ScanMapOverview?
+    let contentDigest: ScanArchiveContentDigest
 
     var id: URL {
         archiveURL
@@ -177,6 +190,9 @@ nonisolated struct ScanArchivePreview: Identifiable, Sendable {
         self.inaccessibleItemCount = stats.inaccessibleItemCount
         self.scanOptions = manifest.snapshot.scanOptions
         self.overview = stats.overview
+        self.contentDigest = ScanArchiveContentDigest(
+            formatVersion: manifest.formatVersion, appVersion: manifest.createdBy.appVersion, nodes: manifest.integrity.nodes
+        )
     }
 }
 
@@ -545,6 +561,7 @@ nonisolated struct ScanArchiveService: ScanArchiveServicing {
             volumeCapacity: manifest.snapshot.volumeCapacity,
             source: .imported(ImportedSnapshotContext(
                 sourceURL: sourceURL,
+                exportedAt: manifest.exportedAt,
                 pathMode: manifest.snapshot.pathMode,
                 liveActionCapability: manifest.snapshot.pathMode == .absolute ? .pathValidation : .disabled
             ))

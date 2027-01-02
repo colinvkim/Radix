@@ -3794,7 +3794,10 @@ struct AppModelDependencyTests {
                 scanArchiveService: fixture.makeService(importWaitProbe: imports)
             ))
         let first = try await ScanComparisonService().compare(before: fixture.snapshots[0], after: fixture.snapshots[1])
-        model.comparisonFlow.setScanComparison(first)
+        let scans = try (0...1).map {
+            ScanComparisonCandidate(preview: try makeArchivePreview(archiveURL: fixture.urls[$0], snapshot: fixture.snapshots[$0]))
+        }
+        model.comparisonFlow.setScanComparison(first, of: (scans[0], scans[1]))
         let browser = try #require(model.scanComparisonBrowser)
 
         model.compareScanSnapshots()
@@ -4203,14 +4206,18 @@ struct AppModelDependencyTests {
         await model.startAutosavingFromComparisonSetup()
         #expect(model.snapshotAutosaveFolder == folder)
         #expect(model.autosavesCurrentScan)
-        try await waitUntil("the open scan is saved") { model.exportConfirmation != nil }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 1)
+        #expect(!model.autosaveVolumesOnly)
+        // The confirmation only shows for a moment, so look for the file.
+        try await waitUntil("the open scan is saved") {
+            SavedSnapshotStore.snapshots(inFolder: folder).count == 1 && !model.isArchiveOperationInProgress
+        }
     }
 
     @Test
     func testSnapshotOfAnotherFolderDoesNotReplaceTheOpenScan() async throws {
         let fixture = try ComparisonArchiveFixture(sizes: [10])
-        let model = AppModel(dependencies: makeDependencies(scanArchiveService: fixture.makeService()))
+        let savedSnapshots = TestSavedSnapshotPersistence()
+        let model = AppModel(dependencies: makeDependencies(savedSnapshots: savedSnapshots, scanArchiveService: fixture.makeService()))
         model.scanState.restoreCompletedSnapshot(makeComparisonSnapshot(rootPath: "/open-folder", fileSize: 42))
         model.compareScanSnapshots()
         let openScan = model.pendingComparisonSetup?.later
@@ -4220,10 +4227,82 @@ struct AppModelDependencyTests {
         try await waitUntil("the file is refused") { model.pendingComparisonSetup?.errorMessage != nil }
         #expect(model.pendingComparisonSetup?.later == openScan)
         #expect(model.pendingComparisonSetup?.scans.count == 1)
+        #expect(savedSnapshots.paths.isEmpty)
     }
 
     @Test
-    func testImportedSnapshotIsComparedAsAFile() async throws {
+    func testOpenSnapshotIsAlwaysCompared() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20, 40])
+        let archiveService = fixture.makeService()
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                scanArchiveService: archiveService
+            ))
+        // The oldest of three.
+        model.scanState.restoreCompletedSnapshot(fixture.snapshots[0])
+
+        model.compareScanSnapshots()
+        // Its file may be gone by now, so what is open counts.
+        #expect(model.pendingComparisonSetup?.later?.snapshotID == fixture.snapshots[0].id)
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 3 }
+        #expect(model.pendingComparisonSetup?.earlierScans.map(\.snapshotID) == [fixture.snapshots[0].id])
+
+        model.chooseLaterComparisonScan(.snapshotFile(at: fixture.urls[1]))
+        model.confirmComparisonSetup()
+        try await waitUntil("comparison built") { model.scanComparison != nil }
+        #expect(model.scanComparison?.before.id == fixture.snapshots[0].id)
+        #expect(model.scanComparison?.after.id == fixture.snapshots[1].id)
+        #expect(await archiveService.importedURLsSnapshot() == [fixture.urls[1]])
+    }
+
+    @Test
+    func testReplacedSnapshotFileIsNotCompared() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
+        let other = makeComparisonSnapshot(rootPath: "/wrong", fileSize: 99, sourceURL: fixture.urls[0])
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                scanArchiveService: fixture.makeService(replacingImports: [fixture.urls[0]: other])
+            ))
+        model.compareScanSnapshots()
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.canCompare == true }
+
+        model.confirmComparisonSetup()
+        try await waitUntil("the file is refused") { model.lastErrorMessage != nil }
+        #expect(model.lastErrorMessage == "“comparison-0.radixscan” is a different scan now. Start the comparison again.")
+        #expect(model.scanComparison == nil)
+    }
+
+    @Test
+    func testClosingAComparisonStopsTheNextOne() async throws {
+        let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
+        let imports = AsyncValueProbe<Void>()
+        let model = AppModel(
+            dependencies: makeDependencies(
+                savedSnapshots: TestSavedSnapshotPersistence(paths: fixture.urls.map(\.path)),
+                scanArchiveService: fixture.makeService(importWaitProbe: imports)
+            ))
+        model.comparisonFlow.setScanComparison(
+            try await ScanComparisonService().compare(before: fixture.snapshots[0], after: fixture.snapshots[1]))
+        model.compareScanSnapshots()
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.canCompare == true }
+        model.confirmComparisonSetup()
+        try await waitUntil("the files are read") { await imports.isWaiting }
+        #expect(model.scanComparison != nil)
+
+        model.closeScanComparison()
+        #expect(model.scanComparison == nil)
+        #expect(!model.isArchiveOperationInProgress)
+        await imports.resume(returning: ())
+        try await Task.sleep(for: .milliseconds(50))
+        await imports.resume(returning: ())
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.scanComparison == nil)
+    }
+
+    @Test
+    func testOpenSnapshotIsReadFromMemory() async throws {
         let fixture = try ComparisonArchiveFixture(sizes: [10, 20])
         let model = AppModel(
             dependencies: makeDependencies(
@@ -4236,7 +4315,8 @@ struct AppModelDependencyTests {
         model.compareScanSnapshots()
         try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 2 }
         #expect(model.pendingComparisonSetup?.later?.snapshotID == fixture.snapshots[1].id)
-        #expect(model.pendingComparisonSetup?.later?.isCurrentScan == false)
+        #expect(model.pendingComparisonSetup?.later?.isCurrentScan == true)
+        #expect(model.pendingComparisonSetup?.later?.isLive == false)
         #expect(model.pendingComparisonSetup?.earlier?.snapshotID == fixture.snapshots[0].id)
     }
 
@@ -4283,9 +4363,13 @@ private struct ComparisonArchiveFixture {
 
     func makeService(
         previewWaitProbe: AsyncValueProbe<Void>? = nil,
-        importWaitProbe: AsyncValueProbe<Void>? = nil
+        importWaitProbe: AsyncValueProbe<Void>? = nil,
+        replacingImports: [URL: ScanSnapshot] = [:]
     ) -> SpyScanArchiveService {
-        SpyScanArchiveService(
+        let importResults = importResults.merging(replacingImports.compactMap { url, snapshot in
+            (try? makeArchiveImportResult(archiveURL: url, snapshot: snapshot)).map { (url, $0) }
+        }) { $1 }
+        return SpyScanArchiveService(
             previewResultsByURL: previews,
             importResultsByURL: importResults,
             previewWaitProbe: previewWaitProbe,
@@ -4495,10 +4579,12 @@ private func makeArchiveImportResult(
 
 func makeArchivePreview(
     archiveURL: URL,
-    snapshot: ScanSnapshot
+    snapshot: ScanSnapshot,
+    exportedAt: Date = Date(timeIntervalSince1970: 3),
+    digest: String = "checksum"
 ) throws -> ScanArchivePreview {
     let manifest = try ScanArchiveDocument(
-        exportedAt: Date(timeIntervalSince1970: 3),
+        exportedAt: exportedAt,
         appVersion: "Tests",
         snapshot: snapshot,
         pathMode: .absolute,
@@ -4508,7 +4594,7 @@ func makeArchivePreview(
             warnings: "warnings.json",
             stats: "stats.json"
         ),
-        nodeChecksum: "checksum",
+        nodeChecksum: digest,
         formatVersion: 4
     )
     return ScanArchivePreview(

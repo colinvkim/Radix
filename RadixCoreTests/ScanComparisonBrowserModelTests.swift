@@ -156,7 +156,7 @@ struct ScanComparisonBrowserModelTests {
         model.select("Users")
         let generation = model.listingGeneration
 
-        model.sortOrder = [ScanComparisonRowComparator(field: .relativePath)]
+        model.sortOrder = [ScanComparisonRowComparator(field: .name)]
         try await settle(model)
         #expect(model.listing.map(\.name) == ["Apps", "Users"])
         #expect(model.listingGeneration == generation)
@@ -169,6 +169,38 @@ struct ScanComparisonBrowserModelTests {
         try await settle(model)
         #expect(model.listing.map(\.name) == ["Users", "Apps"])
         #expect(model.selectedPath == "Users")
+    }
+
+    @Test
+    func showingAnItemInItsFolderLeavesTheSearch() async throws {
+        let model = try await makeModel()
+        model.scope = .allChanges
+        model.searchText = "ann/"
+        try await settle(model)
+        let item = try #require(model.listing.first { $0.name == "new.bin" })
+
+        model.showInFolder(item)
+        try await settle(model)
+        #expect(model.folderPath == item.parentPath)
+        #expect(model.selectedPath == item.relativePath)
+        #expect(model.listing.contains { $0.relativePath == item.relativePath })
+    }
+
+    @Test
+    func namesAreSortedWithoutTheirFolders() async throws {
+        let model = ScanComparisonBrowserModel(
+            comparison: try await ScanComparisonService().compare(
+                before: makeComparisonTree([(path: "A/keep", size: 1, inode: 4), (path: "Z/keep", size: 1, inode: 5)]),
+                after: makeComparisonTree([
+                    (path: "A/zebra", size: 100, inode: 2), (path: "Z/apple", size: 100, inode: 3),
+                    (path: "A/keep", size: 1, inode: 4), (path: "Z/keep", size: 1, inode: 5),
+                ])
+            ), searchDebounceNanoseconds: 0)
+        model.scope = .allChanges
+        model.sortOrder = [ScanComparisonRowComparator(field: .name)]
+        try await settle(model)
+        let names = model.listing.map(\.name)
+        #expect(names == ["apple", "zebra"])
     }
 
     // MARK: Moves
@@ -185,11 +217,11 @@ struct ScanComparisonBrowserModelTests {
             ), searchDebounceNanoseconds: 0)
         #expect(model.comparison.summary.movedCount == 3)
 
-        #expect(model.movedSize(into: "b") == 100)
-        #expect(model.movedSize(into: "ab") == -100)
+        #expect(model.comparison.movedSizes["b"] == 100)
+        #expect(model.comparison.movedSizes["ab"] == -100)
         // One moved out, one moved in, and one only has another name.
-        #expect(model.movedSize(into: "a") == 0)
-        #expect(model.movedSize(into: "") == 0)
+        #expect(model.comparison.movedSizes["a", default: 0] == 0)
+        #expect(model.comparison.movedSizes[""] == nil)
     }
 
     // MARK: Background work

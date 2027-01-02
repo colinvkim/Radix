@@ -39,7 +39,7 @@ nonisolated struct ScanComparisonSearchIndex: Equatable, Sendable {
 nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Sendable {
     enum Field: Equatable, Sendable {
         case changeKind
-        case relativePath
+        case name
         case beforeAllocatedSize
         case afterAllocatedSize
         case increase
@@ -93,8 +93,8 @@ nonisolated struct ScanComparisonRowComparator: Equatable, SortComparator, Senda
         let result: ComparisonResult = switch field {
         case .changeKind:
             FileNodeSortComparison.compare(lhs.changeSortRank, rhs.changeSortRank)
-        case .relativePath:
-            textOrder.localizedStandardCompare(lhs.relativePath, rhs.relativePath)
+        case .name:
+            textOrder.localizedStandardCompare(lhs.name, rhs.name)
         case .beforeAllocatedSize:
             FileNodeSortComparison.compareOptional(lhs.beforeAllocatedSize, rhs.beforeAllocatedSize)
         case .afterAllocatedSize:

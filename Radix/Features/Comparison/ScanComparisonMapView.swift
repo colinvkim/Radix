@@ -90,7 +90,7 @@ struct ScanComparisonMapView: View {
     private var folderReadout: DiskMapReadout {
         .comparedFolder(
             browser.item(at: browser.folderPath),
-            movedSize: browser.movedSize(into: browser.folderPath),
+            movedSize: browser.comparison.movedSizes[browser.folderPath] ?? 0,
             in: browser.comparison
         )
     }
@@ -140,18 +140,19 @@ struct ScanComparisonMapView: View {
     }
 
     private var emptyMessage: some View {
-        let isFiltered = browser.isFiltered
+        let reason = browser.totals.emptyMapReason(for: browser.changeKinds)
+        let isHidden = reason == .hiddenByFilter
         return ContentUnavailableView {
             Label {
-                isFiltered ? Text("No Matching Changes") : Text("Nothing Was Freed or Added")
+                isHidden ? Text("No Matching Changes") : Text("Nothing Was Freed or Added")
             } icon: {
-                Image(systemName: isFiltered ? "line.3.horizontal.decrease.circle" : "equal.circle")
+                Image(systemName: isHidden ? "line.3.horizontal.decrease.circle" : "equal.circle")
             }
         } description: {
-            if isFiltered {
-                Text("The changes here are hidden by the filter.")
-            } else {
-                Text("Items were only moved. See the list below.")
+            switch reason {
+            case .hiddenByFilter: Text("The changes here are hidden by the filter.")
+            case .onlyMoved: Text("Items were only moved. See the list below.")
+            case .noSpaceChanged: Text("The changes here don’t affect how much space is used. See the list below.")
             }
         }
     }

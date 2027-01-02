@@ -125,6 +125,23 @@ nonisolated enum ScanComparisonText {
         String(localized: "One of these scans doesn’t say which settings it used, so some items may only look added or removed.", comment: "Note about comparing two scans when the settings of one are unknown.")
     }
 
+    /// Without a changed item the scans can still differ, such as in a folder that is summarized.
+    static func noChanges(in summary: ScanComparisonSummary) -> (title: String, description: String) {
+        if summary.allocatedDelta == 0, summary.beforeFileCount == summary.afterFileCount,
+           summary.beforeDirectoryCount == summary.afterDirectoryCount {
+            return (
+                String(localized: "No Changes", comment: "Title shown when two scans are the same."),
+                String(localized: "Radix found no differences between these scans.", comment: "Shown when two scans are the same.")
+            )
+        }
+        return (
+            String(localized: "No Changed Items Found", comment: "Title shown when the totals of two scans differ, but no single item does."),
+            summary.allocatedDelta == 0
+                ? String(localized: "The number of items is different, but Radix can’t tell which ones changed.", comment: "Shown when two scans have different numbers of files or folders, but no single change was found.")
+                : String(localized: "The total size changed by \(signedSize(summary.allocatedDelta)), but Radix can’t tell which items changed.", comment: "Shown when two scans have different total sizes, but no single change was found. The size has a plus or minus sign.")
+        )
+    }
+
     static func notes(on coverage: ScanComparisonCoverage) -> [String] {
         coverage.issues.map { issue in
             switch issue {

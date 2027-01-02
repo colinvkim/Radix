@@ -18,10 +18,11 @@ nonisolated enum ScanComparisonSide: String, CaseIterable, Sendable {
     /// A folder can be on both sides, so its tiles need different IDs.
     func nodeID(for path: String) -> String { rawValue + path }
 
-    static func path(ofNodeID nodeID: String) -> String { String(nodeID.dropFirst()) }
+    // A path can start with an accent, which would become one character with the sign.
+    static func path(ofNodeID nodeID: String) -> String { String(nodeID.unicodeScalars.dropFirst()) }
 
     init?(nodeID: String) {
-        self.init(rawValue: String(nodeID.prefix(1)))
+        self.init(rawValue: String(nodeID.unicodeScalars.prefix(1)))
     }
 }
 
@@ -63,6 +64,19 @@ nonisolated struct ScanComparisonTotals: Equatable, Sendable {
             guard kinds.contains(entry.key) else { return sum }
             return ScanIntegerMath.saturatingAdd(sum, side == .freed ? entry.value.freed : entry.value.added)
         }
+    }
+
+    enum EmptyMapReason: Equatable, Sendable {
+        case hiddenByFilter
+        case onlyMoved
+        case noSpaceChanged
+    }
+
+    /// Why nothing was freed or added by changes of these kinds.
+    func emptyMapReason(for kinds: Set<ScanComparisonChangeKind>) -> EmptyMapReason {
+        let matching = kinds.filter { byKind[$0, default: Amounts()].count > 0 }
+        if matching.isEmpty { return .hiddenByFilter }
+        return matching == [.moved] ? .onlyMoved : .noSpaceChanged
     }
 }
 

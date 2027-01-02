@@ -128,7 +128,7 @@ struct PerformanceAuditBenchmarkTests {
         let steps: [(String, () -> Void)] = [
             ("folder", {}),
             ("all_changes", { model.scope = .allChanges }),
-            ("sort", { model.sortOrder = [ScanComparisonRowComparator(field: .relativePath)] }),
+            ("sort", { model.sortOrder = [ScanComparisonRowComparator(field: .name)] }),
             ("search_cold", { model.searchText = "item-0.dat" }),
             ("search_warm", { model.searchText = "item-1.dat" }),
         ]

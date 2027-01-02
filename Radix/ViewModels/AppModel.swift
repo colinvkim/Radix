@@ -48,6 +48,7 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
     case readOnlySnapshot
     case readOnlyMode
     case currentComparisonSnapshotUnavailable
+    case comparisonSnapshotChanged(String)
 
     var alertTitle: String? {
         switch self {
@@ -93,6 +94,8 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
             return String(localized: "Read-only mode is enabled. Turn it off in Settings to use file cleanup actions.", comment: "Error when file cleanup is attempted while read-only mode is enabled.")
         case .currentComparisonSnapshotUnavailable:
             return String(localized: "Current scan changed. Start the comparison again.", comment: "Error shown when the live scan changed during comparison setup.")
+        case .comparisonSnapshotChanged(let name):
+            return String(localized: "“\(name)” is a different scan now. Start the comparison again.", comment: "Error shown when a snapshot file was replaced after it was chosen for a comparison.")
         }
     }
 }
@@ -1164,6 +1167,8 @@ final class AppModel: ObservableObject {
     }
 
     func closeScanComparison() {
+        // Another comparison that is still being read would open later.
+        if archiveWorkflow.operation?.kind == .compare { cancelArchiveOperation() }
         scanComparison = nil
     }
 
@@ -1320,26 +1325,15 @@ final class AppModel: ObservableObject {
             }
             return
         }
+        var choice: Int?
+        comparisonFlow.updateSetup { choice = $0.beginChoice() }
         loadComparisonSnapshots { snapshotURLs } onLoaded: { [weak self] setupID, scans, failure in
-            self?.dependencies.savedSnapshots.record(scans.compactMap(\.archiveURL))
-            let keepsLocation = self?.isComparingOpenLocation == true
             self?.comparisonFlow.updateSetup(id: setupID) { setup in
-                if keepsLocation {
-                    setup.addChosenScansOfSameLocation(scans)
-                } else {
-                    setup.addChosenScans(scans)
-                }
+                self?.dependencies.savedSnapshots.record(scans.filter(setup.accepts).compactMap(\.fileURL))
+                setup.addChosenScans(scans, choice: choice)
                 if let failure { setup.errorMessage = failure }
             }
         }
-    }
-
-    /// Whether the later scan is of the folder on screen, which the popover then stays with.
-    private var isComparingOpenLocation: Bool {
-        guard let later = pendingComparisonSetup?.later else { return false }
-        return [scanComparison?.after.rootPath, scanCoordinator.snapshot?.target.url.path]
-            .compactMap { $0 }
-            .contains { URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL.path == later.location.path }
     }
 
     /// Only forgets the snapshot. The file stays where it is.
@@ -1350,7 +1344,7 @@ final class AppModel: ObservableObject {
     }
 
     func revealComparisonSnapshotInFinder(_ id: ScanComparisonCandidate.ID) {
-        guard case .archive(let url) = id else { return }
+        guard let url = pendingComparisonSetup?.scans.first(where: { $0.id == id })?.fileURL else { return }
         dependencies.systemActions.reveal([url])
     }
 
@@ -1371,7 +1365,7 @@ final class AppModel: ObservableObject {
             guard let folder = await dependencies.systemActions.presentSnapshotFolderPanel() else { return }
             snapshotAutosaveFolder = folder
         }
-        if !autosaves(snapshot) { autosaveVolumesOnly = false }
+        autosaveVolumesOnly = false
         autosaveSnapshot(snapshot)
     }
 
@@ -1394,31 +1388,23 @@ final class AppModel: ObservableObject {
     private func beginComparisonSetup() {
         cancelArchiveOperation()
         let snapshot = scanCoordinator.snapshot
-        let currentScan = canUseCurrentScanInComparisonSetup
-            ? snapshot.map(ScanComparisonCandidate.init(snapshot:))
-            : nil
-        pendingComparisonSetup = ScanComparisonSetup(currentScan: currentScan)
+        let compared = comparisonFlow.comparedScans
+        pendingComparisonSetup = ScanComparisonSetup(
+            currentScan: snapshot.flatMap { $0.isComplete ? ScanComparisonCandidate(snapshot: $0) : nil },
+            fixedLocation: snapshot.map { ScanComparisonLocation($0.target) } ?? compared?.after.location
+        )
 
-        var openID: ScanComparisonCandidate.ID?
-        let openTree = snapshot?.treeStore
-        var knownURLs = dependencies.savedSnapshots.load()
-        if case .imported(let context)? = snapshot?.source {
-            openID = .snapshotFile(at: context.sourceURL)
-            knownURLs.insert(context.sourceURL, at: 0)
-        }
+        let knownURLs = dependencies.savedSnapshots.load()
         let autosaveFolder = snapshotAutosaveFolder
-        loadComparisonSnapshots { [knownURLs] in
+        loadComparisonSnapshots {
             let autosaved = autosaveFolder.map(SavedSnapshotStore.snapshots(inFolder:)) ?? []
             var seen = Set<String>()
             return (knownURLs + autosaved).filter { seen.insert($0.standardizedFileURL.path).inserted }
         } onLoaded: { [weak self] setupID, scans, _ in
             // Files that were deleted, or are on a disk that isn't connected, are just not there.
-            let compared = self?.scanComparison.map { ($0.before.id, $0.after.id) }
             self?.comparisonFlow.updateSetup(id: setupID) { setup in
-                setup.addKnownScans(scans, openID: openID)
-                // The file of the snapshot on screen may be older than overviews.
-                if let openID, let openTree { setup.setOverview(ScanMapOverview(openTree), for: openID) }
-                if let (before, after) = compared { setup.chooseAgain(before: before, after: after) }
+                setup.addKnownScans(scans)
+                if let compared { setup.chooseAgain(before: compared.before, after: compared.after) }
             }
         }
     }
@@ -1486,7 +1472,7 @@ final class AppModel: ObservableObject {
                     return
                 }
                 quickLookController.closePreview()
-                scanComparison = comparison
+                comparisonFlow.setScanComparison(comparison, of: (before, after))
                 lastErrorMessage = nil
             },
             onFailure: { [weak self] error in
@@ -1575,13 +1561,17 @@ final class AppModel: ObservableObject {
     }
 
     nonisolated private static func snapshot(
-        for source: ScanComparisonCandidateSource,
+        for candidate: ScanComparisonCandidate,
         archiveService: any ScanArchiveServicing,
         currentSnapshot: ScanSnapshot?
     ) async throws -> ScanSnapshot {
-        switch source {
+        switch candidate.source {
         case .archive(let url):
-            return try await archiveService.importSnapshot(from: url).snapshot
+            let snapshot = try await archiveService.importSnapshot(from: url).snapshot
+            guard candidate.matches(snapshot) else {
+                throw FileActionError.comparisonSnapshotChanged(url.lastPathComponent)
+            }
+            return snapshot
         case .currentSnapshot(let id):
             guard let currentSnapshot,
                   currentSnapshot.id == id else {
@@ -1615,12 +1605,12 @@ final class AppModel: ObservableObject {
             after: candidates.after
         ) {
             async let before = snapshot(
-                for: candidates.before.source,
+                for: candidates.before,
                 archiveService: archiveService,
                 currentSnapshot: currentSnapshot
             )
             async let after = snapshot(
-                for: candidates.after.source,
+                for: candidates.after,
                 archiveService: archiveService,
                 currentSnapshot: currentSnapshot
             )
@@ -1628,13 +1618,13 @@ final class AppModel: ObservableObject {
         }
 
         let before = try await snapshot(
-            for: candidates.before.source,
+            for: candidates.before,
             archiveService: archiveService,
             currentSnapshot: currentSnapshot
         )
         try Task.checkCancellation()
         let after = try await snapshot(
-            for: candidates.after.source,
+            for: candidates.after,
             archiveService: archiveService,
             currentSnapshot: currentSnapshot
         )

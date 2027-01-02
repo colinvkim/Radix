@@ -127,6 +127,64 @@ struct ScanComparisonMapTests {
 
     // MARK: Text
 
+    /// An accent at the start of a name becomes one character with what is before it.
+    @Test(arguments: ["a", "\u{301}a", "", "folder/\u{301}a"])
+    func tilesKnowTheirPath(path: String) {
+        for side in ScanComparisonSide.allCases {
+            let nodeID = side.nodeID(for: path)
+            #expect(Array(ScanComparisonSide.path(ofNodeID: nodeID).unicodeScalars) == Array(path.unicodeScalars))
+            #expect(ScanComparisonSide(nodeID: nodeID) == side)
+        }
+    }
+
+    @Test
+    func emptyMapSaysWhy() async throws {
+        let comparison = try await ScanComparisonService().compare(
+            before: makeComparisonTree([(path: "old", size: 100, inode: 1), (path: "keep", size: 5, inode: 2)]),
+            after: makeComparisonTree([(path: "new", size: 100, inode: 1), (path: "keep", size: 5, inode: 2), (path: "empty", size: 0, inode: 3)]))
+        let totals = ScanComparisonTotals(rows: comparison.rows)
+        #expect(Set(totals.byKind.keys) == [.moved, .added])
+
+        #expect(totals.emptyMapReason(for: [.grew]) == .hiddenByFilter)
+        #expect(totals.emptyMapReason(for: [.moved]) == .onlyMoved)
+        #expect(totals.emptyMapReason(for: [.added]) == .noSpaceChanged)
+        #expect(totals.emptyMapReason(for: [.added, .moved]) == .noSpaceChanged)
+    }
+
+    /// The scans can differ without a single item that did.
+    @Test
+    func noChangesAreOnlyClaimedForEqualTotals() async throws {
+        func snapshot(size: Int64, files: Int) -> ScanSnapshot {
+            let folder = FileNodeRecord(
+                id: "/scan/big", url: URL(filePath: "/scan/big"), name: "big", isDirectory: true, isSymbolicLink: false,
+                allocatedSize: size, logicalSize: size, descendantFileCount: files, lastModified: nil,
+                isPackage: false, isAccessible: true, isSelfAccessible: true, isSynthetic: false, isAutoSummarized: true)
+            let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [folder])
+            return makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: [folder]]))
+        }
+        let first = snapshot(size: 100, files: 10)
+        let same = try await ScanComparisonService().compare(before: first, after: first)
+        #expect(ScanComparisonText.noChanges(in: same.summary).title == "No Changes")
+
+        let more = try await ScanComparisonService().compare(before: first, after: snapshot(size: 100, files: 99))
+        #expect(more.rows.isEmpty)
+        #expect(ScanComparisonText.noChanges(in: more.summary).title == "No Changed Items Found")
+    }
+
+    @Test
+    func notesOnlyCountWarningsThatHideChanges() async throws {
+        let root = makeTestDirectoryNode(id: "/scan", name: "scan", children: [])
+        let store = FileTreeStore(root: root, childrenByID: [root.id: []])
+        let warnings = [ScanWarning(path: "/scan/a", message: "", category: .permissionDenied)]
+        let clean = makeTestSnapshot(root: root, store: store)
+        let warned = makeTestSnapshot(root: root, store: store, warnings: warnings + [
+            ScanWarningFactory.makeAllocationOverlapWarning(for: URL(filePath: "/scan/b"), overlappingBytes: 1),
+        ])
+        let coverage = ScanComparisonCoverage(before: warned, after: clean)
+        #expect(coverage.issues.contains(.beforeWarnings(1)))
+        #expect(!coverage.issues.contains { if case .afterWarnings = $0 { true } else { false } })
+    }
+
     @Test
     func amountsSayTheirDirection() {
         #expect(ScanComparisonText.signedSize(2_000_000) == "+2 MB")

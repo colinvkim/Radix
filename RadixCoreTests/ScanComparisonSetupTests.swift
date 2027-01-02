@@ -43,7 +43,8 @@ struct ScanComparisonSetupTests {
 
         #expect(setup.later?.fileName == "new")
         #expect(setup.earlier?.fileName == "old")
-        #expect(setup.scansByLocation.map(\.location.path) == [Self.home, "/Volumes/Backup"])
+        // A scan without an earlier one can't be the later one.
+        #expect(setup.laterScansByLocation.map(\.location.path) == [Self.home])
     }
 
     @Test
@@ -94,6 +95,57 @@ struct ScanComparisonSetupTests {
         #expect(ScanComparisonSetup(savedScans: [asFile, asFolder]).scans.count == 1)
     }
 
+    /// Versions of one scan have the same date. The names of their files say nothing.
+    @Test(arguments: [("z", "a"), ("a", "z")])
+    func versionsOfAScanAreInTheOrderTheyWereSaved(names: (original: String, cleaned: String)) {
+        let id = UUID()
+        let original = scan(names.original, day: 30, size: 90, id: id, savedAt: 100)
+        let cleaned = scan(names.cleaned, day: 30, size: 10, id: id, savedAt: 200)
+        for scans in [[original, cleaned], [cleaned, original]] {
+            let setup = ScanComparisonSetup(savedScans: scans)
+            #expect(setup.chosenNames == [names.original, names.cleaned])
+        }
+        #expect(original.isBeforeCleanup(of: cleaned))
+        #expect(!cleaned.isBeforeCleanup(of: original))
+
+        // Also when one of them is opened, which isn't the latest version then.
+        let opened = ScanComparisonSetup(
+            currentScan: scan(names.original, day: 30, size: 90, isCurrent: true, id: id, savedAt: 100),
+            savedScans: [original, cleaned])
+        #expect(opened.chosenNames == ["current", names.cleaned])
+    }
+
+    @Test
+    func versionOnScreenIsChosenAgain() {
+        let id = UUID()
+        let versions = [90, 50, 10].enumerated().map { index, size in
+            scan("v\(index)", day: 10, size: Int64(size), id: id, savedAt: Double(index))
+        }
+        var setup = ScanComparisonSetup(savedScans: versions)
+        #expect(setup.chosenNames == ["v1", "v2"])
+        setup.chooseAgain(before: versions[0], after: versions[2])
+        #expect(setup.chosenNames == ["v0", "v2"])
+    }
+
+    @Test
+    func onlyFilesWithTheSameContentsAreCopies() {
+        let id = UUID()
+        let first = scan("first", day: 1, id: id, digest: "x")
+        #expect(first.isSameScan(as: scan("copy", day: 1, id: id, digest: "x")))
+        // A renamed file changes neither the size nor the counts.
+        #expect(!first.isSameScan(as: scan("renamed", day: 1, id: id, digest: "y")))
+        #expect(ScanComparisonSetup(savedScans: [first, scan("renamed", day: 1, id: id, digest: "y")]).canCompare)
+    }
+
+    @Test
+    func manyLocationsAreFast() {
+        let scans = (0..<3_000).map { scan("\($0)", root: "/folder\($0)", day: Double($0)) }
+        let duration = ContinuousClock().measure {
+            #expect(!ScanComparisonSetup(savedScans: scans).canCompare)
+        }
+        #expect(duration < .seconds(1))
+    }
+
     // MARK: Choosing
 
     @Test
@@ -106,10 +158,10 @@ struct ScanComparisonSetupTests {
         setup.chooseLater(ids["b"])
         #expect(setup.chosenNames == ["a", "b"])
 
-        // Nothing is older than the oldest scan.
+        // Nothing is older than the oldest scan, so it isn't offered.
+        #expect(setup.laterScans.map(\.fileName) == ["c", "b"])
         setup.chooseLater(ids["a"])
-        #expect(setup.earlier == nil)
-        #expect(!setup.canCompare)
+        #expect(setup.chosenNames == ["a", "b"])
     }
 
     @Test
@@ -141,31 +193,69 @@ struct ScanComparisonSetupTests {
 
     @Test
     func openSnapshotIsOneOfTheTwoScans() {
-        let known = [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)]
+        let (a, b, c) = (scan("a", day: 1), scan("b", day: 10), scan("c", day: 20))
 
-        var middle = ScanComparisonSetup()
-        middle.addKnownScans(known, openID: known[1].id)
-        #expect(middle.chosenNames == ["a", "b"])
+        var middle = ScanComparisonSetup(currentScan: scan("open", day: 10, isCurrent: true))
+        middle.addKnownScans([a, c])
+        #expect(middle.chosenNames == ["a", "current"])
+        #expect(middle.laterScans.map(\.fileName) == ["c", "current"])
+        middle.chooseLater(c.id)
+        #expect(middle.chosenNames == ["current", "c"])
+        #expect(middle.earlierScans.map(\.fileName) == ["current"])
 
-        var oldest = ScanComparisonSetup()
-        oldest.addKnownScans(known, openID: known[0].id)
-        #expect(oldest.chosenNames == ["a", "c"])
+        var oldest = ScanComparisonSetup(currentScan: scan("open", day: 0, isCurrent: true))
+        oldest.addKnownScans([a, b, c])
+        #expect(oldest.chosenNames == ["current", "c"])
+        #expect(oldest.earlierScans.map(\.fileName) == ["current"])
+        oldest.chooseLater(b.id)
+        #expect(oldest.chosenNames == ["current", "b"])
+        oldest.chooseEarlier(a.id)
+        #expect(oldest.chosenNames == ["current", "b"])
+        oldest.addChosenScans([a])
+        #expect(oldest.chosenNames == ["current", "a"])
+    }
+
+    @Test
+    func openSnapshotStaysWhenOnlyAnotherFolderIsKnown() {
+        var setup = ScanComparisonSetup(currentScan: scan(day: 10, isCurrent: true))
+        setup.addKnownScans([scan("x", root: "/Volumes/Backup", day: 1), scan("y", root: "/Volumes/Backup", day: 2)])
+        #expect(setup.later?.isCurrentScan == true)
+        #expect(!setup.canCompare)
+        #expect(setup.scans.count == 1)
+    }
+
+    /// A file that is slow to read must not replace what was chosen after it.
+    @Test
+    func newerChoiceWinsOverASlowFile() {
+        var setup = ScanComparisonSetup(
+            currentScan: scan(day: 30, isCurrent: true), savedScans: [scan("a", day: 1), scan("b", day: 10)])
+        let slow = setup.beginChoice()
+        let fast = setup.beginChoice()
+        setup.addChosenScans([scan("fast", day: 5)], choice: fast)
+        setup.addChosenScans([scan("slow", day: 6)], choice: slow)
+        #expect(setup.earlier?.fileName == "fast")
+        #expect(setup.scans.count == 5)
+
+        // Nor do scans that Radix finds later, or the comparison on screen.
+        setup.addKnownScans([scan("c", day: 20)])
+        setup.chooseAgain(before: scan("a", day: 1), after: scan(day: 30, isCurrent: true))
+        #expect(setup.earlier?.fileName == "fast")
     }
 
     @Test
     func choosingAgainStartsFromTheScansOnScreen() {
         let known = [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)]
-        var setup = ScanComparisonSetup(currentScan: scan(root: "/Volumes/Backup", day: 30, isCurrent: true))
+        var setup = ScanComparisonSetup()
         setup.addKnownScans(known)
-        setup.chooseAgain(before: known[0].snapshotID, after: known[1].snapshotID)
+        setup.chooseAgain(before: known[0], after: known[1])
         #expect(setup.chosenNames == ["a", "b"])
 
         // One of them is gone.
-        setup.chooseAgain(before: UUID(), after: known[2].snapshotID)
+        setup.chooseAgain(before: scan("gone", day: 0), after: known[2])
         #expect(setup.chosenNames == ["a", "b"])
 
         setup.chooseLater(known[2].id)
-        setup.chooseAgain(before: known[0].snapshotID, after: known[1].snapshotID)
+        setup.chooseAgain(before: known[0], after: known[1])
         #expect(setup.chosenNames == ["a", "c"])
     }
 
@@ -190,30 +280,30 @@ struct ScanComparisonSetupTests {
 
     @Test
     func twoScansOfAnotherLocationAddedTogetherAreCompared() {
-        var setup = ScanComparisonSetup(currentScan: scan(day: 30, isCurrent: true), savedScans: [scan("a", day: 1)])
+        var setup = ScanComparisonSetup(savedScans: [scan("a", day: 1), scan("b", day: 2)])
         setup.addChosenScans([
             scan("backup old", root: "/Volumes/Backup", day: 5), scan("backup new", root: "/Volumes/Backup", day: 6),
         ])
 
         #expect(setup.chosenNames == ["backup old", "backup new"])
-        #expect(setup.scansByLocation.first?.location.path == "/Volumes/Backup")
+        #expect(setup.laterScansByLocation.first?.location.path == "/Volumes/Backup")
     }
 
     @Test
     func scanOfAnotherLocationIsRefusedWhenTheLocationStays() {
         var setup = ScanComparisonSetup(currentScan: scan(day: 30, isCurrent: true), savedScans: [scan("a", day: 1)])
         let names = setup.chosenNames
-        setup.addChosenScansOfSameLocation([scan("backup", root: "/Volumes/Backup", day: 5)])
+        setup.addChosenScans([scan("backup", root: "/Volumes/Backup", day: 5)])
         #expect(setup.chosenNames == names)
         #expect(setup.scans.count == 2)
         #expect(setup.errorMessage == "“backup.radixscan” is a scan of “Backup”, not “example”.")
 
         // The others are still added.
-        setup.addChosenScansOfSameLocation([scan("elsewhere", root: "/tmp/example", day: 6), scan("b", day: 2)])
+        setup.addChosenScans([scan("elsewhere", root: "/tmp/example", day: 6), scan("b", day: 2)])
         #expect(setup.earlier?.fileName == "b")
         #expect(setup.errorMessage == "“elsewhere.radixscan” is a scan of “/tmp/example”, not “/Users/example”.")
 
-        setup.addChosenScansOfSameLocation([scan("c", day: 3)])
+        setup.addChosenScans([scan("c", day: 3)])
         #expect(setup.earlier?.fileName == "c")
         #expect(setup.errorMessage == nil)
     }
@@ -332,6 +422,8 @@ struct ScanComparisonSetupTests {
         targetKind: ScanTargetKind = .folder,
         isCurrent: Bool = false,
         id: UUID = UUID(),
+        savedAt: Double = 3,
+        digest: String = "checksum",
         directoryHint: URL.DirectoryHint = .notDirectory
     ) -> ScanComparisonCandidate {
         let date = Date(timeIntervalSince1970: day * 86_400)
@@ -341,16 +433,23 @@ struct ScanComparisonSetupTests {
         )
         let snapshot = ScanSnapshot(
             id: id, target: made.target, treeStore: made.treeStore, startedAt: date, finishedAt: date,
-            scanWarnings: [], isComplete: true, scanOptions: options
+            scanWarnings: [], isComplete: true, scanOptions: options,
+            // A name means that the scan on screen was opened from a file.
+            source: isCurrent && !name.isEmpty ? .imported(ImportedSnapshotContext(
+                sourceURL: URL(filePath: "/tmp/\(name).radixscan"), exportedAt: Date(timeIntervalSince1970: savedAt),
+                pathMode: .absolute, liveActionCapability: .pathValidation
+            )) : .live
         )
         guard !isCurrent else { return ScanComparisonCandidate(snapshot: snapshot) }
         let url = URL(filePath: "/tmp/\(name).radixscan", directoryHint: directoryHint)
-        return ScanComparisonCandidate(preview: try! makeArchivePreview(archiveURL: url, snapshot: snapshot))
+        return ScanComparisonCandidate(preview: try! makeArchivePreview(
+            archiveURL: url, snapshot: snapshot, exportedAt: Date(timeIntervalSince1970: savedAt), digest: digest
+        ))
     }
 }
 
 private extension ScanComparisonCandidate {
-    var fileName: String { archiveURL?.deletingPathExtension().lastPathComponent ?? "current" }
+    var fileName: String { isCurrentScan ? "current" : fileURL?.deletingPathExtension().lastPathComponent ?? "" }
 }
 
 private extension ScanComparisonSetup {

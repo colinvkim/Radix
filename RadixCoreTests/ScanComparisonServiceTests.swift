@@ -1810,7 +1810,7 @@ struct ScanComparisonServiceTests {
             searchText: "",
             sortOrder: [
                 ScanComparisonRowComparator(field: .allocatedDelta, order: .reverse),
-                ScanComparisonRowComparator(field: .relativePath, order: .reverse),
+                ScanComparisonRowComparator(field: .name, order: .reverse),
             ]
         )
 

@@ -7,7 +7,9 @@ struct ScanComparisonPickerList: View {
         let date: String
         let age: String
         let change: String
-        let path: String?
+        let fileURL: URL?
+        /// The scan on screen always stays.
+        let canRemove: Bool
     }
 
     let rows: [Row]
@@ -65,13 +67,16 @@ struct ScanComparisonPickerList: View {
             .monospacedDigit()
         }
         .buttonStyle(ScanComparisonPickerRowStyle(isHighlighted: isHighlighted))
-        .help(row.path ?? "")
+        .help(row.fileURL?.path ?? "")
         .onHover { if $0 { pointAt(row.id) } }
         .contextMenu {
             Button(FileNodeAction.revealInFinder.title, systemImage: FileNodeAction.revealInFinder.systemImageName) {
                 actions.revealInFinder(row.id)
             }
-            Button("Remove from List", systemImage: "minus.circle") { actions.remove(row.id) }
+            .disabled(row.fileURL == nil)
+            if row.canRemove {
+                Button("Remove from List", systemImage: "minus.circle") { actions.remove(row.id) }
+            }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
