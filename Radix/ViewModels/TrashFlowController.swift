@@ -1,6 +1,9 @@
 import Foundation
+import Observation
 
+/// Moves files to the Trash or deletes them, and hides them from the scan meanwhile.
 @MainActor
+@Observable
 final class TrashFlowController {
     struct OptimisticTrashVisibilityState: Equatable, Sendable {
         let nodes: [FileNodeRecord.ID: FileNodeRecord]
@@ -88,14 +91,14 @@ final class TrashFlowController {
         var error: (any Error)?
     }
 
-    var onChange: (() -> Void)?
+    @ObservationIgnored var onChange: (() -> Void)?
 
     private(set) var optimisticTrashVisibility = OptimisticTrashVisibilityState()
 
     private var confirmedTrashMoveTasks: [UUID: Task<Void, Never>] = [:]
     private(set) var confirmedPermanentDeletion: Task<Void, Never>?
     private var postTrashRemovalTask: Task<Void, Never>?
-    private var postTrashRemovalRequests: [@MainActor () async -> Void] = []
+    @ObservationIgnored private var postTrashRemovalRequests: [@MainActor () async -> Void] = []
 
     private(set) var isReadOnlyMode = false
 
@@ -151,6 +154,26 @@ final class TrashFlowController {
     @discardableResult
     func clearOptimisticTrashVisibility() -> Bool {
         replaceOptimisticTrashVisibility(nodes: [:], snapshotID: nil)
+    }
+
+    func hiddenNodeIDs(in snapshotID: UUID?) -> Set<FileNodeRecord.ID> {
+        guard optimisticTrashVisibility.snapshotID == snapshotID else { return [] }
+        return optimisticTrashVisibility.nodeIDs
+    }
+
+    func syncOptimisticTrashVisibility(with snapshot: ScanSnapshot?) {
+        guard optimisticTrashVisibility.snapshotID != nil else { return }
+        guard let snapshot,
+              optimisticTrashVisibility.snapshotID == snapshot.id else {
+            clearOptimisticTrashVisibility()
+            return
+        }
+
+        let retained = optimisticTrashVisibility.nodes.filter { id, previous in
+            guard let current = snapshot.treeStore.node(id: id) else { return false }
+            return DiscardPileState.Mark.matchesIdentity(of: previous, with: current)
+        }
+        replaceOptimisticTrashVisibility(nodes: retained, snapshotID: snapshot.id)
     }
 
     static func topLevelTrashNodes(
