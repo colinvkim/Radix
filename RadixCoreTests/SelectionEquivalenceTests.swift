@@ -163,31 +163,31 @@ struct SelectionEquivalenceTests {
                     scanWarnings: [], isComplete: offset == 0 || !round.isMultiple(of: 10)
                 )
             }
-            let controller = TrashFlowController()
+            let model = DiscardPileModel()
             for _ in 0..<30 {
                 let snapshot = snapshots.randomElement(using: &generator)!
-                let previous = controller.discardPile
+                let previous = model.state
                 if Int.random(in: 0..<4, using: &generator) == 0 {
                     let count = Int.random(in: 0...3, using: &generator)
                     let ids = Set(previous.nodeIDs.shuffled(using: &generator).prefix(count) + ["/missing"])
-                    controller.removeDiscardPileNodes(ids: count == 1 ? ids.subtracting(["/missing"]) : ids)
-                    #expect(controller.discardPile.marks == previous.marks.filter { !ids.contains($0.node.id) })
+                    model.remove(ids: count == 1 ? ids.subtracting(["/missing"]) : ids)
+                    #expect(model.state.marks == previous.marks.filter { !ids.contains($0.node.id) })
                 } else {
                     let nodes = Array(
                         Self.nodes(of: snapshot.treeStore).shuffled(using: &generator)
                             .prefix(Int.random(in: 1...4, using: &generator))
                     )
                     let expected = Self.adding(nodes, to: previous, in: snapshot)
-                    let result = controller.discardPileAdding(nodes, in: snapshot)
+                    let result = model.adding(nodes, in: snapshot)
                     #expect(result.pile.marks == expected.marks)
                     #expect(result.addedNodeIDs == expected.addedNodeIDs)
                     #expect(result.newNodeIDs == Set(expected.marks.map(\.node.id)).subtracting(previous.nodeIDs))
-                    controller.changeDiscardPile(result.pile, actionName: "Add")
+                    model.change(result.pile, actionName: "Add")
                 }
                 for snapshot in snapshots {
                     #expect(
-                        controller.discardPile.matchingNodeIDs(in: snapshot)
-                            == DiscardPileState(marks: controller.discardPile.marks).matchingNodeIDs(in: snapshot)
+                        model.state.matchingNodeIDs(in: snapshot)
+                            == DiscardPileState(marks: model.state.marks).matchingNodeIDs(in: snapshot)
                     )
                 }
             }

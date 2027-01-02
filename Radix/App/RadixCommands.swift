@@ -28,13 +28,13 @@ struct RadixCommands: Commands {
         if isDiscardPileUndoContext == true {
             CommandGroup(replacing: .undoRedo) {
                 Button { appModel.undoDiscardPileChange() } label: {
-                    Text(verbatim: appModel.discardPileUndoTitle)
+                    Text(verbatim: appModel.discardPile.undoManager.undoMenuItemTitle)
                 }
                 .keyboardShortcut("z")
                 .disabled(!appModel.canUndoDiscardPileChange)
 
                 Button { appModel.redoDiscardPileChange() } label: {
-                    Text(verbatim: appModel.discardPileRedoTitle)
+                    Text(verbatim: appModel.discardPile.undoManager.redoMenuItemTitle)
                 }
                 .keyboardShortcut("z", modifiers: [.command, .shift])
                 .disabled(!appModel.canRedoDiscardPileChange)
