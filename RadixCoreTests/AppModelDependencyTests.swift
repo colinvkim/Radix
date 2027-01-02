@@ -2346,7 +2346,7 @@ struct AppModelDependencyTests {
         model.confirmPendingCloudFileAction()
         try await waitUntil("cloud file was permanently deleted") { model.discardPile.isEmpty }
         #expect(deleted == [node.id])
-        try await waitUntil("queued archive opens after cloud cleanup") { model.pendingImportPreview?.archiveURL == archiveURL }
+        try await waitUntil("queued archive opens after cloud cleanup") { model.snapshots.importPreview?.archiveURL == archiveURL }
     }
 
     @Test
@@ -2598,7 +2598,7 @@ struct AppModelDependencyTests {
             model.scanState.fileTreeStore?.children(of: folderPath).map(\.id) == [remaining.id]
         }
         if window == .active {
-            try await waitUntil("queued archive opens after refresh") { model.pendingImportPreview?.archiveURL == archiveURL }
+            try await waitUntil("queued archive opens after refresh") { model.snapshots.importPreview?.archiveURL == archiveURL }
         }
     }
 
@@ -2992,7 +2992,7 @@ struct AppModelDependencyTests {
         model.presentScanPanel(.snapshot, from: nil)
 
         try await waitUntil("import preview presented") {
-            model.pendingImportPreview?.archiveURL == archiveURL
+            model.snapshots.importPreview?.archiveURL == archiveURL
         }
 
         let previewedURLs = await archiveService.previewedURLsSnapshot()
@@ -3001,7 +3001,7 @@ struct AppModelDependencyTests {
         #expect(importedURLsBeforeConfirm.isEmpty)
         #expect(model.scanState.snapshot == nil)
 
-        model.confirmImportPreview()
+        model.snapshots.confirmImport()
 
         try await waitUntil("imported snapshot restored") {
             model.scanState.snapshot?.id == importedSnapshot.id
@@ -3009,7 +3009,7 @@ struct AppModelDependencyTests {
 
         let importedURLs = await archiveService.importedURLsSnapshot()
         #expect(importedURLs == [archiveURL])
-        #expect(model.pendingImportPreview == nil)
+        #expect(model.snapshots.importPreview == nil)
         #expect(model.scanState.selectedTarget == importedSnapshot.target)
         #expect(model.scanState.completedScanSnapshot == nil)
         #expect(!(model.scanState.snapshotSource.allowsFileMutation))
@@ -3069,12 +3069,12 @@ struct AppModelDependencyTests {
 
         model.presentScanPanel(.snapshot, from: nil)
         try await waitUntil("import preview presented") {
-            model.pendingImportPreview?.archiveURL == archiveURL
+            model.snapshots.importPreview?.archiveURL == archiveURL
         }
 
         #expect(!(model.canImportScanSnapshot))
 
-        model.cancelImportPreview()
+        model.snapshots.cancelImport()
 
         #expect(model.canImportScanSnapshot)
     }
@@ -3144,10 +3144,10 @@ struct AppModelDependencyTests {
 
         model.presentScanPanel(.snapshot, from: nil)
         try await waitUntil("wide import preview presented") {
-            model.pendingImportPreview?.archiveURL == archiveURL
+            model.snapshots.importPreview?.archiveURL == archiveURL
         }
 
-        model.confirmImportPreview()
+        model.snapshots.confirmImport()
         try await waitUntil("wide imported snapshot restored") {
             model.scanState.snapshot?.id == importedSnapshot.id
         }
@@ -3188,17 +3188,11 @@ struct AppModelDependencyTests {
         let folder = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: folder) }
         let scanService = ControlledAppModelScanService()
-        let model = AppModel(dependencies: makeDependencies(scanService: scanService))
+        let savedSnapshots = TestSavedSnapshotPersistence()
+        let model = AppModel(dependencies: makeDependencies(savedSnapshots: savedSnapshots, scanService: scanService))
         model.snapshotAutosaveFolder = folder
         let first = makeComparisonSnapshot(rootPath: "/autosave", fileSize: 42)
         let second = makeComparisonSnapshot(rootPath: "/autosave", fileSize: 100)
-        var confirmedArchives: [URL] = []
-        let observer = model.$exportConfirmation.compactMap { $0?.archiveURL }.sink { url in
-            #expect(FileManager.default.fileExists(atPath: url.path))
-            confirmedArchives.append(url)
-        }
-        defer { observer.cancel() }
-
         model.startScan(first.target)
         try await waitUntil("full scan started") { scanService.requests.count == 1 }
         scanService.yield(.finished(first), scanIndex: 0)
@@ -3209,11 +3203,13 @@ struct AppModelDependencyTests {
         scanService.yield(.finished(second), scanIndex: 1)
         scanService.finish(scanIndex: 1)
 
-        try await waitUntil("both autosaves confirmed") { confirmedArchives.count == 2 }
+        try await waitUntil("both scans saved") { savedSnapshots.paths.count == 2 }
+        try await waitUntil("saving is confirmed") { model.snapshots.exportConfirmation != nil }
+        let archives = savedSnapshots.paths.map { URL(filePath: $0) }
         let archiveNames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        #expect(archiveNames.sorted() == confirmedArchives.map(\.lastPathComponent).sorted())
+        #expect(archiveNames.sorted() == archives.map(\.lastPathComponent).sorted())
         var sizes: [Int64] = []
-        for url in confirmedArchives {
+        for url in archives {
             let result = try await ScanArchiveService().importSnapshot(from: url)
             sizes.append(result.snapshot.root.allocatedSize)
         }
@@ -3263,7 +3259,7 @@ struct AppModelDependencyTests {
         let message = try #require(model.lastErrorMessage)
         #expect(message.contains(missingFolder.path))
         #expect(!message.contains(".tmp"))
-        #expect(model.exportConfirmation == nil)
+        #expect(model.snapshots.exportConfirmation == nil)
         #expect(model.scanState.snapshot?.id == snapshot.id)
         #expect(model.canExportCurrentScan)
     }
@@ -3309,13 +3305,13 @@ struct AppModelDependencyTests {
         #expect(!(requestedDefaultFileNames[0].hasSuffix(".radixscan")))
         #expect(model.lastErrorMessage == nil)
         try await waitUntil("export confirmation presented") {
-            model.exportConfirmation?.archiveURL == archiveURL
+            model.snapshots.exportConfirmation?.archiveURL == archiveURL
         }
 
-        model.revealExportedSnapshotInFinder()
+        model.snapshots.revealExportedSnapshotInFinder()
 
         #expect(recorder.revealedURLs == [archiveURL])
-        #expect(model.exportConfirmation == nil)
+        #expect(model.snapshots.exportConfirmation == nil)
     }
 
     @Test
@@ -3353,23 +3349,23 @@ struct AppModelDependencyTests {
         try await waitUntil("first export panel") {
             await firstPanel.isWaiting
         }
-        let firstPanelTask = try #require(model.exportPanelTask)
+        let firstPanelTask = try #require(model.snapshots.exportPanelTask)
         model.cleanup()
         model.exportCurrentScan()
         try await waitUntil("second export panel") {
             await secondPanel.isWaiting
         }
-        let secondPanelTask = try #require(model.exportPanelTask)
+        let secondPanelTask = try #require(model.snapshots.exportPanelTask)
 
         await firstPanel.resume(returning: staleURL)
         await firstPanelTask.value
-        #expect(model.isExportPanelPresented)
+        #expect(model.snapshots.isExportPanelPresented)
 
         model.cleanup()
         await secondPanel.resume(returning: currentURL)
         await secondPanelTask.value
 
-        #expect(!(model.isExportPanelPresented))
+        #expect(!(model.snapshots.isExportPanelPresented))
         let exportRequests = await archiveService.exportRequestsSnapshot()
         #expect(exportRequests.isEmpty)
     }
@@ -3400,7 +3396,7 @@ struct AppModelDependencyTests {
         }
 
         #expect(model.errorAlertTitle == "Export Failed")
-        #expect(model.exportConfirmation == nil)
+        #expect(model.snapshots.exportConfirmation == nil)
     }
 
     @Test
@@ -3427,7 +3423,7 @@ struct AppModelDependencyTests {
         model.exportCurrentScan()
 
         try await waitUntil("export operation visible") {
-            model.archiveOperation?.kind == .export
+            model.archiveWorkflow.operation?.kind == .export
         }
 
         #expect(!(model.canExportCurrentScan))
@@ -3440,7 +3436,7 @@ struct AppModelDependencyTests {
         await exportProbe.resume(returning: ())
 
         try await waitUntil("export operation cleared") {
-            model.archiveOperation == nil
+            model.archiveWorkflow.operation == nil
         }
     }
 
@@ -3470,7 +3466,7 @@ struct AppModelDependencyTests {
             await exportProbe.isWaiting
         }
 
-        model.cancelArchiveOperation()
+        model.archiveWorkflow.cancel()
         await exportProbe.resume(returning: ())
 
         try await waitUntil("export cancellation recorded") {
@@ -3494,7 +3490,7 @@ struct AppModelDependencyTests {
             await previewProbe.isWaiting
         }
 
-        model.cancelArchiveOperation()
+        model.archiveWorkflow.cancel()
         await previewProbe.resume(returning: ())
 
         try await waitUntil("preview cancellation recorded") {
@@ -3502,7 +3498,7 @@ struct AppModelDependencyTests {
         }
         let states = await archiveService.previewCancellationStatesSnapshot()
         #expect(states == [true])
-        #expect(model.pendingImportPreview == nil)
+        #expect(model.snapshots.importPreview == nil)
     }
 
     @Test
@@ -3526,7 +3522,7 @@ struct AppModelDependencyTests {
             await previewProbe.isWaiting
         }
 
-        model.cancelArchiveOperation()
+        model.archiveWorkflow.cancel()
         await previewProbe.resume(returning: ())
     }
 
@@ -3570,12 +3566,12 @@ struct AppModelDependencyTests {
         #expect(await archiveService.previewedURLsSnapshot().isEmpty)
         deletion.continuation.finish()
 
-        try await waitUntil("an archive preview appears after deletion") { model.pendingImportPreview != nil }
-        try #require(model.pendingImportPreview?.archiveURL == firstURL)
+        try await waitUntil("an archive preview appears after deletion") { model.snapshots.importPreview != nil }
+        try #require(model.snapshots.importPreview?.archiveURL == firstURL)
         #expect(await archiveService.previewedURLsSnapshot() == [firstURL])
-        model.cancelImportPreview()
+        model.snapshots.cancelImport()
 
-        try await waitUntil("the second archive preview appears") { model.pendingImportPreview?.archiveURL == secondURL }
+        try await waitUntil("the second archive preview appears") { model.snapshots.importPreview?.archiveURL == secondURL }
         #expect(await archiveService.previewedURLsSnapshot() == [firstURL, secondURL])
     }
 
@@ -3634,15 +3630,15 @@ struct AppModelDependencyTests {
 
         model.presentScanPanel(.snapshot, from: nil)
         try await waitUntil("import preview presented") {
-            model.pendingImportPreview?.archiveURL == archiveURL
+            model.snapshots.importPreview?.archiveURL == archiveURL
         }
 
-        model.confirmImportPreview()
+        model.snapshots.confirmImport()
         try await waitUntil("import request waiting") {
             await importProbe.isWaiting
         }
 
-        model.cancelArchiveOperation()
+        model.archiveWorkflow.cancel()
         await importProbe.resume(returning: ())
 
         try await waitUntil("import cancellation recorded") {
@@ -3714,9 +3710,9 @@ struct AppModelDependencyTests {
 
         model.presentScanPanel(.snapshot, from: nil)
         try await waitUntil("import preview presented") {
-            model.pendingImportPreview?.archiveURL == archiveURL
+            model.snapshots.importPreview?.archiveURL == archiveURL
         }
-        model.confirmImportPreview()
+        model.snapshots.confirmImport()
         try await waitUntil("import request waiting") {
             await importProbe.isWaiting
         }
@@ -4112,6 +4108,42 @@ struct AppModelDependencyTests {
         #expect(appChanged)
     }
 
+    /// Only the banner shows the progress of an export and where the snapshot was saved.
+    @Test
+    func testExportProgressLeavesAppWideObserversIdle() async throws {
+        let exportProbe = AsyncValueProbe<Void>()
+        var actions = AppSystemActions.inert
+        actions.fullDiskAccessStatus = { .notGranted }
+        actions.presentExportScanPanel = { _ in URL(filePath: "/tmp/progress.radixscan") }
+        let model = AppModel(dependencies: makeDependencies(
+            systemActions: actions, scanArchiveService: SpyScanArchiveService(exportWaitProbe: exportProbe)
+        ))
+        _ = installSelection(on: model)
+        try await waitUntil("disk access is known") { model.fullDiskAccessStatus != .unknown }
+        model.exportCurrentScan()
+        try await waitUntil("export runs") { await exportProbe.isWaiting }
+        try await waitUntil("the panel is closed") { !model.snapshots.isExportPanelPresented }
+
+        var appChanges = 0
+        let observer = model.objectWillChange.sink { appChanges += 1 }
+        defer { observer.cancel() }
+        let banner = ObservedChange { _ = model.archiveWorkflow.operation }
+        let button = ObservedChange { _ = model.canExportCurrentScan }
+        model.archiveWorkflow.updateCurrentOperation(message: "Halfway", progressFraction: 0.5)
+        #expect(banner.happened)
+        #expect(!button.happened)
+        #expect(appChanges == 0)
+
+        await exportProbe.resume(returning: ())
+        try await waitUntil("export is confirmed") { model.snapshots.exportConfirmation != nil }
+        try await waitUntil("export ends") { !model.archiveWorkflow.isRunning }
+        #expect(button.happened)
+        #expect(appChanges > 0)
+        let changesAtTheEnd = appChanges
+        model.snapshots.dismissExportConfirmation()
+        #expect(appChanges == changesAtTheEnd)
+    }
+
     /// The picker follows every change, and the buttons that open it only whether it is open.
     @Test
     func testViewsFollowOnlyTheComparisonStateTheyRead() async throws {
@@ -4279,7 +4311,7 @@ struct AppModelDependencyTests {
         #expect(!model.autosaveVolumesOnly)
         // The confirmation only shows for a moment, so look for the file.
         try await waitUntil("the open scan is saved") {
-            SavedSnapshotStore.snapshots(inFolder: folder).count == 1 && !model.isArchiveOperationInProgress
+            SavedSnapshotStore.snapshots(inFolder: folder).count == 1 && !model.archiveWorkflow.isRunning
         }
     }
 
@@ -4437,9 +4469,9 @@ struct AppModelDependencyTests {
         model.comparison.choose(.snapshotFile(at: fixture.urls[1]), as: .later)
 
         model.openScanSnapshotArchive(fixture.urls[2])
-        #expect(model.pendingImportPreview == nil)
+        #expect(model.snapshots.importPreview == nil)
         model.comparison.confirm()
-        try await waitUntil("the snapshot opens") { model.pendingImportPreview?.archiveURL == fixture.urls[2] }
+        try await waitUntil("the snapshot opens") { model.snapshots.importPreview?.archiveURL == fixture.urls[2] }
         #expect(model.comparison.result?.after.id == fixture.snapshots[1].id)
     }
 
@@ -4484,7 +4516,7 @@ struct AppModelDependencyTests {
 
         model.closeScanComparison()
         #expect(model.comparison.result == nil)
-        #expect(!model.isArchiveOperationInProgress)
+        #expect(!model.archiveWorkflow.isRunning)
         await imports.resume(returning: ())
         try await Task.sleep(for: .milliseconds(50))
         await imports.resume(returning: ())

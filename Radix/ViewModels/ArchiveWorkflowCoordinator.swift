@@ -1,5 +1,5 @@
-import Combine
 import Foundation
+import Observation
 
 enum ArchiveOperationKind: String, Equatable, Sendable {
     case export
@@ -17,14 +17,17 @@ struct ArchiveOperationState: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-final class ArchiveWorkflowCoordinator: ObservableObject {
-    @Published private(set) var operation: ArchiveOperationState?
+@Observable
+final class ArchiveWorkflowCoordinator {
+    private(set) var operation: ArchiveOperationState?
 
     private var generation: UUID?
-    private var operationTask: Task<Void, Never>?
-    private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var operationTask: Task<Void, Never>?
+    @ObservationIgnored private var progressTask: Task<Void, Never>?
 
-    var onBecameIdle: (() -> Void)?
+    /// Called when something starts or ends, but not for its progress.
+    @ObservationIgnored var onRunningChange: (() -> Void)?
+    @ObservationIgnored var onBecameIdle: (() -> Void)?
 
     var isRunning: Bool {
         generation != nil
@@ -59,6 +62,8 @@ final class ArchiveWorkflowCoordinator: ObservableObject {
                 progressFraction: nil
             )
         }
+
+        onRunningChange?()
 
         if let progressReporter {
             progressTask = Task { [weak self] in
@@ -110,6 +115,7 @@ final class ArchiveWorkflowCoordinator: ObservableObject {
     }
 
     private func cancel(notifyWhenIdle: Bool) {
+        let wasRunning = isRunning
         generation = nil
         operationTask?.cancel()
         operationTask = nil
@@ -117,6 +123,7 @@ final class ArchiveWorkflowCoordinator: ObservableObject {
         progressTask = nil
         operation = nil
         if notifyWhenIdle {
+            if wasRunning { onRunningChange?() }
             onBecameIdle?()
         }
     }
@@ -128,6 +135,7 @@ final class ArchiveWorkflowCoordinator: ObservableObject {
         progressTask?.cancel()
         progressTask = nil
         operation = nil
+        onRunningChange?()
         onBecameIdle?()
     }
 

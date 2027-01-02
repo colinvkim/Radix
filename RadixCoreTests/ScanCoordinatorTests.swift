@@ -2002,8 +2002,8 @@ struct ScanCoordinatorTests {
             model.scanState.snapshot?.target == parent
         }
         #expect(model.scanState.snapshot?.treeStore.node(id: marked.id) == nil)
-        try await waitUntil("corrected parent scan autosaved") { model.exportConfirmation != nil }
-        let url = try #require(model.exportConfirmation?.archiveURL)
+        try await waitUntil("corrected parent scan autosaved") { model.snapshots.exportConfirmation != nil }
+        let url = try #require(model.snapshots.exportConfirmation?.archiveURL)
         let saved = try await ScanArchiveService().importSnapshot(from: url).snapshot
         #expect(saved.target == parent)
         #expect(saved.treeStore.node(id: marked.id) == nil)
@@ -2099,7 +2099,7 @@ struct ScanCoordinatorTests {
         try await waitUntil("next scan starts") { service.requests.count > nextScan }
         service.yield(.finished(makeCoordinatorSnapshot(target: child)), scanIndex: nextScan)
         service.finish(scanIndex: nextScan)
-        try await waitUntil("snapshot saved") { model.exportConfirmation != nil }
+        try await waitUntil("snapshot saved") { model.snapshots.exportConfirmation != nil }
         let archives = try FileManager.default.contentsOfDirectory(at: fixture, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == ScanArchiveService.fileExtension }
         #expect(archives.count == 1)

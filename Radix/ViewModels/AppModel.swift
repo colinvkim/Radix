@@ -2,12 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-struct ExportConfirmationState: Identifiable, Equatable, Sendable {
-    let id: UUID
-    let archiveURL: URL
-    let title: String
-}
-
 struct DiscardPileSummary: Equatable, Sendable {
     let itemCount: Int
     let totalAllocatedSize: Int64
@@ -156,15 +150,14 @@ final class AppModel: ObservableObject {
         }
     }
     @Published private(set) var fullDiskAccessStatus: FullDiskAccessStatus
-    @Published private(set) var isExportPanelPresented = false
     @Published var lastErrorMessage: String? {
         didSet {
             synchronizeErrorPresentation()
         }
     }
-    @Published private(set) var exportConfirmation: ExportConfirmationState?
     let trashFlow = TrashFlowController()
     let comparison: ComparisonModel
+    let snapshots: SnapshotModel
     let workspaceTour = WorkspaceTourController()
     private let tourSession = WorkspaceTourSessionController(directoryRootURL: TourPracticeDirectory.defaultRootURL)
 
@@ -191,12 +184,6 @@ final class AppModel: ObservableObject {
         quickLookController.fileBrowser = model
         fileBrowser = model
         return model
-    }
-
-    @Published var pendingImportPreview: ScanArchivePreview? {
-        didSet {
-            synchronizeImportPreviewPresentation()
-        }
     }
 
     var pendingTrashSelection: PendingTrashSelection? {
@@ -233,7 +220,7 @@ final class AppModel: ObservableObject {
     private let scanCoordinator: ScanCoordinator
     private let sidebarModel: SidebarModel
     private let quickLookController: AppQuickLookController
-    private let archiveWorkflow: ArchiveWorkflowCoordinator
+    let archiveWorkflow = ArchiveWorkflowCoordinator()
     private let navigationModel = WorkspaceNavigationModel()
 
     lazy var fileDragController = FileDragController(
@@ -304,9 +291,6 @@ final class AppModel: ObservableObject {
         deferredWorkBoxes.values.compactMap(\.task)
     }
     private var deferredNavigationContextSnapshotID: UUID?
-    private(set) var exportPanelTask: Task<Void, Never>?
-    private var exportPanelRequestID: UUID?
-    private var exportConfirmationDismissTask: Task<Void, Never>?
     private var fullDiskAccessRefreshTask: Task<Void, Never>?
     private(set) var targetCapacityDescriptionsRefreshTask: Task<Void, Never>?
 
@@ -322,8 +306,10 @@ final class AppModel: ObservableObject {
             preferredSmartTargetIDs: dependencies.systemActions.preferredSmartTargetIDs
         )
         self.quickLookController = AppQuickLookController(systemActions: dependencies.systemActions)
-        self.archiveWorkflow = ArchiveWorkflowCoordinator()
         self.comparison = ComparisonModel(
+            dependencies: dependencies, scanCoordinator: scanCoordinator, archiveWorkflow: archiveWorkflow
+        )
+        self.snapshots = SnapshotModel(
             dependencies: dependencies, scanCoordinator: scanCoordinator, archiveWorkflow: archiveWorkflow
         )
         self.sidebarScanCacheController = SidebarScanCacheController(
@@ -388,9 +374,7 @@ final class AppModel: ObservableObject {
                 self?.objectWillChange.send()
             }
             .store(in: &cancellables)
-        archiveWorkflow.objectWillChange
-            .sink { [weak self] in self?.objectWillChange.send() }
-            .store(in: &cancellables)
+        archiveWorkflow.onRunningChange = { [weak self] in self?.objectWillChange.send() }
         archiveWorkflow.onBecameIdle = { [weak self] in
             self?.resumeDeferredArchiveImportIfPossible()
             self?.fileTransferReconciliation.resumeIfPossible()
@@ -410,12 +394,20 @@ final class AppModel: ObservableObject {
             self?.synchronizeComparisonSetupPresentation()
             self?.objectWillChange.send()
         }
-        comparison.onStart = { [weak self] in self?.dismissExportConfirmation() }
+        comparison.onStart = { [weak self] in self?.snapshots.dismissExportConfirmation() }
         comparison.onFinish = { [weak self] in
             self?.quickLookController.closePreview()
             self?.lastErrorMessage = nil
         }
         comparison.onError = { [weak self] in self?.presentError($0, title: $1) }
+        snapshots.onPresentationChange = { [weak self] in
+            self?.synchronizeImportPreviewPresentation()
+            self?.objectWillChange.send()
+        }
+        snapshots.onExportPanelClosed = { [weak self] in self?.resumeDeferredArchiveImportIfPossible() }
+        snapshots.onOpen = { [weak self] in self?.restoreImportedSnapshot($0) }
+        snapshots.onSuccess = { [weak self] in self?.lastErrorMessage = nil }
+        snapshots.onError = { [weak self] in self?.presentError($0, title: $1) }
         tourSession.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -458,16 +450,10 @@ final class AppModel: ObservableObject {
         fullDiskAccessRefreshTask = nil
         targetCapacityDescriptionsRefreshTask?.cancel()
         targetCapacityDescriptionsRefreshTask = nil
-        exportPanelTask?.cancel()
-        exportPanelTask = nil
-        exportPanelRequestID = nil
-        isExportPanelPresented = false
         presentationCoordinator.reset()
-        cancelArchiveOperation()
-        dismissExportConfirmation()
+        snapshots.stop()
         showsDiscardPileReview = false
         comparison.stop()
-        pendingImportPreview = nil
         scanCoordinator.stopScan()
         quickLookController.closePreview()
     }
@@ -524,7 +510,7 @@ final class AppModel: ObservableObject {
         automaticallyRefreshFocusedFolder && isWorkspaceActive && !isWorkspaceDragging && !showsOnboarding
             && !tourSession.isActive && comparison.result == nil
             && presentationCoordinator.activeDestination == nil
-            && !isArchiveOperationInProgress && !isExportPanelPresented && openScanPanelCount == 0
+            && !isArchiveOperationInProgress && !snapshots.isExportPanelPresented && openScanPanelCount == 0
             && deferredWorkBoxes[.scanStart] == nil && deferredWorkBoxes[.sidebarSelection] == nil
             && !fileDragController.isDragging
             && !trashFlow.isMovingFiles && quickLookController.session == nil
@@ -661,13 +647,7 @@ final class AppModel: ObservableObject {
         errorSource == .scan && scanCoordinator.phase == .failed
     }
 
-    var isArchiveOperationInProgress: Bool {
-        archiveWorkflow.isRunning
-    }
-
-    var archiveOperation: ArchiveOperationState? {
-        archiveWorkflow.operation
-    }
+    private var isArchiveOperationInProgress: Bool { archiveWorkflow.isRunning }
 
     func dismissOnboarding() {
         showsOnboarding = false
@@ -705,7 +685,7 @@ final class AppModel: ObservableObject {
     var canStartWorkspaceTour: Bool {
         !isReadOnlyMode && !workspaceTour.isActive && canUseWorkspaceCommands
             && !scanCoordinator.isForegroundScanOperationInProgress && scanCoordinator.expandingNodeID == nil
-            && !isArchiveOperationInProgress && !isExportPanelPresented
+            && !isArchiveOperationInProgress && !snapshots.isExportPanelPresented
             && !trashFlow.isMovingFiles
             && presentationCoordinator.activeSheet == nil && presentationCoordinator.activeDialog == nil
     }
@@ -752,7 +732,7 @@ final class AppModel: ObservableObject {
         case .discardPileReview:
             dismissDiscardPileReview()
         case .importPreview:
-            cancelImportPreview()
+            snapshots.cancelImport()
         case .comparisonSetup:
             comparison.cancelSetup()
         case nil:
@@ -781,8 +761,8 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeImportPreviewPresentation() {
-        if let pendingImportPreview {
-            presentationCoordinator.present(.sheet(.importPreview(pendingImportPreview.id)))
+        if let importPreview = snapshots.importPreview {
+            presentationCoordinator.present(.sheet(.importPreview(importPreview.id)))
         } else {
             dismissPresentation(.importPreview)
         }
@@ -920,16 +900,16 @@ final class AppModel: ObservableObject {
     var canExportCurrentScan: Bool {
         !tourSession.isActive && scanCoordinator.snapshot?.isComplete == true &&
             !scanCoordinator.isForegroundScanOperationInProgress &&
-            !isExportPanelPresented &&
+            !snapshots.isExportPanelPresented &&
             !isArchiveOperationInProgress && !trashFlow.isDeletingPermanently
     }
 
     private var canPresentScanSnapshotPanel: Bool {
         !tourSession.isActive && !scanCoordinator.isForegroundScanOperationInProgress &&
-            !isExportPanelPresented &&
+            !snapshots.isExportPanelPresented &&
             !isArchiveOperationInProgress && !trashFlow.isDeletingPermanently &&
             comparison.setupID == nil &&
-            pendingImportPreview == nil
+            snapshots.importPreview == nil
     }
 
     var canImportScanSnapshot: Bool {
@@ -950,54 +930,11 @@ final class AppModel: ObservableObject {
             scanCoordinator.snapshotSource.allowsFileMutation
     }
 
-    private var canConfirmImportPreview: Bool {
-        !scanCoordinator.isForegroundScanOperationInProgress &&
-            !isExportPanelPresented &&
-            !isArchiveOperationInProgress
-    }
-
     func exportCurrentScan() {
-        guard canExportCurrentScan,
-              let snapshot = scanCoordinator.snapshot else {
-            return
-        }
-
-        let defaultFileName = defaultExportFileName(for: snapshot)
-        let snapshotID = snapshot.id
-
-        exportPanelTask?.cancel()
-        let requestID = UUID()
-        exportPanelRequestID = requestID
-        isExportPanelPresented = true
+        guard canExportCurrentScan, let snapshot = scanCoordinator.snapshot else { return }
+        snapshots.export(snapshot)
         updateAutomaticFolderRefresh()
         preemptAutomaticFolderRefresh()
-        exportPanelTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                if self.exportPanelRequestID == requestID {
-                    self.isExportPanelPresented = false
-                    self.exportPanelTask = nil
-                    self.exportPanelRequestID = nil
-                    self.resumeDeferredArchiveImportIfPossible()
-                }
-            }
-
-            guard let destinationURL = await self.dependencies.systemActions.presentExportScanPanel(defaultFileName),
-                  !Task.isCancelled,
-                  self.exportPanelRequestID == requestID,
-                  self.scanCoordinator.snapshot?.id == snapshotID,
-                  self.canExportCurrentScanIgnoringPresentedPanel else {
-                return
-            }
-
-            self.startArchiveExport(snapshot: snapshot, destinationURL: destinationURL)
-        }
-    }
-
-    private var canExportCurrentScanIgnoringPresentedPanel: Bool {
-        scanCoordinator.snapshot?.isComplete == true &&
-            !scanCoordinator.isForegroundScanOperationInProgress &&
-            !isArchiveOperationInProgress
     }
 
     private func autosaves(_ snapshot: ScanSnapshot) -> Bool {
@@ -1007,87 +944,7 @@ final class AppModel: ObservableObject {
     private func autosaveSnapshot(_ snapshot: ScanSnapshot) {
         guard let folder = snapshotAutosaveFolder, autosaves(snapshot),
               snapshot.isComplete, !tourSession.isActive else { return }
-        let destination = folder.appendingPathComponent(defaultExportFileName(for: snapshot))
-            .appendingPathExtension(ScanArchiveService.fileExtension)
-        let service = dependencies.scanArchiveService
-        Task.detached(priority: .utility) { [weak self] in
-            do {
-                let result = try await service.export(snapshot: snapshot, to: destination, options: .init(keepBoth: true))
-                await self?.dependencies.savedSnapshots.record([result.archiveURL])
-                await self?.presentExportConfirmation(
-                    for: result.archiveURL,
-                    title: String(localized: "Snapshot Saved", comment: "Confirmation after a snapshot is saved automatically.")
-                )
-            } catch {
-                let failure = AppSystemActions.isExistingDirectoryURL(folder)
-                    ? error
-                    : FileActionError.snapshotFolderUnavailable(path: folder.path)
-                await self?.presentError(failure, title: String(localized: "Snapshot Autosave Failed", comment: "Alert title when a completed scan could not be saved automatically."))
-            }
-        }
-    }
-
-    private func startArchiveExport(snapshot: ScanSnapshot, destinationURL: URL) {
-        dismissExportConfirmation()
-        let progressReporter = ScanArchiveProgressReporter()
-        let archiveService = dependencies.scanArchiveService
-        let exportOptions = ScanArchiveExportOptions(
-            appVersion: Self.bundleShortVersion ?? "unknown",
-            progressReporter: progressReporter
-        )
-        archiveWorkflow.start(
-            kind: .export,
-            title: String(localized: "Exporting Snapshot", comment: "Progress banner title while exporting a scan snapshot."),
-            message: String(localized: "Preparing archive", comment: "Progress banner message while preparing an exported snapshot."),
-            progressReporter: progressReporter,
-            work: {
-                try await archiveService.export(
-                    snapshot: snapshot,
-                    to: destinationURL,
-                    options: exportOptions
-                )
-            },
-            onSuccess: { [weak self] result in
-                guard let self else { return }
-                lastErrorMessage = nil
-                dependencies.savedSnapshots.record([result.archiveURL])
-                presentExportConfirmation(for: result.archiveURL, title: String(localized: "Snapshot Exported"))
-            },
-            onFailure: { [weak self] error in
-                self?.presentError(error, title: String(localized: "Export Failed", comment: "Alert title shown when exporting a snapshot fails."))
-            },
-            onCleanup: {
-                progressReporter.finish()
-            }
-        )
-    }
-
-    func revealExportedSnapshotInFinder() {
-        guard let exportConfirmation else { return }
-        dependencies.systemActions.reveal([exportConfirmation.archiveURL])
-        dismissExportConfirmation()
-    }
-
-    func dismissExportConfirmation() {
-        exportConfirmationDismissTask?.cancel()
-        exportConfirmationDismissTask = nil
-        exportConfirmation = nil
-    }
-
-    private func presentExportConfirmation(for archiveURL: URL, title: String) {
-        dismissExportConfirmation()
-        let confirmation = ExportConfirmationState(id: UUID(), archiveURL: archiveURL, title: title)
-        exportConfirmation = confirmation
-        exportConfirmationDismissTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: .seconds(4))
-            } catch {
-                return
-            }
-            guard self?.exportConfirmation?.id == confirmation.id else { return }
-            self?.exportConfirmation = nil
-            self?.exportConfirmationDismissTask = nil
-        }
+        snapshots.autosave(snapshot, in: folder)
     }
 
     /// Handles a document-open event. Unlike an explicit in-app import command,
@@ -1106,14 +963,14 @@ final class AppModel: ObservableObject {
         }
 
         preemptAutomaticFolderRefresh()
-        previewImportScanSnapshot(from: sourceURL)
+        snapshots.readImportPreview(from: sourceURL)
     }
 
     private var importUnavailableMessage: String {
         if scanCoordinator.isForegroundScanOperationInProgress {
             return String(localized: "Stop the current scan before importing a snapshot.", comment: "Error shown when importing is attempted during a scan.")
         }
-        if isExportPanelPresented {
+        if snapshots.isExportPanelPresented {
             return String(localized: "Finish choosing an export location before importing a snapshot.", comment: "Error shown when importing is attempted while the export panel is open.")
         }
         if isArchiveOperationInProgress {
@@ -1122,7 +979,7 @@ final class AppModel: ObservableObject {
         if comparison.setupID != nil {
             return String(localized: "Finish or cancel the current comparison setup before importing a snapshot.", comment: "Error shown when importing is attempted during comparison setup.")
         }
-        if pendingImportPreview != nil {
+        if snapshots.importPreview != nil {
             return String(localized: "Finish or cancel the current import preview before importing another snapshot.", comment: "Error shown when a second import is attempted during import preview.")
         }
         return String(localized: "Radix cannot import a snapshot right now.", comment: "Fallback error shown when importing is unavailable.")
@@ -1132,7 +989,7 @@ final class AppModel: ObservableObject {
         if scanCoordinator.isForegroundScanOperationInProgress {
             return String(localized: "Stop the current scan before comparing snapshots.", comment: "Error shown when comparison is attempted during a scan.")
         }
-        if isExportPanelPresented {
+        if snapshots.isExportPanelPresented {
             return String(localized: "Finish choosing an export location before comparing snapshots.", comment: "Error shown when comparison is attempted while the export panel is open.")
         }
         if isArchiveOperationInProgress {
@@ -1141,7 +998,7 @@ final class AppModel: ObservableObject {
         if comparison.setupID != nil {
             return String(localized: "Finish or cancel the current comparison setup before comparing snapshots.", comment: "Error shown when comparison is attempted during comparison setup.")
         }
-        if pendingImportPreview != nil {
+        if snapshots.importPreview != nil {
             return String(localized: "Finish or cancel the current import preview before comparing snapshots.", comment: "Error shown when comparison is attempted during import preview.")
         }
         return String(localized: "Radix cannot compare snapshots right now.", comment: "Fallback error shown when comparison is unavailable.")
@@ -1158,7 +1015,7 @@ final class AppModel: ObservableObject {
 
     func closeScanComparison() {
         // Another comparison that is still being read would open later.
-        if archiveWorkflow.operation?.kind == .compare { cancelArchiveOperation() }
+        if archiveWorkflow.operation?.kind == .compare { archiveWorkflow.cancel() }
         comparison.close()
     }
 
@@ -1209,85 +1066,6 @@ final class AppModel: ObservableObject {
         autosaveSnapshot(snapshot)
     }
 
-    func confirmImportPreview() {
-        guard canConfirmImportPreview,
-              let preview = pendingImportPreview else {
-            return
-        }
-
-        importApprovedScanSnapshot(from: preview.archiveURL)
-        pendingImportPreview = nil
-    }
-
-    func cancelImportPreview() {
-        cancelArchiveOperation()
-        pendingImportPreview = nil
-    }
-
-    func cancelArchiveOperation() {
-        archiveWorkflow.cancel()
-    }
-
-    private func previewImportScanSnapshot(from sourceURL: URL) {
-        pendingImportPreview = nil
-        dismissExportConfirmation()
-        let archiveService = dependencies.scanArchiveService
-        archiveWorkflow.start(
-            kind: .importPreview,
-            title: String(localized: "Reading Snapshot", comment: "Progress banner title while reading an imported snapshot."),
-            message: String(localized: "Reading manifest", comment: "Progress banner message while reading an imported snapshot manifest."),
-            work: {
-                try await archiveService.previewSnapshot(from: sourceURL)
-            },
-            onSuccess: { [weak self] preview in
-                self?.pendingImportPreview = preview
-                self?.lastErrorMessage = nil
-            },
-            onFailure: { [weak self] error in
-                self?.presentError(error)
-            }
-        )
-    }
-
-    private func importApprovedScanSnapshot(from sourceURL: URL) {
-        dismissExportConfirmation()
-        let progressReporter = ScanArchiveProgressReporter()
-        let archiveService = dependencies.scanArchiveService
-        archiveWorkflow.start(
-            kind: .import,
-            title: String(localized: "Importing Snapshot", comment: "Progress banner title while importing a scan snapshot."),
-            message: String(localized: "Reading archive", comment: "Progress banner message while reading an imported archive."),
-            progressReporter: progressReporter,
-            work: {
-                try await archiveService.importSnapshot(
-                    from: sourceURL,
-                    progressReporter: progressReporter
-                )
-            },
-            onSuccess: { [weak self] result in
-                guard let self else { return }
-                progressReporter.report(ScanArchiveProgress(
-                    phase: .openingSnapshot,
-                    message: String(localized: "Opening snapshot", comment: "Progress message while opening an imported snapshot." )
-                ))
-                archiveWorkflow.updateCurrentOperation(
-                    message: String(localized: "Opening snapshot", comment: "Progress message while opening an imported snapshot."),
-                    progressFraction: nil
-                )
-                try await Task.sleep(for: .milliseconds(1))
-                restoreImportedSnapshot(result.snapshot)
-                dependencies.savedSnapshots.record([sourceURL])
-                lastErrorMessage = nil
-            },
-            onFailure: { [weak self] error in
-                self?.presentError(error)
-            },
-            onCleanup: {
-                progressReporter.finish()
-            }
-        )
-    }
-
     private enum ScanStartIntent: Sendable {
         case scan
         case rescan
@@ -1299,7 +1077,7 @@ final class AppModel: ObservableObject {
     }
 
     private func scheduleScanStart(_ target: ScanTarget, intent: ScanStartIntent) {
-        cancelArchiveOperation()
+        archiveWorkflow.cancel()
         cancelDeferrals(.scanStart, .sidebarSelection, .navigationContext)
         trashFlow.cancelPostTrashSnapshotRemoval()
         sidebarScanCacheController.cancelPendingSidebarTargetRestore()
@@ -1376,7 +1154,7 @@ final class AppModel: ObservableObject {
 
     private func startScanNow(_ target: ScanTarget, intent: ScanStartIntent) {
         deferredCleanupRescan = nil
-        cancelArchiveOperation()
+        archiveWorkflow.cancel()
         let options = scanOptions(for: target)
         let baseline: ScanSnapshot?
         switch intent {
@@ -1527,7 +1305,7 @@ final class AppModel: ObservableObject {
     var canGoToPath: Bool {
         scanCoordinator.snapshot != nil && canUseWorkspaceCommands && !tourSession.isActive
             && !workspaceTour.isActive && !scanCoordinator.isForegroundScanOperationInProgress
-            && !isArchiveOperationInProgress && !isExportPanelPresented
+            && !isArchiveOperationInProgress && !snapshots.isExportPanelPresented
             && presentationCoordinator.activeDestination == nil
     }
 
@@ -2108,7 +1886,7 @@ final class AppModel: ObservableObject {
         case .directMove, .discardPile(.moveToTrash, _):
             performConfirmedTrashMove(selection.nodes, discardPileBatch: selection.discardPileBatch)
         case .discardPile(.deletePermanently, let batch):
-            guard !workspaceTour.isActive, !isArchiveOperationInProgress, !isExportPanelPresented else {
+            guard !workspaceTour.isActive, !isArchiveOperationInProgress, !snapshots.isExportPanelPresented else {
                 presentError(FileActionError.unsupported)
                 return
             }
@@ -2706,7 +2484,7 @@ final class AppModel: ObservableObject {
         comparison.close()
         navigationModel.reset()
         comparison.cancelSetup()
-        pendingImportPreview = nil
+        snapshots.closeImportPreview()
         pendingTrashSelection = nil
         pendingCloudFileAction = nil
         trashFlow.clearOptimisticTrashVisibility()
@@ -2956,28 +2734,6 @@ final class AppModel: ObservableObject {
         guard !tourSession.isActive, lastPersistedScanPreferences != preferences else { return }
         dependencies.preferences.saveScanPreferences(preferences)
         lastPersistedScanPreferences = preferences
-    }
-
-    private func defaultExportFileName(for snapshot: ScanSnapshot) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
-        let dateText = formatter.string(from: snapshot.finishedAt ?? Date())
-        let targetName = sanitizedFileName(snapshot.target.displayName)
-        return "\(targetName) \(dateText)"
-    }
-
-    private func sanitizedFileName(_ name: String) -> String {
-        let invalidCharacters = CharacterSet(charactersIn: "/:")
-            .union(.newlines)
-            .union(.controlCharacters)
-        let components = name.components(separatedBy: invalidCharacters)
-        let sanitizedName = components.joined(separator: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-        // The temporary archive also appends a UUID to the timestamped filename.
-        guard !sanitizedName.isEmpty, sanitizedName.utf8.count <= 175 else {
-            return String(localized: "Radix Scan", comment: "Fallback filename for an exported scan.")
-        }
-        return sanitizedName.hasPrefix(".") ? "Radix \(sanitizedName)" : sanitizedName
     }
 
     static let bundleShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
