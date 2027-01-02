@@ -57,6 +57,32 @@ struct ArchiveWorkflowCoordinatorTests {
     }
 }
 
+extension ArchiveWorkflowCoordinatorTests {
+    @Test
+    func testRunningChangeIsAnnouncedButNotProgress() async throws {
+        let probe = ControlledArchiveWorkProbe()
+        let coordinator = ArchiveWorkflowCoordinator()
+        var states: [Bool] = []
+        coordinator.onRunningChange = { states.append(coordinator.isRunning) }
+
+        for id in 0..<2 {
+            coordinator.start(
+                kind: .export, work: { try await probe.value(for: id) }, onSuccess: { _ in }, onFailure: { _ in }
+            )
+            try await probe.waitForIssuedRequestCount(id + 1)
+            coordinator.updateCurrentOperation(message: "Halfway", progressFraction: 0.5)
+            if id == 0 {
+                try #require(await probe.complete(id: id, with: .success(0)))
+                try await waitUntil("work ends") { !coordinator.isRunning }
+            } else {
+                coordinator.cancel()
+            }
+        }
+        #expect(states == [true, false, true, false])
+        await probe.cancelAll()
+    }
+}
+
 private enum TestArchiveWorkflowError: LocalizedError {
     case failed
 

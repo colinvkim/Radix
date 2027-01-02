@@ -3204,8 +3204,10 @@ struct AppModelDependencyTests {
         scanService.finish(scanIndex: 1)
 
         try await waitUntil("both scans saved") { savedSnapshots.paths.count == 2 }
-        try await waitUntil("saving is confirmed") { model.snapshots.exportConfirmation != nil }
         let archives = savedSnapshots.paths.map { URL(filePath: $0) }
+        try await waitUntil("saving is confirmed") {
+            archives.contains { $0.path == model.snapshots.exportConfirmation?.archiveURL.path }
+        }
         let archiveNames = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         #expect(archiveNames.sorted() == archives.map(\.lastPathComponent).sorted())
         var sizes: [Int64] = []
@@ -3214,6 +3216,24 @@ struct AppModelDependencyTests {
             sizes.append(result.snapshot.root.allocatedSize)
         }
         #expect(sizes.sorted() == [42, 100])
+    }
+
+    @Test
+    func testOldConfirmationDoesNotDismissANewerOne() async throws {
+        let model = AppModel(dependencies: makeDependencies(scanArchiveService: SpyScanArchiveService()))
+        let waits = [AsyncValueProbe<Void>(), AsyncValueProbe<Void>()]
+        let scan = makeComparisonSnapshot(rootPath: "/autosave", fileSize: 42)
+        for (index, wait) in waits.enumerated() {
+            model.snapshots.waitToDismissConfirmation = { await wait.wait() }
+            model.snapshots.autosave(scan, in: URL(filePath: "/tmp/\(index)"))
+            try await waitUntil("confirmation is shown") { await wait.isWaiting }
+        }
+
+        await waits[0].resume(returning: ())
+        for _ in 0..<20 { await Task.yield() }
+        #expect(model.snapshots.exportConfirmation?.archiveURL.deletingLastPathComponent().path == "/tmp/1")
+        await waits[1].resume(returning: ())
+        try await waitUntil("confirmation goes away") { model.snapshots.exportConfirmation == nil }
     }
 
     @Test

@@ -19,6 +19,7 @@ final class SnapshotModel {
     @ObservationIgnored private(set) var exportPanelTask: Task<Void, Never>?
     @ObservationIgnored private var exportPanelRequestID: UUID?
     @ObservationIgnored private var confirmationDismissTask: Task<Void, Never>?
+    @ObservationIgnored var waitToDismissConfirmation: () async -> Void = { try? await Task.sleep(for: .seconds(4)) }
 
     /// The export panel or the import preview opened or closed.
     @ObservationIgnored var onPresentationChange: (() -> Void)?
@@ -165,8 +166,10 @@ final class SnapshotModel {
     private func confirmExport(to archiveURL: URL, title: String) {
         dismissExportConfirmation()
         exportConfirmation = ExportConfirmation(archiveURL: archiveURL, title: title)
-        confirmationDismissTask = Task { [weak self] in
-            guard (try? await Task.sleep(for: .seconds(4))) != nil else { return }
+        confirmationDismissTask = Task { [weak self, waitToDismissConfirmation] in
+            await waitToDismissConfirmation()
+            // The wait can be over just before a newer confirmation cancels this.
+            guard !Task.isCancelled else { return }
             self?.dismissExportConfirmation()
         }
     }
