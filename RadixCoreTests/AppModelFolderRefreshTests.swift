@@ -269,7 +269,7 @@ struct AppModelFolderRefreshTests {
         try await waitForFolderRefresh("export panel opens during background refresh") {
             panel.requests == 1
         }
-        #expect(model.isExportPanelPresented)
+        #expect(model.snapshots.isExportPanelPresented)
         #expect(!model.scanState.isScanOperationInProgress)
         try await waitForRetiredFolderRefresh(pending.task)
         #expect(pending.task.isCancelled)
@@ -278,7 +278,7 @@ struct AppModelFolderRefreshTests {
         #expect(model.navigation.focusedNodeID == fixture.downloads.id)
         #expect(model.scanState.scanErrorMessage == nil)
         panel.finish(with: nil)
-        try await waitForFolderRefresh("export panel cancelled") { !model.isExportPanelPresented }
+        try await waitForFolderRefresh("export panel cancelled") { !model.snapshots.isExportPanelPresented }
         #expect(harness.scanner.requests.count == 1)
     }
 

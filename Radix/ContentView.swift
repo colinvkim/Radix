@@ -6,7 +6,6 @@ struct ContentView: View {
     @State private var titleSpace = WorkspaceTitleSpace()
     @State private var scanPanelSource = WindowAnchor.Source()
     @EnvironmentObject private var appModel: AppModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var splitViewVisibility: NavigationSplitViewVisibility = .all
@@ -143,39 +142,8 @@ struct ContentView: View {
             updateInspectorPresentation(hasSnapshot: appModel.scanState.snapshot != nil)
         }
         .overlay(alignment: .top) {
-            if let archiveOperation = appModel.archiveOperation {
-                ArchiveOperationBanner(
-                    operation: archiveOperation,
-                    onCancel: {
-                        appModel.cancelArchiveOperation()
-                    }
-                )
-                .padding(.top, 12)
-                .padding(.horizontal, 16)
-                .topBannerTransition()
-            } else if let confirmation = appModel.exportConfirmation {
-                ExportConfirmationBanner(
-                    title: confirmation.title,
-                    onReveal: {
-                        appModel.revealExportedSnapshotInFinder()
-                    },
-                    onDismiss: {
-                        appModel.dismissExportConfirmation()
-                    }
-                )
-                .padding(.top, 12)
-                .padding(.horizontal, 16)
-                .topBannerTransition()
-            }
+            SnapshotBanners(workflow: appModel.archiveWorkflow, snapshots: appModel.snapshots)
         }
-        .animation(
-            TopBannerPresentation.animation(reduceMotion: reduceMotion),
-            value: appModel.archiveOperation?.id
-        )
-        .animation(
-            TopBannerPresentation.animation(reduceMotion: reduceMotion),
-            value: appModel.exportConfirmation?.id
-        )
         .sheet(item: activeSheetBinding) { sheet in
             switch sheet {
             case .goToPath(let request):
@@ -224,14 +192,14 @@ struct ContentView: View {
                 )
                 .environmentObject(appModel.workspaceTour)
             case .importPreview:
-                if let preview = appModel.pendingImportPreview {
+                if let preview = appModel.snapshots.importPreview {
                     ImportSnapshotPreviewSheet(
                         preview: preview,
                         onCancel: {
-                            appModel.cancelImportPreview()
+                            appModel.snapshots.cancelImport()
                         },
                         onImport: {
-                            appModel.confirmImportPreview()
+                            appModel.snapshots.confirmImport()
                         }
                     )
                 }
@@ -342,93 +310,6 @@ struct ContentView: View {
             }
         }
         .environment(\.isReadOnlyMode, appModel.isReadOnlyMode)
-    }
-}
-
-private struct ArchiveOperationBanner: View {
-    let operation: ArchiveOperationState
-    let onCancel: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 12) {
-            progressView
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(operation.title)
-                    .font(.subheadline.weight(.semibold))
-                messageText
-            }
-            .lineLimit(1)
-            .frame(width: 280, alignment: .leading)
-
-            Button {
-                onCancel()
-            } label: {
-                Label("Cancel", systemImage: "xmark.circle.fill")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Cancel")
-        }
-        .topBannerSurface()
-    }
-
-    private var messageText: some View {
-        Text(operation.message)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .overlay {
-                if !reduceMotion {
-                    ShimmeringTextHighlight(
-                        text: operation.message,
-                        font: .caption
-                    )
-                }
-            }
-    }
-
-    @ViewBuilder
-    private var progressView: some View {
-        if let progressFraction = operation.progressFraction {
-            ProgressView(value: progressFraction, total: 1)
-                .frame(width: 96)
-        } else {
-            ProgressView()
-                .controlSize(.small)
-        }
-    }
-}
-
-private struct ExportConfirmationBanner: View {
-    let title: String
-    let onReveal: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-
-            Button("Show in Finder") {
-                onReveal()
-            }
-            .buttonStyle(.borderless)
-
-            Button {
-                onDismiss()
-            } label: {
-                Label("Dismiss", systemImage: "xmark.circle.fill")
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .help("Dismiss")
-        }
-        .topBannerSurface()
     }
 }
 
