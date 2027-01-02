@@ -78,8 +78,6 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    typealias PendingTrashSelection = TrashFlowController.PendingTrashSelection
-    typealias PendingCloudFileAction = TrashFlowController.PendingCloudFileAction
 
     private enum NavigationAction: Sendable {
         case select(FileNodeRecord.ID?)
@@ -138,6 +136,7 @@ final class AppModel: ObservableObject {
         }
     }
     let discardPile = DiscardPileModel()
+    let cleanupConfirmation: CleanupConfirmationModel
     let trashFlow = TrashFlowController()
     let comparison: ComparisonModel
     let snapshots: SnapshotModel
@@ -155,7 +154,9 @@ final class AppModel: ObservableObject {
         guard canChangeReadOnlyMode, isEnabled != isReadOnlyMode,
               trashFlow.setReadOnlyMode(isEnabled) else { return }
         if isEnabled {
-            cancelDiscardPilePreparation()
+            cleanupConfirmation.cancelSelection()
+            cleanupConfirmation.cancelCloudWarning()
+            cleanupConfirmation.cancelPreparation()
         }
         dependencies.preferences.saveReadOnlyMode(isEnabled)
     }
@@ -168,23 +169,6 @@ final class AppModel: ObservableObject {
         fileBrowser = model
         return model
     }
-
-    var pendingTrashSelection: PendingTrashSelection? {
-        get { trashFlow.pendingTrashSelection }
-        set { trashFlow.pendingTrashSelection = newValue }
-    }
-
-    var pendingDiscardPileCleanup: PendingTrashSelection? {
-        guard let selection = pendingTrashSelection, selection.discardPileBatch != nil else { return nil }
-        return selection
-    }
-
-    private(set) var pendingCloudFileAction: PendingCloudFileAction? {
-        get { trashFlow.pendingCloudFileAction }
-        set { trashFlow.pendingCloudFileAction = newValue }
-    }
-
-    private var discardPilePreparation: (id: UUID, task: Task<PendingTrashSelection, Error>)?
 
     private var optimisticTrashVisibility: TrashFlowController.OptimisticTrashVisibilityState {
         trashFlow.optimisticTrashVisibility
@@ -283,6 +267,7 @@ final class AppModel: ObservableObject {
             preferredSmartTargetIDs: dependencies.systemActions.preferredSmartTargetIDs
         )
         self.quickLookController = AppQuickLookController(systemActions: dependencies.systemActions)
+        cleanupConfirmation = CleanupConfirmationModel(systemActions: dependencies.systemActions)
         self.comparison = ComparisonModel(
             dependencies: dependencies, scanCoordinator: scanCoordinator, archiveWorkflow: archiveWorkflow
         )
@@ -358,11 +343,17 @@ final class AppModel: ObservableObject {
         }
         trashFlow.onChange = { [weak self] in
             guard let self else { return }
+            self.objectWillChange.send()
+            self.fileTransferReconciliation.resumeIfPossible()
+        }
+        cleanupConfirmation.onChange = { [weak self] in
+            guard let self else { return }
             self.synchronizeTrashConfirmationPresentation()
             self.synchronizeCloudFileConfirmationPresentation()
             self.objectWillChange.send()
             self.fileTransferReconciliation.resumeIfPossible()
         }
+        cleanupConfirmation.onPreparingChange = { [weak self] in self?.objectWillChange.send() }
         discardPile.onChange = { [weak self] in self?.objectWillChange.send() }
         comparison.onPresentationChange = { [weak self] in
             self?.synchronizeComparisonSetupPresentation()
@@ -409,7 +400,7 @@ final class AppModel: ObservableObject {
 
     func cleanup() {
         deferredCleanupRescan = nil
-        cancelDiscardPilePreparation()
+        cleanupConfirmation.cancelPreparation()
         fileTransferReconciliation.cleanup()
         folderRefreshController?.update(snapshot: nil, focusedNodeID: nil, canRefresh: false)
         folderRefreshController = nil
@@ -433,7 +424,7 @@ final class AppModel: ObservableObject {
     }
 
     func suspendMainWindowActivity() {
-        cancelDiscardPilePreparation()
+        cleanupConfirmation.cancelPreparation()
         fileTransferReconciliation.suspend()
         isWorkspaceActive = false
         updateAutomaticFolderRefresh()
@@ -561,11 +552,9 @@ final class AppModel: ObservableObject {
         sidebarModel
     }
 
-    var isPreparingDiscardPileTrash: Bool { discardPilePreparation != nil }
-
     var canMoveDiscardPileToTrash: Bool {
         !discardPile.isEmpty && !isReadOnlyMode && scanCoordinator.snapshotSource.allowsFileMutation
-            && canUseWorkspaceCommands && !trashFlow.isMovingFiles && !isPreparingDiscardPileTrash
+            && canUseWorkspaceCommands && !trashFlow.isMovingFiles && !cleanupConfirmation.isPreparing
     }
 
     var movingToTrashRootNodeIDs: Set<FileNodeRecord.ID> {
@@ -661,8 +650,8 @@ final class AppModel: ObservableObject {
         cancelAllDeferredWork()
         trashFlow.cancelConfirmedTrashMoves()
         trashFlow.cancelPostTrashSnapshotRemoval()
-        pendingTrashSelection = nil
-        pendingCloudFileAction = nil
+        cleanupConfirmation.cancelSelection()
+        cleanupConfirmation.cancelCloudWarning()
         showsDiscardPileReview = false
         trashFlow.clearOptimisticTrashVisibility()
         quickLookController.closePreview()
@@ -680,9 +669,9 @@ final class AppModel: ObservableObject {
     }
 
     func dismissDiscardPileReview() {
-        cancelDiscardPilePreparation()
-        if pendingDiscardPileCleanup != nil {
-            cancelPendingTrash()
+        cleanupConfirmation.cancelPreparation()
+        if cleanupConfirmation.discardPileSelection != nil {
+            cleanupConfirmation.cancelSelection()
         }
         guard showsDiscardPileReview else { return }
         workspaceTour.reviewClosed()
@@ -751,7 +740,7 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeTrashConfirmationPresentation() {
-        if let selection = pendingTrashSelection, selection.discardPileBatch == nil {
+        if let selection = cleanupConfirmation.selection, selection.discardPileBatch == nil {
             presentationCoordinator.present(.dialog(.trashConfirmation))
         } else {
             dismissPresentation(.trashConfirmation)
@@ -759,7 +748,7 @@ final class AppModel: ObservableObject {
     }
 
     private func synchronizeCloudFileConfirmationPresentation() {
-        if pendingCloudFileAction != nil {
+        if cleanupConfirmation.cloudWarning != nil {
             presentationCoordinator.present(.dialog(.cloudFileConfirmation))
         } else {
             dismissPresentation(.cloudFileConfirmation)
@@ -767,7 +756,7 @@ final class AppModel: ObservableObject {
     }
 
     private var canStartDeferredArchiveImport: Bool {
-        canImportScanSnapshot && pendingTrashSelection == nil && pendingCloudFileAction == nil
+        canImportScanSnapshot && cleanupConfirmation.selection == nil && cleanupConfirmation.cloudWarning == nil
     }
 
     private func dismissPresentation(_ kind: AppPresentationCoordinator.DestinationKind) {
@@ -1599,8 +1588,9 @@ final class AppModel: ObservableObject {
     }
 
     private func requestTrashMove(for nodes: [FileNodeRecord]) throws {
-        try trashFlow.stageTrashRequest(
-            for: nodes,
+        guard !isReadOnlyMode else { throw FileActionError.readOnlyMode }
+        try cleanupConfirmation.requestTrashMove(
+            of: nodes,
             activeTarget: scanCoordinator.selectedTarget,
             trashSafetyPolicy: scanCoordinator.trashSafetyPolicy,
             fileTreeStore: scanCoordinator.fileTreeStore
@@ -1660,7 +1650,7 @@ final class AppModel: ObservableObject {
             scanCoordinator.snapshotSource.allowsFileMutation &&
             !scanCoordinator.isForegroundScanOperationInProgress && scanCoordinator.expandingNodeID == nil &&
             !isArchiveOperationInProgress && !trashFlow.isMovingFiles &&
-            pendingTrashSelection == nil && pendingCloudFileAction == nil &&
+            cleanupConfirmation.selection == nil && cleanupConfirmation.cloudWarning == nil &&
             canUseWorkspaceCommands
     }
 
@@ -1685,7 +1675,7 @@ final class AppModel: ObservableObject {
     }
 
     func requestDiscardPileCleanup(_ action: TrashFlowController.DiscardPileCleanupAction) async {
-        guard !isPreparingDiscardPileTrash, action != .deletePermanently || !workspaceTour.isActive else {
+        guard !cleanupConfirmation.isPreparing, action != .deletePermanently || !workspaceTour.isActive else {
             return
         }
         do {
@@ -1693,37 +1683,13 @@ final class AppModel: ObservableObject {
             guard canUseWorkspaceCommands, !trashFlow.isMovingFiles else { throw FileActionError.unsupported }
 
             let pile = discardPile.state
-            let marks = pile.marks
-            let policy = scanCoordinator.trashSafetyPolicy
-            let verifyIdentity = dependencies.systemActions.verifyTrashIdentity
-            let inspectContents = dependencies.systemActions.inspectContents
-            let id = UUID()
-            let task = Task.detached(priority: .userInitiated) {
-                try TrashFlowController.prepareDiscardPileTrashRequest(
-                    marks: marks, action: action, trashSafetyPolicy: policy,
-                    verifyIdentity: verifyIdentity, inspectContents: inspectContents
-                )
+            try await cleanupConfirmation.prepare(
+                marks: pile.marks, action: action, trashSafetyPolicy: scanCoordinator.trashSafetyPolicy
+            ) {
+                guard discardPile.state == pile, canUseWorkspaceCommands, !trashFlow.isMovingFiles else { return false }
+                try validateSnapshotAllowsMutation()
+                return true
             }
-            discardPilePreparation = (id, task)
-            objectWillChange.send()
-            defer {
-                if discardPilePreparation?.id == id {
-                    discardPilePreparation = nil
-                    objectWillChange.send()
-                }
-            }
-
-            let selection = try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
-            }
-            guard !Task.isCancelled, discardPilePreparation?.id == id,
-                  discardPile.state == pile,
-                  canUseWorkspaceCommands, !trashFlow.isMovingFiles,
-                  pendingTrashSelection == nil, pendingCloudFileAction == nil else { return }
-            try validateSnapshotAllowsMutation()
-            pendingTrashSelection = selection
         } catch is CancellationError {
             return
         } catch {
@@ -1731,19 +1697,12 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func cancelDiscardPilePreparation() {
-        guard let preparation = discardPilePreparation else { return }
-        preparation.task.cancel()
-        discardPilePreparation = nil
-        objectWillChange.send()
-    }
-
     func confirmPendingCleanup(_ expectedAction: TrashFlowController.DiscardPileCleanupAction) {
-        guard let selection = pendingTrashSelection, selection.action == expectedAction,
+        guard let selection = cleanupConfirmation.selection, selection.action == expectedAction,
               !selection.nodes.isEmpty else { return }
         let isDiscardPileCleanup = selection.discardPileBatch != nil
         defer {
-            pendingTrashSelection = nil
+            cleanupConfirmation.cancelSelection()
             if isDiscardPileCleanup { dismissDiscardPileReview() }
         }
 
@@ -1754,13 +1713,9 @@ final class AppModel: ObservableObject {
             }
 
             let resolvedURLs = selection.discardPileBatch?.resolvedURLsByOperationID ?? [:]
-            if let cloudImpact = cloudStorageImpact(of: selection.nodes, and: resolvedURLs.values) {
-                pendingCloudFileAction = PendingCloudFileAction(
-                    request: .cleanup(selection),
-                    cloudImpact: cloudImpact
-                )
-                return
-            }
+            guard !cleanupConfirmation.warnAboutCloudStorage(
+                for: .cleanup(selection), nodes: selection.nodes, and: resolvedURLs.values
+            ) else { return }
 
             performConfirmedCleanup(selection)
         } catch {
@@ -1769,8 +1724,8 @@ final class AppModel: ObservableObject {
     }
 
     func confirmPendingCloudFileAction() {
-        guard let action = pendingCloudFileAction else { return }
-        defer { pendingCloudFileAction = nil }
+        guard let action = cleanupConfirmation.cloudWarning else { return }
+        defer { cleanupConfirmation.cancelCloudWarning() }
 
         do {
             switch action.request {
@@ -1779,7 +1734,7 @@ final class AppModel: ObservableObject {
             case .cleanup(let selection):
                 if selection.discardPileBatch == nil {
                     let nodes = try validatedNodesForMutation(selection.nodes)
-                    performConfirmedCleanup(PendingTrashSelection(nodes: nodes))
+                    performConfirmedCleanup(.init(nodes: nodes))
                 } else {
                     try validateSnapshotAllowsMutation()
                     performConfirmedCleanup(selection)
@@ -1788,10 +1743,6 @@ final class AppModel: ObservableObject {
         } catch {
             presentError(error)
         }
-    }
-
-    func cancelPendingCloudFileAction() {
-        pendingCloudFileAction = nil
     }
 
     private func addDiscardPileNodes(
@@ -1804,14 +1755,9 @@ final class AppModel: ObservableObject {
         }
         let nodes = topLevelTrashNodes(from: requestedNodes)
         let (updatedPile, addedNodeIDs, newNodeIDs) = discardPile.adding(nodes, in: snapshot)
-        if !cloudWarningAccepted,
-           let cloudImpact = cloudStorageImpact(of: nodes.filter { addedNodeIDs.contains($0.id) }) {
-            pendingCloudFileAction = PendingCloudFileAction(
-                request: .addToDiscardPile(nodes),
-                cloudImpact: cloudImpact
-            )
-            return
-        }
+        if !cloudWarningAccepted, cleanupConfirmation.warnAboutCloudStorage(
+            for: .addToDiscardPile(nodes), nodes: nodes.filter { addedNodeIDs.contains($0.id) }
+        ) { return }
 
         discardPile.change(
             updatedPile,
@@ -1820,17 +1766,7 @@ final class AppModel: ObservableObject {
         workspaceTour.didAddMarks(newNodeIDs, snapshotID: snapshot.id)
     }
 
-    private func cloudStorageImpact(
-        of nodes: some Sequence<FileNodeRecord>,
-        and urls: some Sequence<URL> = []
-    ) -> CloudStorageLocation.Impact? {
-        CloudStorageLocation.impact(
-            ofPaths: nodes.map { $0.explicitURL?.path ?? $0.id } + urls.map(\.path),
-            cloudRootExists: dependencies.systemActions.fileExists
-        )
-    }
-
-    private func performConfirmedCleanup(_ selection: PendingTrashSelection) {
+    private func performConfirmedCleanup(_ selection: CleanupConfirmationModel.Selection) {
         switch selection.scope {
         case .directMove, .discardPile(.moveToTrash, _):
             performConfirmedTrashMove(selection.nodes, discardPileBatch: selection.discardPileBatch)
@@ -2128,10 +2064,6 @@ final class AppModel: ObservableObject {
 
     private static func path(_ path: String, isWithin root: String) -> Bool {
         root == "/" || path == root || path.hasPrefix(root + "/")
-    }
-
-    func cancelPendingTrash() {
-        pendingTrashSelection = nil
     }
 
     private func postTrashFocusFallbackID(for node: FileNodeRecord) -> FileNodeRecord.ID? {
@@ -2440,14 +2372,14 @@ final class AppModel: ObservableObject {
     }
 
     private func resetWorkspaceForNewSnapshot() {
-        cancelDiscardPilePreparation()
+        cleanupConfirmation.cancelPreparation()
         lastErrorMessage = nil
         comparison.close()
         navigationModel.reset()
         comparison.cancelSetup()
         snapshots.closeImportPreview()
-        pendingTrashSelection = nil
-        pendingCloudFileAction = nil
+        cleanupConfirmation.cancelSelection()
+        cleanupConfirmation.cancelCloudWarning()
         trashFlow.clearOptimisticTrashVisibility()
     }
 

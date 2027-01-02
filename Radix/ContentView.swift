@@ -71,7 +71,7 @@ struct ContentView: View {
         .background {
             DiscardPileUndoFocusObserver(
                 includesAttachedSheet: appModel.presentationCoordinator.activeSheet == .discardPileReview
-                    && appModel.pendingDiscardPileCleanup == nil
+                    && appModel.cleanupConfirmation.discardPileSelection == nil
             ) {
                 isDiscardPileUndoContext = $0
             }
@@ -169,8 +169,8 @@ struct ContentView: View {
                 DiscardPileReviewSheet(
                     snapshot: discardPileSnapshot,
                     canMoveToTrash: appModel.canMoveDiscardPileToTrash,
-                    isPreparingTrash: appModel.isPreparingDiscardPileTrash,
-                    pendingCleanup: appModel.pendingDiscardPileCleanup,
+                    isPreparingTrash: appModel.cleanupConfirmation.isPreparing,
+                    pendingCleanup: appModel.cleanupConfirmation.discardPileSelection,
                     actions: DiscardPileReviewActions(
                         removeNodes: { nodeIDs in
                             appModel.discardPile.remove(ids: nodeIDs)
@@ -186,7 +186,7 @@ struct ContentView: View {
                                 await appModel.requestDiscardPileCleanup(action)
                             }
                         },
-                        cancelCleanup: { appModel.cancelPendingTrash() },
+                        cancelCleanup: { appModel.cleanupConfirmation.cancelSelection() },
                         confirmCleanup: { appModel.confirmPendingCleanup($0) }
                     )
                 )
@@ -237,11 +237,11 @@ struct ContentView: View {
             isPresented: Binding(
                 get: {
                     appModel.presentationCoordinator.activeDialog == .trashConfirmation &&
-                        appModel.pendingTrashSelection != nil
+                        appModel.cleanupConfirmation.selection != nil
                 },
                 set: { newValue in
                     if !newValue {
-                        appModel.cancelPendingTrash()
+                        appModel.cleanupConfirmation.cancelSelection()
                     }
                 }
             ),
@@ -252,7 +252,7 @@ struct ContentView: View {
             }
 
             Button("Cancel", role: .cancel) {
-                appModel.cancelPendingTrash()
+                appModel.cleanupConfirmation.cancelSelection()
             }
         } message: {
             Text(pendingTrashMessage)
@@ -262,11 +262,11 @@ struct ContentView: View {
             isPresented: Binding(
                 get: {
                     appModel.presentationCoordinator.activeDialog == .cloudFileConfirmation &&
-                        appModel.pendingCloudFileAction != nil
+                        appModel.cleanupConfirmation.cloudWarning != nil
                 },
                 set: { newValue in
                     if !newValue {
-                        appModel.cancelPendingCloudFileAction()
+                        appModel.cleanupConfirmation.cancelCloudWarning()
                     }
                 }
             ),
@@ -277,9 +277,9 @@ struct ContentView: View {
             }
 
             Button("Cancel", role: .cancel) {
-                appModel.cancelPendingCloudFileAction()
+                appModel.cleanupConfirmation.cancelCloudWarning()
             }
-            .keyboardShortcut(appModel.pendingCloudFileAction?.kind == .deletePermanently ? .defaultAction : nil)
+            .keyboardShortcut(appModel.cleanupConfirmation.cloudWarning?.kind == .deletePermanently ? .defaultAction : nil)
         } message: {
             Text(cloudFileConfirmationMessage)
         }
@@ -754,7 +754,7 @@ private extension ContentView {
     }
 
     var pendingTrashMessage: String {
-        let nodes = appModel.pendingTrashSelection?.nodes ?? []
+        let nodes = appModel.cleanupConfirmation.selection?.nodes ?? []
         guard nodes.count != 1 else {
             return String(localized: "Radix will ask macOS to move \(nodes[0].url.path) to the Trash.", comment: "Confirmation message for moving one selected item to the Trash.")
         }
@@ -767,7 +767,7 @@ private extension ContentView {
     }
 
     var cloudFileConfirmationTitle: String {
-        guard let action = appModel.pendingCloudFileAction else {
+        guard let action = appModel.cleanupConfirmation.cloudWarning else {
             return String(localized: "Cloud Storage", comment: "Fallback title for a cloud-storage confirmation dialog.")
         }
         switch (action.kind, action.nodes.count == 1) {
@@ -787,7 +787,7 @@ private extension ContentView {
     }
 
     var cloudFileConfirmationButtonTitle: String {
-        switch appModel.pendingCloudFileAction?.kind {
+        switch appModel.cleanupConfirmation.cloudWarning?.kind {
         case .addToDiscardPile:
             String(localized: "Add to Discard Pile", comment: "Confirmation button for adding a cloud-stored item to the Discard Pile.")
         case .moveToTrash:
@@ -800,14 +800,14 @@ private extension ContentView {
     }
 
     var cloudFileConfirmationButtonRole: ButtonRole? {
-        switch appModel.pendingCloudFileAction?.kind {
+        switch appModel.cleanupConfirmation.cloudWarning?.kind {
         case .moveToTrash, .deletePermanently: .destructive
         case .addToDiscardPile, nil: nil
         }
     }
 
     var cloudFileConfirmationMessage: String {
-        guard let action = appModel.pendingCloudFileAction else {
+        guard let action = appModel.cleanupConfirmation.cloudWarning else {
             return String(localized: "This selection is stored in cloud storage.", comment: "Fallback warning for a cloud-file confirmation dialog.")
         }
         switch (action.kind, action.cloudImpact) {

@@ -16,7 +16,7 @@ struct DiscardPileReviewSheet: View {
     private let summary: DiscardPileSummary
     private let canMoveToTrash: Bool
     private let isPreparingTrash: Bool
-    private let pendingCleanup: TrashFlowController.PendingTrashSelection?
+    private let pendingCleanup: CleanupConfirmationModel.Selection?
     private let actions: DiscardPileReviewActions
 
     @State private var selection: Set<FileNodeRecord.ID> = []
@@ -26,7 +26,7 @@ struct DiscardPileReviewSheet: View {
         snapshot: DiscardPileSnapshot,
         canMoveToTrash: Bool,
         isPreparingTrash: Bool,
-        pendingCleanup: TrashFlowController.PendingTrashSelection?,
+        pendingCleanup: CleanupConfirmationModel.Selection?,
         actions: DiscardPileReviewActions
     ) {
         self.nodes = snapshot.nodes
@@ -252,7 +252,7 @@ struct DiscardPileReviewSheet: View {
 }
 
 struct DiscardPileTrashConfirmationSheet: View {
-    let selection: TrashFlowController.PendingTrashSelection
+    let selection: CleanupConfirmationModel.Selection
     let onCancel: () -> Void
     let onConfirm: () -> Void
 

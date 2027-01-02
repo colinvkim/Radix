@@ -181,25 +181,27 @@ struct AppModelDependencyTests {
         #expect(model.addNodesToDiscardPile([queued]))
         model.navigation.select(nodeIDs: [file.id], primaryNodeID: file.id)
         model.requestMoveSelectedToTrash()
-        #expect(model.pendingTrashSelection != nil)
-        model.trashFlow.pendingCloudFileAction = .init(
-            request: .cleanup(.init(nodes: [file])), cloudImpact: .storedInCloud)
+        #expect(model.cleanupConfirmation.selection != nil)
+        #expect(model.cleanupConfirmation.warnAboutCloudStorage(
+            for: .cleanup(.init(nodes: [file])),
+            nodes: [makeTestFileNode(id: "/Users/alex/Library/CloudStorage/Dropbox/file.txt", name: "file.txt")]
+        ))
 
         model.setReadOnlyMode(true)
-        #expect(model.pendingTrashSelection == nil)
-        #expect(model.pendingCloudFileAction == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
+        #expect(model.cleanupConfirmation.cloudWarning == nil)
         #expect(model.presentationCoordinator.activeDialog == nil)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(!model.addNodesToDiscardPile([file]))
         #expect(!model.addNodeIDsToDiscardPile([file.id], snapshotID: snapshot.id))
         #expect(!model.requestMoveNodesToTrash([file]))
         await model.requestDiscardPileCleanup(.moveToTrash)
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         model.requestMoveSelectedToTrash()
         model.requestMovePrimarySelectionToTrash()
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         // A stale confirmation must also fail at the actual trash workflow boundary.
-        model.pendingTrashSelection = .init(nodes: [file])
+        model.cleanupConfirmation.ask(about: .init(nodes: [file]))
         model.confirmPendingCleanup(.moveToTrash)
         #expect(recorder.movedToTrashURLs.isEmpty)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
@@ -829,7 +831,7 @@ struct AppModelDependencyTests {
 
         #expect(recorder.revealedManyURLs == [[first.url]])
         #expect(recorder.copiedPathManyURLs == [[first.url]])
-        #expect(model.pendingTrashSelection?.nodes.map(\.id) == [first.id])
+        #expect(model.cleanupConfirmation.selection?.nodes.map(\.id) == [first.id])
         #expect(model.lastErrorMessage == nil)
     }
 
@@ -958,14 +960,14 @@ struct AppModelDependencyTests {
         let file = installSelection(on: model)
         recorder.defaultTargets = [refreshedTarget]
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [file])
+        model.cleanupConfirmation.ask(about: .init(nodes: [file]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("confirmed trash action completed") {
             model.usageStats.bytesMovedToTrash > 0 || model.lastErrorMessage != nil
         }
 
         #expect(recorder.movedToTrashURLs == [file.url])
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(model.availableTargets == [refreshedTarget])
     }
 
@@ -982,10 +984,10 @@ struct AppModelDependencyTests {
         let file = installSelection(on: model)
         model.scanState.selectedTarget = ScanTarget(url: URL(filePath: "/selection", directoryHint: .isDirectory))
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [file])
+        model.cleanupConfirmation.ask(about: .init(nodes: [file]))
         model.confirmPendingCleanup(.moveToTrash)
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
 
         try await probe.waitUntilStarted()
         let movedURLs = await probe.movedURLs()
@@ -1021,7 +1023,7 @@ struct AppModelDependencyTests {
         let file = installSelection(on: model)
         model.scanState.selectedTarget = ScanTarget(url: URL(filePath: "/selection", directoryHint: .isDirectory))
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [file])
+        model.cleanupConfirmation.ask(about: .init(nodes: [file]))
         model.confirmPendingCleanup(.moveToTrash)
 
         try await probe.waitUntilStarted()
@@ -1083,7 +1085,7 @@ struct AppModelDependencyTests {
         let snapshot = makeTestSnapshot(root: root, store: store)
         model.scanState.restoreCompletedSnapshot(snapshot)
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [first, second])
+        model.cleanupConfirmation.ask(about: .init(nodes: [first, second]))
 
         model.confirmPendingCleanup(.moveToTrash)
         try await probe.waitUntilStarted()
@@ -1215,7 +1217,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(snapshot)
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [folder])
+        model.cleanupConfirmation.ask(about: .init(nodes: [folder]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("confirmed trash action completed") {
             model.usageStats.bytesMovedToTrash > 0 || model.lastErrorMessage != nil
@@ -1254,7 +1256,7 @@ struct AppModelDependencyTests {
         let model = AppModel(dependencies: makeDependencies(systemActions: actions))
         installSelection(on: model, file: file)
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [file])
+        model.cleanupConfirmation.ask(about: .init(nodes: [file]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("rejected trash action completed") { model.lastErrorMessage != nil }
 
@@ -1262,7 +1264,7 @@ struct AppModelDependencyTests {
         #expect(model.scanState.snapshot?.treeStore.node(id: file.id) == file)
         #expect(!model.movingToTrashRootNodeIDs.contains(file.id))
         #expect(model.usageStats.bytesMovedToTrash == 0)
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
     }
 
     @Test
@@ -1293,7 +1295,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(snapshot)
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [first, second])
+        model.cleanupConfirmation.ask(about: .init(nodes: [first, second]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("confirmed trash action completed") {
             model.usageStats.bytesMovedToTrash > 0 || model.lastErrorMessage != nil
@@ -1334,7 +1336,7 @@ struct AppModelDependencyTests {
 
         model.requestMoveSelectedToTrash()
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
         #expect(model.lastErrorMessage == "This item does not support that action.")
     }
@@ -1359,7 +1361,7 @@ struct AppModelDependencyTests {
 
         model.requestMoveNodesToTrash([folder, child])
 
-        #expect(model.pendingTrashSelection?.nodes.map(\.id) == [folder.id])
+        #expect(model.cleanupConfirmation.selection?.nodes.map(\.id) == [folder.id])
     }
 
     @Test(arguments: [false, true])
@@ -1385,9 +1387,9 @@ struct AppModelDependencyTests {
         #expect(model.addNodesToDiscardPile([cloudFile]))
 
         #expect(model.discardPile.isEmpty)
-        #expect(model.pendingCloudFileAction?.kind == .addToDiscardPile)
-        #expect(model.pendingCloudFileAction?.nodes.map(\.id) == [cloudFile.id])
-        #expect(model.pendingCloudFileAction?.cloudImpact == .storedInCloud)
+        #expect(model.cleanupConfirmation.cloudWarning?.kind == .addToDiscardPile)
+        #expect(model.cleanupConfirmation.cloudWarning?.nodes.map(\.id) == [cloudFile.id])
+        #expect(model.cleanupConfirmation.cloudWarning?.cloudImpact == .storedInCloud)
 
         if replaced {
             let replacement = makeTestFileNode(
@@ -1399,7 +1401,7 @@ struct AppModelDependencyTests {
         model.confirmPendingCloudFileAction()
 
         #expect(model.discardPile.state.nodeIDs == (replaced ? [] : [cloudFile.id]))
-        #expect(model.pendingCloudFileAction == nil)
+        #expect(model.cleanupConfirmation.cloudWarning == nil)
         #expect(model.lastErrorMessage == (replaced ? FileActionError.changedSinceScan(path: cloudFile.id).localizedDescription : nil))
     }
 
@@ -1419,13 +1421,13 @@ struct AppModelDependencyTests {
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
 
         try #require(model.addNodesToDiscardPile([cloudFile]))
-        try #require(model.pendingCloudFileAction?.kind == .addToDiscardPile)
+        try #require(model.cleanupConfirmation.cloudWarning?.kind == .addToDiscardPile)
         model.confirmPendingCloudFileAction()
         try #require(model.discardPile.state.nodeIDs == [cloudFile.id])
 
         model.navigation.select(nodeIDs: [cloudFile.id, localFile.id], primaryNodeID: localFile.id)
         #expect(model.addSelectedNodesToDiscardPile())
-        #expect(model.pendingCloudFileAction == nil)
+        #expect(model.cleanupConfirmation.cloudWarning == nil)
         #expect(Set(model.discardPile.state.nodeIDs) == [cloudFile.id, localFile.id])
     }
 
@@ -1452,9 +1454,9 @@ struct AppModelDependencyTests {
         model.confirmPendingCleanup(.moveToTrash)
 
         #expect(recorder.movedToTrashURLs.isEmpty)
-        #expect(model.pendingTrashSelection == nil)
-        #expect(model.pendingCloudFileAction?.kind == .moveToTrash)
-        #expect(model.pendingCloudFileAction?.cloudImpact == .storedInCloud)
+        #expect(model.cleanupConfirmation.selection == nil)
+        #expect(model.cleanupConfirmation.cloudWarning?.kind == .moveToTrash)
+        #expect(model.cleanupConfirmation.cloudWarning?.cloudImpact == .storedInCloud)
 
         model.confirmPendingCloudFileAction()
         try await waitUntil("confirmed trash action completed") {
@@ -1462,7 +1464,7 @@ struct AppModelDependencyTests {
         }
 
         #expect(recorder.movedToTrashURLs == [cloudFile.url])
-        #expect(model.pendingCloudFileAction == nil)
+        #expect(model.cleanupConfirmation.cloudWarning == nil)
     }
 
     @Test
@@ -1485,16 +1487,16 @@ struct AppModelDependencyTests {
         let store = FileTreeStore(root: root, childrenByID: [root.id: [node]])
         model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: store))
         try #require(model.addNodesToDiscardPile([node]))
-        #expect(model.pendingCloudFileAction?.kind == .addToDiscardPile)
-        #expect(model.pendingCloudFileAction?.cloudImpact == .containsCloudStorage)
+        #expect(model.cleanupConfirmation.cloudWarning?.kind == .addToDiscardPile)
+        #expect(model.cleanupConfirmation.cloudWarning?.cloudImpact == .containsCloudStorage)
         model.confirmPendingCloudFileAction()
         await model.requestDiscardPileCleanup(.moveToTrash)
 
         model.confirmPendingCleanup(.moveToTrash)
 
-        #expect(model.pendingCloudFileAction?.kind == .moveToTrash)
-        #expect(model.pendingCloudFileAction?.cloudImpact == .containsCloudStorage)
-        #expect(model.pendingCloudFileAction?.nodes == [node])
+        #expect(model.cleanupConfirmation.cloudWarning?.kind == .moveToTrash)
+        #expect(model.cleanupConfirmation.cloudWarning?.cloudImpact == .containsCloudStorage)
+        #expect(model.cleanupConfirmation.cloudWarning?.nodes == [node])
     }
 
     @Test
@@ -1602,7 +1604,7 @@ struct AppModelDependencyTests {
             #expect(!(model.requestMoveNodesToTrash([folder])))
         }
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(model.lastErrorMessage == "This item does not support that action.")
@@ -1646,10 +1648,10 @@ struct AppModelDependencyTests {
         let neighbor = try #require(partial.treeStore.node(id: folderURL.path + " 2"))
 
         #expect(!model.requestMoveNodesToTrash([folder]))
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(model.lastErrorMessage == FileActionError.containsHiddenMark(name: markedURL.lastPathComponent).errorDescription)
         #expect(model.requestMoveNodesToTrash([neighbor]))
-        model.cancelPendingTrash()
+        model.cleanupConfirmation.cancelSelection()
 
         // Marked again while the confirmation is open.
         model.discardPile.clear()
@@ -1662,7 +1664,7 @@ struct AppModelDependencyTests {
         // Another file in its place isn't marked, and neither is a missing one.
         try FileManager.default.removeItem(at: markedURL)
         #expect(model.requestMoveNodesToTrash([folder]))
-        model.cancelPendingTrash()
+        model.cleanupConfirmation.cancelSelection()
         try Data([2]).write(to: markedURL)
         #expect(model.requestMoveNodesToTrash([folder]))
         #expect(model.discardPile.state == marks)
@@ -1696,7 +1698,7 @@ struct AppModelDependencyTests {
         #expect(model.addNodesToDiscardPile([queued]))
         model.confirmPendingCleanup(.moveToTrash)
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(recorder.movedToTrashURLs.isEmpty)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
         #expect(model.lastErrorMessage == "This item does not support that action.")
@@ -1724,7 +1726,7 @@ struct AppModelDependencyTests {
         model.navigation.select(nodeID: queued.id)
         model.requestMovePrimarySelectionToTrash()
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(model.navigation.selectedNodeIDs == [queued.id])
         #expect(recorder.movedToTrashURLs.isEmpty)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
@@ -1748,7 +1750,7 @@ struct AppModelDependencyTests {
         #expect(!model.selectionIsInDiscardPile)
         model.requestMoveSelectedToTrash()
 
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(model.navigation.selectedNodeIDs == [queued.id, visible.id])
         #expect(model.lastErrorMessage == FileActionError.unsupported.localizedDescription)
         #expect(model.discardPile.state.nodeIDs == [queued.id])
@@ -1871,7 +1873,7 @@ struct AppModelDependencyTests {
         #expect(!(model.canUndoDiscardPileChange))
         model.undoDiscardPileChange()
         #expect(model.discardPile.isEmpty)
-        model.cancelPendingTrash()
+        model.cleanupConfirmation.cancelSelection()
         #expect(model.canUndoDiscardPileChange)
         #expect(model.requestMoveNodesToTrash([file]))
         model.confirmPendingCleanup(.moveToTrash)
@@ -1901,8 +1903,8 @@ struct AppModelDependencyTests {
 
         await model.requestDiscardPileCleanup(.moveToTrash)
         #expect(verified.withLock { $0 } == [file])
-        #expect(model.pendingTrashSelection?.nodes.isEmpty == true)
-        #expect(model.pendingTrashSelection?.discardPileBatch?.unavailable.map(\.node) == [file])
+        #expect(model.cleanupConfirmation.selection?.nodes.isEmpty == true)
+        #expect(model.cleanupConfirmation.selection?.discardPileBatch?.unavailable.map(\.node) == [file])
         #expect(model.discardPile.contents.nodes == [file])
     }
 
@@ -1928,7 +1930,7 @@ struct AppModelDependencyTests {
         do {
             defer { verifierGate.signal() }
             try await waitUntil("discard pile verifier starts") { verifierStarted.withLock { $0 } }
-            try #require(model.isPreparingDiscardPileTrash)
+            try #require(model.cleanupConfirmation.isPreparing)
             if dismissed {
                 model.dismissDiscardPileReview()
             } else {
@@ -1939,9 +1941,51 @@ struct AppModelDependencyTests {
         }
 
         await preparation.value
-        #expect(!model.isPreparingDiscardPileTrash)
-        #expect(model.pendingTrashSelection?.nodes == (dismissed ? nil : [file]))
+        #expect(!model.cleanupConfirmation.isPreparing)
+        #expect(model.cleanupConfirmation.selection?.nodes == (dismissed ? nil : [file]))
         #expect(model.discardPile.contents.nodes == [file])
+    }
+
+    @Test(arguments: [TrashFlowController.DiscardPileCleanupAction.moveToTrash, .deletePermanently], ["remove", "clear", "undo", "none"])
+    func testDiscardPilePreparationAsksOnlyAboutUnchangedMarks(
+        action: TrashFlowController.DiscardPileCleanupAction, edit: String
+    ) async throws {
+        let verifierStarted = OSAllocatedUnfairLock(initialState: false)
+        let verifierGate = DispatchSemaphore(value: 0)
+        var actions = AppSystemActions.inert
+        actions.verifyTrashIdentity = { _ in
+            if verifierStarted.withLock({ started in defer { started = true }; return !started }) { verifierGate.wait() }
+            return .matches
+        }
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        defer { model.cleanup() }
+        let files = (1...2).map {
+            makeTestFileNode(id: "/selection/\($0)", name: "\($0)", fileIdentity: FileIdentity(
+                device: 1, inode: UInt64($0), birthTime: Date(timeIntervalSince1970: 1)
+            ))
+        }
+        let root = makeTestDirectoryNode(id: "/selection", name: "selection", children: files)
+        let snapshot = makeTestSnapshot(root: root, store: FileTreeStore(root: root, childrenByID: [root.id: files]))
+        model.scanState.restoreCompletedSnapshot(snapshot)
+        model.navigation.reconcileAfterSnapshotApplied(snapshot)
+        for file in files { try #require(model.addNodesToDiscardPile([file])) }
+        let preparation = Task { await model.requestDiscardPileCleanup(action) }
+
+        do {
+            defer { verifierGate.signal() }
+            try await waitUntil("discard pile verifier starts") { verifierStarted.withLock { $0 } }
+            switch edit {
+            case "remove": model.discardPile.remove(ids: [files[0].id])
+            case "clear": model.discardPile.clear()
+            case "undo": model.undoDiscardPileChange()
+            default: break
+            }
+        }
+
+        await preparation.value
+        #expect(!model.cleanupConfirmation.isPreparing)
+        #expect(model.cleanupConfirmation.selection?.nodes == (edit == "none" ? files : nil))
+        #expect(model.lastErrorMessage == nil)
     }
 
     @Test
@@ -2210,7 +2254,7 @@ struct AppModelDependencyTests {
 
         await model.requestDiscardPileCleanup(.moveToTrash)
 
-        #expect(model.pendingTrashSelection?.nodes.map(\.id) == [folder.id])
+        #expect(model.cleanupConfirmation.selection?.nodes.map(\.id) == [folder.id])
         #expect(model.discardPile.state.nodeIDs == [folder.id])
 
         model.confirmPendingCleanup(.moveToTrash)
@@ -2255,7 +2299,7 @@ struct AppModelDependencyTests {
         #expect(model.discardPile.nodeIDsInScan == [failed.id, unattempted.id])
 
         await model.requestDiscardPileCleanup(.moveToTrash)
-        try #require(model.pendingTrashSelection?.nodes == [first, failed, unattempted])
+        try #require(model.cleanupConfirmation.selection?.nodes == [first, failed, unattempted])
         #expect(attempted.isEmpty)
 
         model.confirmPendingCleanup(.moveToTrash)
@@ -2303,7 +2347,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: parentStore))
         try #require(model.addNodesToDiscardPile([parent]))
         await model.requestDiscardPileCleanup(.moveToTrash)
-        try #require(model.pendingTrashSelection?.nodes == [parent])
+        try #require(model.cleanupConfirmation.selection?.nodes == [parent])
 
         try manager.moveItem(at: children[0].url, to: rescuedURL)
         model.confirmPendingCleanup(.moveToTrash)
@@ -2349,8 +2393,8 @@ struct AppModelDependencyTests {
         model.presentDiscardPileReview()
 
         await model.requestDiscardPileCleanup(.deletePermanently)
-        try #require(model.pendingTrashSelection?.nodes == nodes)
-        model.cancelPendingTrash()
+        try #require(model.cleanupConfirmation.selection?.nodes == nodes)
+        model.cleanupConfirmation.cancelSelection()
         model.confirmPendingCleanup(.deletePermanently)
         #expect(model.presentationCoordinator.activeSheet == .discardPileReview)
         #expect(deleted.isEmpty)
@@ -2358,7 +2402,7 @@ struct AppModelDependencyTests {
 
         await model.requestDiscardPileCleanup(.deletePermanently)
         model.confirmPendingCleanup(.moveToTrash)
-        #expect(model.pendingTrashSelection?.nodes == nodes)
+        #expect(model.cleanupConfirmation.selection?.nodes == nodes)
         #expect(deleted.isEmpty)
 
         model.confirmPendingCleanup(.deletePermanently)
@@ -2399,7 +2443,7 @@ struct AppModelDependencyTests {
         await model.requestDiscardPileCleanup(.deletePermanently)
         model.openScanSnapshotArchive(archiveURL)
         model.confirmPendingCleanup(.deletePermanently)
-        #expect(model.pendingCloudFileAction?.kind == .deletePermanently)
+        #expect(model.cleanupConfirmation.cloudWarning?.kind == .deletePermanently)
         try #require(model.presentationCoordinator.activeDialog == .cloudFileConfirmation)
         #expect(deleted.isEmpty)
 
@@ -2477,7 +2521,7 @@ struct AppModelDependencyTests {
         model.scanState.restoreCompletedSnapshot(makeTestSnapshot(root: root, store: tree))
         try #require(model.addNodesToDiscardPile([folder]))
         await model.requestDiscardPileCleanup(.deletePermanently)
-        try #require(model.pendingTrashSelection?.nodes == [folder])
+        try #require(model.cleanupConfirmation.selection?.nodes == [folder])
 
         try Data([2]).write(to: addedURL)
         model.confirmPendingCleanup(.deletePermanently)
@@ -2522,7 +2566,7 @@ struct AppModelDependencyTests {
         try Data([2]).write(to: folderURL.appending(path: "nested/added.txt"))
 
         await model.requestDiscardPileCleanup(.deletePermanently)
-        let batch = try #require(model.pendingTrashSelection?.discardPileBatch)
+        let batch = try #require(model.cleanupConfirmation.selection?.discardPileBatch)
         #expect(batch.scanDifferences == [folder.id: .changed])
         model.confirmPendingCleanup(.deletePermanently)
         try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
@@ -2559,7 +2603,7 @@ struct AppModelDependencyTests {
         try #require(model.addNodesToDiscardPile(links))
 
         await model.requestDiscardPileCleanup(.deletePermanently)
-        try #require(model.pendingTrashSelection?.nodes == links)
+        try #require(model.cleanupConfirmation.selection?.nodes == links)
         model.confirmPendingCleanup(.deletePermanently)
         try await waitUntil("permanent deletion finishes") { !model.trashFlow.isMovingFiles }
 
@@ -2708,7 +2752,7 @@ struct AppModelDependencyTests {
         let covered = try display(alias)
         if markAlias { try #require(model.addNodesToDiscardPile([covered])) }
         await model.requestDiscardPileCleanup(.moveToTrash)
-        try #require(model.pendingTrashSelection?.nodes == [original])
+        try #require(model.cleanupConfirmation.selection?.nodes == [original])
 
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("trash and scan reconciliation finish") { !model.trashFlow.isMovingFiles }
@@ -2759,7 +2803,7 @@ struct AppModelDependencyTests {
         try manager.moveItem(at: stagingURL, to: renamedURL)
         let renamed = try await scan(for: renamedURL)
         await model.requestDiscardPileCleanup(.moveToTrash)
-        try #require(model.pendingTrashSelection?.nodes == [original])
+        try #require(model.cleanupConfirmation.selection?.nodes == [original])
 
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("trash and scan reconciliation finish") { !model.trashFlow.isMovingFiles }
@@ -3077,7 +3121,7 @@ struct AppModelDependencyTests {
 
         model.select(nodeID: file.id)
         model.requestMoveSelectedToTrash()
-        #expect(model.pendingTrashSelection == nil)
+        #expect(model.cleanupConfirmation.selection == nil)
         #expect(model.lastErrorMessage == "Imported snapshots are read-only.")
     }
 

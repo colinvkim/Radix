@@ -2237,8 +2237,8 @@ struct ScanCoordinatorTests {
         #expect(model.discardPile.contents.nodes == [marked])
         #expect(model.discardPile.nodeIDsInScan.isEmpty)
         await model.requestDiscardPileCleanup(.moveToTrash)
-        #expect(model.pendingTrashSelection?.nodes.isEmpty == true)
-        #expect(model.pendingTrashSelection?.discardPileBatch?.unavailable.map(\.node) == [marked])
+        #expect(model.cleanupConfirmation.selection?.nodes.isEmpty == true)
+        #expect(model.cleanupConfirmation.selection?.discardPileBatch?.unavailable.map(\.node) == [marked])
     }
 
     @Test
@@ -2739,7 +2739,7 @@ struct ScanCoordinatorTests {
         model.focus(nodeID: populatedFolder.id)
         model.select(nodeID: child.id)
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [child])
+        model.cleanupConfirmation.ask(about: .init(nodes: [child]))
         model.confirmPendingCleanup(.moveToTrash)
 
         try await waitUntil("trashed child removed from current snapshot") {
@@ -2806,7 +2806,7 @@ struct ScanCoordinatorTests {
         model.scanState.restoreCompletedSnapshot(snapshot)
         model.navigation.reconcileAfterSnapshotApplied(snapshot)
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [root])
+        model.cleanupConfirmation.ask(about: .init(nodes: [root]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("trashed active root clears snapshot") {
             model.scanState.snapshot == nil
@@ -2871,7 +2871,7 @@ struct ScanCoordinatorTests {
             model.scanState.snapshot?.target == secondTarget
         }
 
-        model.pendingTrashSelection = AppModel.PendingTrashSelection(nodes: [secondChild])
+        model.cleanupConfirmation.ask(about: .init(nodes: [secondChild]))
         model.confirmPendingCleanup(.moveToTrash)
         try await waitUntil("trashed child removed from second snapshot") {
             model.scanState.snapshot?.treeStore.node(id: secondChild.id) == nil

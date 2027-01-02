@@ -82,61 +82,6 @@ final class TrashFlowController {
         case deletePermanently
     }
 
-    nonisolated struct PendingTrashSelection: Sendable {
-        enum Scope: Sendable {
-            case directMove
-            case discardPile(DiscardPileCleanupAction, DiscardPileTrashBatch)
-        }
-
-        let nodes: [FileNodeRecord]
-        let scope: Scope
-
-        init(nodes: [FileNodeRecord], scope: Scope = .directMove) {
-            self.nodes = nodes
-            self.scope = scope
-        }
-
-        var action: DiscardPileCleanupAction {
-            guard case .discardPile(let action, _) = scope else { return .moveToTrash }
-            return action
-        }
-
-        var discardPileBatch: DiscardPileTrashBatch? {
-            guard case .discardPile(_, let batch) = scope else { return nil }
-            return batch
-        }
-    }
-
-    struct PendingCloudFileAction {
-        enum Kind: Equatable {
-            case addToDiscardPile
-            case moveToTrash
-            case deletePermanently
-        }
-
-        enum Request {
-            case addToDiscardPile([FileNodeRecord])
-            case cleanup(PendingTrashSelection)
-        }
-
-        let request: Request
-        let cloudImpact: CloudStorageLocation.Impact
-
-        var nodes: [FileNodeRecord] {
-            switch request {
-            case .addToDiscardPile(let nodes): nodes
-            case .cleanup(let selection): selection.nodes
-            }
-        }
-
-        var kind: Kind {
-            switch request {
-            case .addToDiscardPile: .addToDiscardPile
-            case .cleanup(let selection): selection.action == .moveToTrash ? .moveToTrash : .deletePermanently
-            }
-        }
-    }
-
     struct CompletedPermanentDeletion {
         var removedNodes: [FileNodeRecord] = []
         var incompleteNode: FileNodeRecord?
@@ -144,14 +89,6 @@ final class TrashFlowController {
     }
 
     var onChange: (() -> Void)?
-
-    var pendingTrashSelection: PendingTrashSelection? {
-        didSet { notifyChanged() }
-    }
-
-    var pendingCloudFileAction: PendingCloudFileAction? {
-        didSet { notifyChanged() }
-    }
 
     private(set) var optimisticTrashVisibility = OptimisticTrashVisibilityState()
 
@@ -167,10 +104,6 @@ final class TrashFlowController {
         guard isEnabled != isReadOnlyMode else { return true }
         guard !isMovingFiles else { return false }
         isReadOnlyMode = isEnabled
-        if isEnabled {
-            pendingTrashSelection = nil
-            pendingCloudFileAction = nil
-        }
         notifyChanged()
         return true
     }
@@ -179,14 +112,6 @@ final class TrashFlowController {
 
     var isMovingFiles: Bool {
         !confirmedTrashMoveTasks.isEmpty || isDeletingPermanently || postTrashRemovalTask != nil
-    }
-
-    init(
-        pendingTrashSelection: PendingTrashSelection? = nil,
-        pendingCloudFileAction: PendingCloudFileAction? = nil
-    ) {
-        self.pendingTrashSelection = pendingTrashSelection
-        self.pendingCloudFileAction = pendingCloudFileAction
     }
 
     isolated deinit {
@@ -226,133 +151,6 @@ final class TrashFlowController {
     @discardableResult
     func clearOptimisticTrashVisibility() -> Bool {
         replaceOptimisticTrashVisibility(nodes: [:], snapshotID: nil)
-    }
-
-    func stageTrashRequest(
-        for nodes: [FileNodeRecord],
-        activeTarget: ScanTarget?,
-        trashSafetyPolicy: TrashSafetyPolicy,
-        fileTreeStore: FileTreeStore?
-    ) throws {
-        guard !isReadOnlyMode else { throw FileActionError.readOnlyMode }
-        guard nodes.allSatisfy({
-            $0.supportsMoveToTrash(activeTarget: activeTarget, trashSafetyPolicy: trashSafetyPolicy)
-        }) else {
-            throw FileActionError.unsupported
-        }
-
-        let trashNodes = Self.topLevelTrashNodes(from: nodes, fileTreeStore: fileTreeStore)
-        pendingTrashSelection = PendingTrashSelection(nodes: trashNodes)
-    }
-
-    nonisolated static func prepareDiscardPileTrashRequest(
-        marks: [DiscardPileState.Mark],
-        action: DiscardPileCleanupAction = .moveToTrash,
-        trashSafetyPolicy: TrashSafetyPolicy,
-        verifyIdentity: (FileNodeRecord) -> TrashIdentityVerificationResult,
-        inspectContents: (URL) throws -> PermanentDeletion.Inspection
-    ) throws -> PendingTrashSelection {
-        guard !marks.isEmpty else { throw FileActionError.noSelection }
-        let nodes = marks.map(\.node)
-
-        var unavailable: [DiscardPileTrashBatch.Unavailable] = []
-        var eligible: [(node: FileNodeRecord, resolvedURL: URL)] = []
-        for node in nodes {
-            try Task.checkCancellation()
-            let message: String?
-            let isDirectory = node.isDirectory && !node.isSymbolicLink
-            let isProtected = switch action {
-            case .moveToTrash: trashSafetyPolicy.blockReason(for: node.url) != nil
-            case .deletePermanently: trashSafetyPolicy.blocksPermanentDeletion(at: node.url, isDirectory: isDirectory)
-            }
-            if !node.supportsFileActions || isProtected {
-                message = FileActionError.unsupported.localizedDescription
-            } else {
-                let hasIdentity = switch action {
-                case .moveToTrash: node.fileIdentity != nil
-                case .deletePermanently: node.fileIdentity?.scanFileSystemIdentity?.birthTime != nil
-                }
-                let result = hasIdentity ? verifyIdentity(node) : .missingScannedIdentity
-                switch result {
-                case .mismatch, .missingScannedIdentity:
-                    message = String(localized: "Radix can’t verify this mark. Scan the item and mark it again.")
-                default:
-                    message = Self.fileActionError(for: result, node: node)?.localizedDescription
-                }
-            }
-            if let message {
-                unavailable.append(.init(node: node, message: message))
-            } else {
-                let url = URL(filePath: node.url.path)
-                // Canonical paths recover the on-disk spelling without following
-                // a final symlink or treating distinct hard links as one entry.
-                let path = (try? url.resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? url.path
-                let resolvedURL = URL(filePath: path)
-                if action == .deletePermanently,
-                   trashSafetyPolicy.blocksPermanentDeletion(at: resolvedURL, isDirectory: isDirectory) {
-                    unavailable.append(.init(node: node, message: FileActionError.unsupported.localizedDescription))
-                } else {
-                    eligible.append((node, resolvedURL))
-                }
-            }
-        }
-
-        let entriesByPath = Dictionary(eligible.map { ($0.resolvedURL.path, $0.node) }, uniquingKeysWith: { first, _ in first })
-        var operations: [(node: FileNodeRecord, resolvedURL: URL)] = []
-        var coveredMarks: [FileNodeRecord.ID: [DiscardPileTrashBatch.CoveredMark]] = [:]
-        for (node, resolvedURL) in eligible {
-            try Task.checkCancellation()
-            let path = resolvedURL.path
-            var covering = (id: entriesByPath[path]?.id ?? node.id, path: path)
-            var parent = path
-            while let separator = parent.lastIndex(of: "/"), separator != parent.startIndex {
-                parent = String(parent[..<separator])
-                if let ancestor = entriesByPath[parent], ancestor.isDirectory, !ancestor.isSymbolicLink {
-                    covering = (ancestor.id, parent)
-                }
-            }
-            if covering.id == node.id {
-                operations.append((node, resolvedURL))
-            } else {
-                let relativePath = path == covering.path ? "" : String(path.dropFirst(covering.path.count + 1))
-                coveredMarks[covering.id, default: []].append(.init(node: node, relativePath: relativePath))
-            }
-        }
-
-        var newestChanges: [FileNodeRecord.ID: PermanentDeletion.StatusTime] = [:]
-        var scanDifferences: [FileNodeRecord.ID: DiscardPileTrashBatch.ScanDifference] = [:]
-        if action == .deletePermanently {
-            let scanDates = Dictionary(uniqueKeysWithValues: marks.map { ($0.node.id, $0.scannedAt) })
-            var checked: [(node: FileNodeRecord, resolvedURL: URL)] = []
-            for (node, resolvedURL) in operations {
-                do {
-                    let inspection = try inspectContents(resolvedURL)
-                    newestChanges[node.id] = inspection.newestChange
-                    switch inspection.changed(since: scanDates[node.id] ?? .distantPast) {
-                    case true?: scanDifferences[node.id] = .changed
-                    case nil: scanDifferences[node.id] = .unverifiable
-                    case false?: break
-                    }
-                    checked.append((node, resolvedURL))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    let skipped = [node] + (coveredMarks.removeValue(forKey: node.id) ?? []).map(\.node)
-                    unavailable += skipped.map { .init(node: $0, message: error.localizedDescription) }
-                }
-            }
-            operations = checked
-        }
-        return PendingTrashSelection(
-            nodes: operations.map(\.node),
-            scope: .discardPile(action, DiscardPileTrashBatch(
-                unavailable: unavailable,
-                resolvedURLsByOperationID: Dictionary(uniqueKeysWithValues: operations.map { ($0.node.id, $0.resolvedURL) }),
-                coveredMarks: coveredMarks,
-                newestChanges: newestChanges,
-                scanDifferences: scanDifferences
-            ))
-        )
     }
 
     static func topLevelTrashNodes(
