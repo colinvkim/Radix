@@ -118,10 +118,16 @@ struct ScanComparisonView: View {
             )
         }
 
+        // Closing stands apart from the other buttons.
+        if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
+
         ToolbarItem(placement: .automatic) {
-            Button("Done", action: actions.close)
+            Button("Close Comparison", systemImage: "xmark", action: actions.close)
+                .labelStyle(.iconOnly)
                 .help("Close the comparison and go back to the scan")
         }
+
+        if #available(macOS 26.0, *) { ToolbarSpacer(.fixed) }
 
         ToolbarItem(placement: .automatic) {
             Button {
