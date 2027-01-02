@@ -4,7 +4,9 @@ import SwiftUI
 
 struct ScanComparisonPickerActions {
     let compare: (_ earlierID: ScanComparisonCandidate.ID) -> Void
+    let chooseEarlier: (ScanComparisonCandidate.ID) -> Void
     let chooseLater: (ScanComparisonCandidate.ID) -> Void
+    let chooseFolder: (ScanComparisonLocation) -> Void
     let chooseFiles: () -> Void
     let addDroppedFiles: ([URL]) -> Void
     let remove: (ScanComparisonCandidate.ID) -> Void
@@ -55,12 +57,8 @@ struct ScanComparisonButton: View {
 
 /// Chooses what to compare the open scan with: one click on an earlier scan. The maps show both.
 struct ScanComparisonPickerView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     let setup: ScanComparisonSetup
     let autosavesCurrentScan: Bool
-    /// Without a scan on screen there is nothing to attach a popover to.
-    let isSheet: Bool
     let actions: ScanComparisonPickerActions
     /// Worked out once, because moving the highlight draws the list again.
     private let rows: [ScanComparisonPickerList.Row]
@@ -78,12 +76,10 @@ struct ScanComparisonPickerView: View {
     private static let mapSize: CGFloat = 114
 
     init(
-        setup: ScanComparisonSetup, autosavesCurrentScan: Bool, isSheet: Bool = false,
-        actions: ScanComparisonPickerActions
+        setup: ScanComparisonSetup, autosavesCurrentScan: Bool, actions: ScanComparisonPickerActions
     ) {
         self.setup = setup
         self.autosavesCurrentScan = autosavesCurrentScan
-        self.isSheet = isSheet
         self.actions = actions
 
         let later = setup.later
@@ -106,18 +102,6 @@ struct ScanComparisonPickerView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             if let later = setup.later, let highlighted {
-                if isSheet {
-                    // Nothing else says which folder this is about.
-                    Text(later.displayName)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(later.location.path)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                }
-
                 maps(earlier: highlighted, later: later)
                     .padding(.horizontal, 20)
                     .padding(.top, 20)
@@ -146,11 +130,10 @@ struct ScanComparisonPickerView: View {
                     .padding(20)
             }
 
-            if let message = setup.errorMessage {
-                note(message, systemImage: "exclamationmark.triangle.fill", style: .orange)
-            } else if let message = setup.settingsNote(for: highlighted) {
-                note(message, systemImage: "info.circle", style: .secondary)
-            }
+            ScanComparisonSetupNote(setup: setup, earlier: highlighted)
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+                .padding(.bottom, rows.isEmpty ? 16 : 4)
 
             if !rows.isEmpty {
                 Divider()
@@ -163,12 +146,6 @@ struct ScanComparisonPickerView: View {
                     .padding(.bottom, 10)
             }
 
-            if isSheet {
-                Button("Cancel", role: .cancel, action: actions.cancel)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
-            }
         }
         .frame(width: 340)
         .background {
@@ -205,16 +182,7 @@ struct ScanComparisonPickerView: View {
             highlightedID = nil
             isOtherHighlighted = false
         }
-        .task(id: [highlighted, setup.later].compactMap { $0 }.filter { $0.overview == nil }.map(\.id)) {
-            // Without an earlier scan there are no maps.
-            guard highlighted != nil else { return }
-            // Reads a whole file, so not for a scan that the pointer only passes.
-            guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
-            for scan in [highlighted, setup.later] {
-                guard let scan, scan.overview == nil, !Task.isCancelled else { continue }
-                await actions.loadOverview(scan.id)
-            }
-        }
+        .loadsComparisonOverviews(earlier: highlighted, later: setup.later, using: actions.loadOverview)
     }
 
     // MARK: Maps
@@ -247,19 +215,8 @@ struct ScanComparisonPickerView: View {
         of scan: ScanComparisonCandidate, style: ScanMapOverviewStyle, @ViewBuilder date: () -> some View
     ) -> some View {
         VStack(spacing: 1) {
-            ZStack {
-                if let overview = scan.overview {
-                    ScanOverviewMap(overview: overview, style: style)
-                        .transition(.opacity)
-                } else {
-                    ScanOverviewMap.Placeholder()
-                        .transition(.opacity)
-                }
-            }
-            // A popover makes anything flexible smaller before it grows.
-            .frame(width: Self.mapSize, height: Self.mapSize)
-            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: scan.overview)
-            .padding(.bottom, 7)
+            ScanComparisonPreview(overview: scan.overview, style: style, size: Self.mapSize)
+                .padding(.bottom, 7)
 
             date()
                 .fontWeight(.medium)
@@ -277,12 +234,9 @@ struct ScanComparisonPickerView: View {
     private func laterScanMenu(_ later: ScanComparisonCandidate) -> some View {
         Menu {
             Picker("Later Scan", selection: Binding(get: { later.id }, set: { actions.chooseLater($0) })) {
-                ForEach(setup.laterScansByLocation, id: \.location) { location, scans in
-                    Section(location.path) {
-                        ForEach(scans) { scan in
-                            Text(scan.scanDate.formatted(date: .abbreviated, time: .shortened)).tag(scan.id)
-                        }
-                    }
+                let titles = ScanComparisonText.menuTitles(of: setup.scans)
+                ForEach(setup.laterScans) { scan in
+                    Text(titles[scan.id] ?? "").tag(scan.id)
                 }
             }
             .pickerStyle(.inline)
@@ -361,7 +315,7 @@ struct ScanComparisonPickerView: View {
                 .accessibilityLabel(Text("Looking for Snapshots"))
         } else if let later = setup.later {
             ContentUnavailableView {
-                emptyTitle(Text("Nothing to Compare Yet"))
+                ScanComparisonEmptyTitle(title: Text("Nothing to Compare Yet"))
             } description: {
                 if !later.isLive {
                     Text("Add an older snapshot of “\(later.displayName)” to see what changed.")
@@ -378,33 +332,17 @@ struct ScanComparisonPickerView: View {
                             .buttonStyle(.link)
                     }
                 } else {
-                    VStack(spacing: 10) {
-                        otherSnapshotButton
-                        // The way back from a scan that has nothing to compare it with.
-                        if !setup.laterScans.isEmpty { laterScanMenu(later) }
-                    }
+                    otherSnapshotButton
                 }
             }
         } else {
             ContentUnavailableView {
-                emptyTitle(Text("No Scans to Compare"))
+                ScanComparisonEmptyTitle(title: Text("No Snapshots Yet"))
             } description: {
                 Text("Add two snapshots of the same folder, or drag them here.")
             } actions: {
                 otherSnapshotButton
             }
-        }
-    }
-
-    /// Closer together than in a label, whose spacing is for a whole window.
-    private func emptyTitle(_ title: Text) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: "clock.arrow.circlepath")
-                .font(.system(size: 36))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            title
-                .bold()
         }
     }
 
@@ -430,20 +368,5 @@ struct ScanComparisonPickerView: View {
                     isOtherHighlighted = false
                 }
             }
-    }
-
-    private func note(_ message: String, systemImage: String, style: some ShapeStyle) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: systemImage)
-                .foregroundStyle(style)
-            Text(message)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .accessibilityElement(children: .combine)
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, rows.isEmpty ? 16 : 4)
     }
 }

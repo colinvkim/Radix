@@ -87,13 +87,7 @@ nonisolated enum ScanComparisonText {
 
     /// How long before the later scan the earlier one was made.
     static func age(of earlier: Date, before later: Date) -> String? {
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .full
-        formatter.maximumUnitCount = 1
-        formatter.allowedUnits = [.year, .month, .day, .hour, .minute]
-        guard later.timeIntervalSince(earlier) >= 60, let age = formatter.string(from: earlier, to: later) else {
-            return nil
-        }
+        guard let age = duration(from: earlier, to: later) else { return nil }
         return String(localized: "\(age) earlier", comment: "How long before another scan a scan was made, such as “3 weeks earlier”.")
     }
 
@@ -115,6 +109,39 @@ nonisolated enum ScanComparisonText {
             dates[scan.id] = scan.scanDate.formatted(format)
         }
         return dates
+    }
+
+    /// Versions of one scan have the same date, so their sizes tell them apart.
+    static func menuTitles(of scans: [ScanComparisonCandidate]) -> [ScanComparisonCandidate.ID: String] {
+        let dates = dates(of: scans, later: scans.first)
+        let uses = dates.values.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        return scans.reduce(into: [:]) { titles, scan in
+            let date = dates[scan.id] ?? ""
+            titles[scan.id] = uses[date, default: 0] > 1
+                ? "\(date) · \(RadixFormatters.size(scan.totalAllocatedSize))" : date
+        }
+    }
+
+    /// The difference between two scans, and the time between them.
+    static func change(from earlier: ScanComparisonCandidate, to later: ScanComparisonCandidate) -> String {
+        let delta = later.totalAllocatedSize - earlier.totalAllocatedSize
+        let size = delta == 0
+            ? String(localized: "Same size", comment: "Shown next to an earlier scan that is as large as the later one.")
+            : signedSize(delta)
+        guard delta != 0, let duration = duration(from: earlier.scanDate, to: later.scanDate) else { return size }
+        return String(
+            localized: "\(size) in \(duration)",
+            comment: "How much the size changed between two scans, and the time between them, such as “+15.9 GB in 26 days”."
+        )
+    }
+
+    private static func duration(from earlier: Date, to later: Date) -> String? {
+        let formatter = DateComponentsFormatter()
+        formatter.unitsStyle = .full
+        formatter.maximumUnitCount = 1
+        formatter.allowedUnits = [.year, .month, .day, .hour, .minute]
+        guard later.timeIntervalSince(earlier) >= 60 else { return nil }
+        return formatter.string(from: earlier, to: later)
     }
 
     static var differentSettings: String {

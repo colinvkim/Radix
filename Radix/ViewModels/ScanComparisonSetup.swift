@@ -197,15 +197,26 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         }.reversed()
     }
 
-    /// The scans to choose the later one from, the location of the chosen one first.
-    var laterScansByLocation: [(location: ScanComparisonLocation, scans: [ScanComparisonCandidate])] {
-        let groups = Dictionary(grouping: laterScans, by: \.location)
-        let first = later?.location
-        return groups
-            .map { (location: $0.key, scans: $0.value) }
+    struct Folder: Identifiable, Equatable {
+        let location: ScanComparisonLocation
+        let title: String
+
+        var id: ScanComparisonLocation { location }
+    }
+
+    /// The folders that have two scans, and the one that is chosen. They are in the same order
+    /// whichever is chosen.
+    var folders: [Folder] {
+        var names: [ScanComparisonLocation: String] = [:]
+        for scan in laterScans + [later].compactMap({ $0 }) where names[scan.location] == nil {
+            names[scan.location] = scan.displayName
+        }
+        let uses = names.values.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
+        return names
+            .map { location, name in Folder(location: location, title: uses[name, default: 0] > 1 ? location.path : name) }
             .sorted {
-                if ($0.location == first) != ($1.location == first) { return $0.location == first }
-                return $0.location.path.localizedStandardCompare($1.location.path) == .orderedAscending
+                let order = $0.title.localizedStandardCompare($1.title)
+                return order == .orderedSame ? $0.location.path < $1.location.path : order == .orderedAscending
             }
     }
 
@@ -246,6 +257,13 @@ nonisolated struct ScanComparisonSetup: Identifiable, Equatable, Sendable {
         didChoose = true
         laterID = scan.id
         keepValidEarlierScan()
+    }
+
+    /// Chooses the latest two scans of a folder.
+    mutating func chooseFolder(_ location: ScanComparisonLocation) {
+        guard location != later?.location, let latest = laterScans.first(where: { $0.location == location }) else { return }
+        errorMessage = nil
+        chooseLater(latest.id)
     }
 
     mutating func chooseEarlier(_ id: ScanComparisonCandidate.ID?) {

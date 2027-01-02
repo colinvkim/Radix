@@ -237,9 +237,7 @@ struct ContentView: View {
                 }
             case .comparisonSetup:
                 if let setup = appModel.pendingComparisonSetup {
-                    ScanComparisonPickerView(
-                        setup: setup, autosavesCurrentScan: false, isSheet: true, actions: comparisonPickerActions
-                    )
+                    ScanComparisonSheet(setup: setup, actions: comparisonPickerActions)
                 }
             }
         }
@@ -810,7 +808,9 @@ private extension ContentView {
     var comparisonPickerActions: ScanComparisonPickerActions {
         ScanComparisonPickerActions(
             compare: { appModel.confirmComparisonSetup(earlierID: $0) },
+            chooseEarlier: { appModel.chooseEarlierComparisonScan($0) },
             chooseLater: { appModel.chooseLaterComparisonScan($0) },
+            chooseFolder: { appModel.chooseComparisonFolder($0) },
             chooseFiles: { appModel.chooseComparisonSnapshots() },
             addDroppedFiles: { appModel.addComparisonSnapshots($0) },
             remove: { appModel.removeComparisonSnapshot($0) },

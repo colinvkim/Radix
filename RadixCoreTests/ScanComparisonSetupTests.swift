@@ -44,7 +44,7 @@ struct ScanComparisonSetupTests {
         #expect(setup.later?.fileName == "new")
         #expect(setup.earlier?.fileName == "old")
         // A scan without an earlier one can't be the later one.
-        #expect(setup.laterScansByLocation.map(\.location.path) == [Self.home])
+        #expect(setup.folders.map(\.location.path) == [Self.home])
     }
 
     @Test
@@ -286,7 +286,7 @@ struct ScanComparisonSetupTests {
         ])
 
         #expect(setup.chosenNames == ["backup old", "backup new"])
-        #expect(setup.laterScansByLocation.first?.location.path == "/Volumes/Backup")
+        #expect(setup.later?.location.path == "/Volumes/Backup")
     }
 
     @Test
@@ -319,6 +319,54 @@ struct ScanComparisonSetupTests {
 
         setup.addChosenScans([scan("b", day: 2)])
         #expect(setup.errorMessage == nil)
+    }
+
+    // MARK: Folders
+
+    @Test
+    func choosingAFolderStartsWithItsLatestTwoScans() {
+        var setup = ScanComparisonSetup(savedScans: [
+            scan("a", day: 1), scan("b", day: 10), scan("only", root: "/Volumes/Single", day: 40),
+            scan("x", root: "/Volumes/Backup", day: 2), scan("y", root: "/Volumes/Backup", day: 3), scan("z", root: "/Volumes/Backup", day: 4),
+        ])
+        #expect(setup.chosenNames == ["a", "b"])
+        #expect(setup.folders.map(\.title) == ["Backup", "example"])
+
+        setup.chooseFolder(setup.folders[0].location)
+        #expect(setup.chosenNames == ["y", "z"])
+        #expect(setup.folders.map(\.title) == ["Backup", "example"])
+
+        // A folder with one scan is only there while it is chosen, so that there is a way back.
+        setup.addChosenScans([scan("only", root: "/Volumes/Single", day: 40)])
+        #expect(!setup.canCompare)
+        #expect(setup.folders.map(\.title) == ["Backup", "example", "Single"])
+        setup.chooseFolder(setup.folders[1].location)
+        #expect(setup.chosenNames == ["a", "b"])
+    }
+
+    @Test
+    func foldersWithTheSameNameShowTheirPaths() {
+        let setup = ScanComparisonSetup(savedScans: [
+            scan("a1", root: "/a/Photos", day: 1), scan("a2", root: "/a/Photos", day: 2),
+            scan("b1", root: "/b/Photos", day: 1), scan("b2", root: "/b/Photos", day: 2),
+        ])
+        #expect(setup.folders.map(\.title) == ["/a/Photos", "/b/Photos"])
+    }
+
+    @Test
+    func menusAndTheSummarySayWhatIsDifferent() {
+        let id = UUID()
+        let old = scan("old", day: 1, size: 5)
+        let before = scan("before", day: 30, size: 90, id: id, savedAt: 1)
+        let after = scan("after", day: 30, size: 10, id: id, savedAt: 2)
+        let titles = ScanComparisonText.menuTitles(of: [after, before, old])
+        #expect(Set(titles.values).count == 3)
+        #expect(titles[before.id]?.hasSuffix(RadixFormatters.size(90)) == true)
+        #expect(titles[old.id]?.contains("·") == false)
+
+        #expect(ScanComparisonText.change(from: old, to: before) == "\(ScanComparisonText.signedSize(85)) in 29 days")
+        #expect(ScanComparisonText.change(from: before, to: after) == ScanComparisonText.signedSize(-80))
+        #expect(ScanComparisonText.change(from: old, to: scan("same", day: 9, size: 5)) == "Same size")
     }
 
     // MARK: Removing

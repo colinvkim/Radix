@@ -1281,6 +1281,10 @@ final class AppModel: ObservableObject {
         comparisonFlow.updateSetup { $0.chooseLater(id) }
     }
 
+    func chooseComparisonFolder(_ location: ScanComparisonLocation) {
+        comparisonFlow.updateSetup { $0.chooseFolder(location) }
+    }
+
     func chooseEarlierComparisonScan(_ id: ScanComparisonCandidate.ID?) {
         comparisonFlow.updateSetup { $0.chooseEarlier(id) }
     }
