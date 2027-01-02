@@ -117,6 +117,67 @@ struct DiscardPileModelTests {
         #expect(model.nodeIDsInScan.isEmpty)
     }
 
+    /// Marks items in real scans of `archive/photos/beach.jpg` and some files around it.
+    @Test
+    func testTotalCountsNestedMarksFromDifferentScansOnce() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (path, kilobytes) in [
+            ("archive/photos/beach.jpg", 64), ("archive/photos/.secret/key.bin", 128), ("archive/photos/debug.log", 32),
+            ("archive 2/other.bin", 16),
+        ] {
+            let url = root.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(repeating: 1, count: kilobytes * 1_024).write(to: url)
+        }
+        func scan(_ path: String, _ options: ScanOptions = ScanOptions(includeHiddenFiles: true)) async throws -> ScanSnapshot {
+            try await finishedSnapshot(target: ScanTarget(url: root.appending(path: path)), options: options)
+        }
+        func mark(_ path: String, in snapshot: ScanSnapshot) throws -> DiscardPileState.Mark {
+            let node = try #require(snapshot.treeStore.node(id: snapshot.treeStore.root.id + path))
+            return try #require(DiscardPileModel().adding([node], in: snapshot).pile.marks.first)
+        }
+        func total(_ marks: [DiscardPileState.Mark]) -> Int64 {
+            let summary = DiscardPileState(marks: marks).contents.summary
+            #expect(summary.itemCount == marks.count)
+            return summary.totalAllocatedSize
+        }
+        func sum(_ marks: [DiscardPileState.Mark]) -> Int64 { marks.reduce(0) { $0 + $1.node.allocatedSize } }
+
+        let whole = try await scan("")
+        let photos = try await scan("archive/photos")
+        let folder = try mark("/archive", in: whole)
+        let neighbor = try mark("/archive 2", in: whole)
+        let inside = [try mark("/beach.jpg", in: photos), try mark("/.secret", in: photos)]
+        #expect(sum(inside) > 0)
+
+        // A folder's size already has the files in it, whichever was marked first.
+        #expect(total([folder] + inside + [neighbor]) == sum([folder, neighbor]))
+        #expect(total(inside + [neighbor, folder]) == sum([folder, neighbor]))
+        #expect(total(inside + [neighbor]) == sum(inside + [neighbor]))
+
+        // What the folder's scan skipped isn't in its size.
+        let partialFolder = try mark("/archive", in: try await scan("", ScanOptions(exclusionPatterns: ["*.log"])))
+        let skipped = [try mark("/.secret/key.bin", in: photos), try mark("/debug.log", in: photos)]
+        #expect(partialFolder.node.allocatedSize + sum(skipped) == folder.node.allocatedSize)
+        #expect(total([partialFolder, inside[0]] + skipped) == folder.node.allocatedSize)
+    }
+
+    @Test
+    func testFolderPathIndexMatchesWholeNames() {
+        var index = FolderPathIndex<Int>()
+        #expect(!index.contains("/a/b"))
+        index.insert(1, at: "/a/é")
+        index.insert(2, at: "/a")
+        #expect(index.contains("/a/é/c"))
+        #expect(index.contains("/a/é/c", where: { $0 == 1 }))
+        #expect(!index.contains("/a/b/c", where: { $0 == 1 }))
+        #expect(!index.contains("/a"))
+        #expect(!index.contains("/a b/c"))
+        // A combining mark right after the slash forms a single character with it.
+        #expect(index.contains("/a/\u{301}file"))
+    }
+
     private func makePile(_ names: [String]) -> DiscardPileState {
         DiscardPileState(marks: names.map {
             .init(node: makeTestFileNode(id: "/" + $0, name: $0), scannedAt: .distantPast)

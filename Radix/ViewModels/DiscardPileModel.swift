@@ -59,6 +59,7 @@ final class DiscardPileModel {
     ) -> (pile: DiscardPileState, addedNodeIDs: Set<FileNodeRecord.ID>, newNodeIDs: Set<FileNodeRecord.ID>) {
         let tree = snapshot.treeStore
         let matchesTree = snapshot.isComplete && snapshot.source.allowsFileMutation
+        let omissions = DiscardPileState.Omissions(of: snapshot)
         var updated = state.marks
         var matchingIDs = state.matchingNodeIDs(in: snapshot)
         let hasOnlyMatchingMarks = matchingIDs.count == updated.count
@@ -70,7 +71,9 @@ final class DiscardPileModel {
         var addedNodeIDs: Set<FileNodeRecord.ID> = []
         for node in validatedNodes {
             let nodeID = node.id
-            let mark = DiscardPileState.Mark(node: node, treeID: tree.contentID, scannedAt: snapshot.treeReadStartedAt)
+            let mark = DiscardPileState.Mark(
+                node: node, treeID: tree.contentID, scannedAt: snapshot.treeReadStartedAt, omissions: omissions
+            )
             let mayBeMarked = !hasOnlyMatchingMarks || matchingIDs.contains(nodeID)
             if let offset = newOffsets[nodeID] ?? (mayBeMarked ? existingOffsets[nodeID] : nil) {
                 guard !updated[offset].matches(node, treeID: tree.contentID) else { continue }

@@ -9,6 +9,7 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
     case changedAfterConfirmation(path: String)
     case missingScannedIdentity(path: String)
     case currentIdentityUnavailable(path: String, reason: String)
+    case containsHiddenMark(name: String)
     case unsupported
     case directoryRequired
     case packageContentsHidden(settingEnabled: Bool)
@@ -44,6 +45,8 @@ nonisolated enum FileActionError: LocalizedError, Sendable {
             return String(localized: "Radix could not verify the scanned identity for \(path). Rescan the item and try again.", comment: "Safety error shown when a scanned file identity cannot be verified.")
         case .currentIdentityUnavailable(let path, let reason):
             return String(localized: "Radix could not verify the current identity for \(path): \(reason)", comment: "Safety error shown when the current file identity cannot be verified.")
+        case .containsHiddenMark(let name):
+            return String(localized: "The selection contains “\(name)”, which is in the Discard Pile but isn’t shown in this scan. Remove it from the Discard Pile or move it to the Trash from there first.", comment: "Error shown when a folder cannot be moved to the Trash because of a marked item in it, such as a hidden file.")
         case .unsupported:
             return String(localized: "This item does not support that action.", comment: "Error shown when a selected item cannot perform the requested action.")
         case .directoryRequired:
@@ -2322,6 +2325,18 @@ final class AppModel: ObservableObject {
 
     private func validateDirectTrash(_ nodes: [FileNodeRecord]) throws {
         guard !directTrashOverlapsProtectedNodes(nodes) else { throw FileActionError.unsupported }
+        guard !discardPile.isEmpty, let tree = scanCoordinator.fileTreeStore else { return }
+        if let node = discardPile.state.nodes(below: nodes, missingFrom: tree).first(where: mayStillExist) {
+            throw FileActionError.containsHiddenMark(name: node.name)
+        }
+    }
+
+    private func mayStillExist(_ node: FileNodeRecord) -> Bool {
+        switch dependencies.systemActions.verifyTrashIdentity(node) {
+        case .matches, .metadataUnavailable: true
+        case .missingCurrentItem, .mismatch: false
+        case .missingScannedIdentity: dependencies.systemActions.fileExists(node.url)
+        }
     }
 
     private func topLevelTrashNodes(from nodes: [FileNodeRecord]) -> [FileNodeRecord] {

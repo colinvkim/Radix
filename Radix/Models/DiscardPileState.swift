@@ -1,6 +1,28 @@
 import Foundation
 
 struct DiscardPileState: Equatable, Sendable {
+    /// What a scan left out, and so didn't count in the sizes of its folders.
+    final class Omissions: Sendable {
+        private let exclusions: ScanExclusionMatcher
+        private let includesHiddenFiles: Bool
+
+        init?(of snapshot: ScanSnapshot) {
+            guard let options = snapshot.scanOptions,
+                  !options.includeHiddenFiles || !options.exclusionPatterns.isEmpty else { return nil }
+            exclusions = ScanExclusionMatcher(
+                patterns: options.exclusionPatterns,
+                rootPath: options.exclusionRootPath ?? snapshot.target.url.path
+            )
+            includesHiddenFiles = options.includeHiddenFiles
+        }
+
+        func contain(_ node: FileNodeRecord, below folderPath: String) -> Bool {
+            exclusions.excludesKnownNormalizedPathOrAncestor(
+                node.id, below: folderPath, isDirectory: node.isDirectory, includeHiddenFiles: includesHiddenFiles
+            )
+        }
+    }
+
     struct Mark: Equatable, Sendable {
         enum IdentityComparison {
             case same
@@ -12,11 +34,20 @@ struct DiscardPileState: Equatable, Sendable {
         let unidentifiedTreeID: UUID?
         /// Changes after this time may be missing from the scan that recorded `node`.
         let scannedAt: Date
+        private let omissions: Omissions?
 
-        init(node: FileNodeRecord, treeID: UUID? = nil, scannedAt: Date) {
+        init(node: FileNodeRecord, treeID: UUID? = nil, scannedAt: Date, omissions: Omissions? = nil) {
             self.node = node
             unidentifiedTreeID = node.fileIdentity == nil ? treeID : nil
             self.scannedAt = scannedAt
+            self.omissions = omissions
+        }
+
+        var isFolder: Bool { node.isDirectory && !node.isSymbolicLink }
+
+        /// Whether the size of this folder includes an item below it.
+        func counts(_ other: FileNodeRecord) -> Bool {
+            omissions?.contain(other, below: node.id) != true
         }
 
         static func == (lhs: Self, rhs: Self) -> Bool {
@@ -90,7 +121,7 @@ struct DiscardPileState: Equatable, Sendable {
     var contents: DiscardPileSnapshot {
         if let contents = cache.contents { return contents }
         let nodes = marks.map(\.node)
-        let contents = DiscardPileSnapshot(nodes: nodes, summary: DiscardPileSummary(nodes: nodes))
+        let contents = DiscardPileSnapshot(nodes: nodes, summary: DiscardPileSummary(marks: marks))
         cache.contents = contents
         return contents
     }
@@ -112,6 +143,17 @@ struct DiscardPileState: Equatable, Sendable {
         return nodeIDs
     }
 
+    /// The marked items below some folders that a tree doesn't have, such as hidden files.
+    func nodes(
+        below folders: [FileNodeRecord], missingFrom tree: FileTreeStore
+    ) -> some Sequence<FileNodeRecord> {
+        var index = FolderPathIndex<Void>()
+        for folder in folders where folder.isDirectory && !folder.isSymbolicLink { index.insert((), at: folder.id) }
+        return (index.isEmpty ? [] : marks).lazy.map(\.node).filter { [index] node in
+            index.contains(node.id) && tree.node(id: node.id) == nil
+        }
+    }
+
     func removing(_ nodeIDs: Set<FileNodeRecord.ID>) -> DiscardPileState {
         var marks = marks
         if nodeIDs.count == 1, let nodeID = nodeIDs.first {
@@ -128,11 +170,17 @@ struct DiscardPileState: Equatable, Sendable {
 
 struct DiscardPileSummary: Equatable, Sendable {
     let itemCount: Int
+    /// Without what is already part of another marked folder. Items marked in different
+    /// scans can be inside each other.
     let totalAllocatedSize: Int64
 
-    init(nodes: [FileNodeRecord]) {
-        self.itemCount = nodes.count
-        self.totalAllocatedSize = nodes.reduce(into: Int64(0)) { total, node in
+    init(marks: [DiscardPileState.Mark]) {
+        itemCount = marks.count
+        var folders = FolderPathIndex<DiscardPileState.Mark>()
+        for mark in marks where mark.isFolder { folders.insert(mark, at: mark.node.id) }
+        totalAllocatedSize = marks.reduce(into: Int64(0)) { total, mark in
+            let node = mark.node
+            if !folders.isEmpty, folders.contains(node.id, where: { $0.counts(node) }) { return }
             total = ScanIntegerMath.addingClamped(total, node.allocatedSize)
         }
     }

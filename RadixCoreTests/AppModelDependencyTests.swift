@@ -1608,6 +1608,66 @@ struct AppModelDependencyTests {
         #expect(model.lastErrorMessage == "This item does not support that action.")
     }
 
+    /// A mark stays in the pile when a later scan doesn't show its file.
+    @Test(arguments: ["hidden", "summarized"])
+    func testTrashRejectsFolderWithMarkMissingFromTheScan(reason: String) async throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folderURL = directory.appending(path: "folder")
+        let markedURL = folderURL.appending(path: reason == "hidden" ? ".marked" : "deep/below/marked")
+        for url in [markedURL, folderURL.appending(path: "other"), directory.appending(path: "folder 2/other")] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data([1]).write(to: url)
+        }
+        let recorder = AppModelActionRecorder()
+        var actions = AppSystemActions.inert
+        actions.fileExists = { FileManager.default.fileExists(atPath: $0.path) }
+        actions.verifyTrashIdentity = SystemIntegration.verifyTrashIdentity
+        actions.moveToTrash = {
+            recorder.movedToTrashURLs.append($0.url)
+            return TrashMoveOutcome(.matches)
+        }
+        let model = AppModel(dependencies: makeDependencies(systemActions: actions))
+        func show(_ options: ScanOptions) async throws -> ScanSnapshot {
+            let snapshot = try await finishedSnapshot(target: ScanTarget(url: directory), options: options)
+            model.scanState.restoreCompletedSnapshot(snapshot)
+            model.navigation.reconcileAfterSnapshotApplied(snapshot)
+            return snapshot
+        }
+        let full = try await show(ScanOptions(includeHiddenFiles: true, autoSummarizeDirectories: false))
+        #expect(model.addNodesToDiscardPile([try #require(full.treeStore.node(id: markedURL.path))]))
+        let marks = model.discardPile.state
+
+        let partial = try await show(reason == "hidden" ? ScanOptions() : ScanOptions(
+            autoSummarizeMinFileCount: 1, autoSummarizeMaxAverageFileSize: 1 << 30, autoSummarizeMinDepthForSummarization: 1
+        ))
+        #expect(partial.treeStore.node(id: markedURL.path) == nil)
+        let folder = try #require(partial.treeStore.node(id: folderURL.path))
+        let neighbor = try #require(partial.treeStore.node(id: folderURL.path + " 2"))
+
+        #expect(!model.requestMoveNodesToTrash([folder]))
+        #expect(model.pendingTrashSelection == nil)
+        #expect(model.lastErrorMessage == FileActionError.containsHiddenMark(name: markedURL.lastPathComponent).errorDescription)
+        #expect(model.requestMoveNodesToTrash([neighbor]))
+        model.cancelPendingTrash()
+
+        // Marked again while the confirmation is open.
+        model.discardPile.clear()
+        #expect(model.requestMoveNodesToTrash([folder]))
+        model.discardPile.replace(marks)
+        model.confirmPendingCleanup(.moveToTrash)
+        #expect(!model.trashFlow.isMovingFiles)
+        #expect(recorder.movedToTrashURLs.isEmpty)
+
+        // Another file in its place isn't marked, and neither is a missing one.
+        try FileManager.default.removeItem(at: markedURL)
+        #expect(model.requestMoveNodesToTrash([folder]))
+        model.cancelPendingTrash()
+        try Data([2]).write(to: markedURL)
+        #expect(model.requestMoveNodesToTrash([folder]))
+        #expect(model.discardPile.state == marks)
+    }
+
     @Test
     func testPendingTrashRejectsNewDiscardPileDescendantBeforeConfirm() {
         let recorder = AppModelActionRecorder()

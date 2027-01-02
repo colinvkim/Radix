@@ -33015,6 +33015,53 @@
         }
       }
     },
+    "The selection contains “%@”, which is in the Discard Pile but isn’t shown in this scan. Remove it from the Discard Pile or move it to the Trash from there first." : {
+      "comment" : "Error shown when a folder cannot be moved to the Trash because of a marked item in it, such as a hidden file.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Auswahl enthält „%@“. Dieses Objekt ist in der Löschliste, wird in diesem Scan aber nicht angezeigt. Entfernen Sie es zuerst aus der Löschliste oder bewegen Sie es von dort in den Papierkorb."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La selección contiene “%@”, que está en la pila de descarte pero no aparece en este análisis. Primero quítalo de la pila de descarte o muévelo a la papelera desde allí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sélection contient « %@ », qui se trouve dans la pile de suppression mais n’apparaît pas dans cette analyse. Retirez-le d’abord de la pile de suppression ou placez-le dans la corbeille à partir de celle-ci."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La selezione contiene “%@”, che è nell’elenco di eliminazione ma non è visibile in questa scansione. Prima rimuovilo dall’elenco di eliminazione oppure spostalo nel Cestino da lì."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択した項目には、削除候補に追加済みの“%@”が含まれていますが、このスキャンには表示されていません。先に削除候補から外すか、削除候補からゴミ箱に入れてください。"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Выбранное содержит «%@». Этот объект есть в списке на удаление, но не показан в этом сканировании. Сначала удалите его из списка или переместите в Корзину оттуда."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所选内容包含“%@”。该项目在待处理列表中，但未显示在此扫描中。请先将其从待处理列表中移除，或从待处理列表中将其移到废纸篓。"
+          }
+        }
+      }
+    },
     "The snapshot folder “%@” is unavailable. Reconnect the drive or choose another folder in Settings." : {
       "comment" : "Autosave failed because the selected destination folder is unavailable.",
       "localizations" : {

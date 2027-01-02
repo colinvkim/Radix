@@ -5036,7 +5036,7 @@ private func warningSemantics(_ warnings: [ScanWarning]) -> Set<String> {
     Set(warnings.map { "\($0.path)|\($0.category.rawValue)|\($0.message)" })
 }
 
-private func finishedSnapshot(
+func finishedSnapshot(
     target: ScanTarget,
     options: ScanOptions,
     engine: ScanEngine = ScanEngine()
