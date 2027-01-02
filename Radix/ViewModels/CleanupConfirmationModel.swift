@@ -250,6 +250,7 @@ final class CleanupConfirmationModel {
             let scanDates = Dictionary(uniqueKeysWithValues: marks.map { ($0.node.id, $0.scannedAt) })
             var checked: [(node: FileNodeRecord, resolvedURL: URL)] = []
             for (node, resolvedURL) in operations {
+                try Task.checkCancellation()
                 do {
                     let inspection = try inspectContents(resolvedURL)
                     newestChanges[node.id] = inspection.newestChange

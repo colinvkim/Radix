@@ -96,6 +96,37 @@ struct CleanupConfirmationModelTests {
     }
 
     @Test
+    func testCancelledPreparationStopsReadingFiles() async throws {
+        let inspected = OSAllocatedUnfairLock(initialState: 0)
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        var actions = AppSystemActions.inert
+        actions.inspectContents = { _ in
+            inspected.withLock { $0 += 1 }
+            gate.wait()
+            return .init(newestChange: .init(timespec()), usesLocalClock: true, movedWhileRead: false)
+        }
+        let model = CleanupConfirmationModel(systemActions: actions)
+        let marks = (1...3).map { index in
+            DiscardPileState.Mark(
+                node: makeTestFileNode(id: "/scan/\(index)", name: "\(index)", fileIdentity: file.fileIdentity), scannedAt: .now
+            )
+        }
+        let preparation = Task {
+            try await model.prepare(
+                marks: marks, action: .deletePermanently, trashSafetyPolicy: .live(), canAsk: { true }
+            )
+        }
+        try await waitUntil("the first file is read") { inspected.withLock { $0 } == 1 }
+        model.cancelPreparation()
+        for _ in marks { gate.signal() }
+
+        await #expect(throws: CancellationError.self) { try await preparation.value }
+        #expect(inspected.withLock { $0 } == 1)
+        #expect(model.selection == nil)
+    }
+
+    @Test
     func testWarnsOnlyAboutCloudStorage() {
         let model = CleanupConfirmationModel(systemActions: .inert)
         #expect(!model.warnAboutCloudStorage(for: .addToDiscardPile([file]), nodes: [file]))
