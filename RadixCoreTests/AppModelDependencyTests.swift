@@ -4121,8 +4121,10 @@ struct AppModelDependencyTests {
             ))
         model.compareScanSnapshots()
         try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 3 }
-        #expect(model.pendingComparisonSetup?.earlier?.snapshotID == fixture.snapshots[1].id)
+        #expect(model.pendingComparisonSetup?.earlier == nil)
+        #expect(model.pendingComparisonSetup?.later == nil)
 
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[2]), as: .later)
         model.confirmComparisonSetup(earlierID: .snapshotFile(at: fixture.urls[0]))
         try await waitUntil("comparison built") { model.scanComparison != nil }
         #expect(model.scanComparison?.before.id == fixture.snapshots[0].id)
@@ -4145,6 +4147,7 @@ struct AppModelDependencyTests {
             ))
         model.compareScanSnapshots()
         try await waitUntil("snapshot is listed") { model.pendingComparisonSetup?.isLoading == false }
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[1]), as: .later)
 
         model.chooseComparisonSnapshots()
         try await waitUntil("the panel is open") { await panel.isWaiting }
@@ -4172,7 +4175,9 @@ struct AppModelDependencyTests {
                 scanArchiveService: archiveService
             ))
         model.compareScanSnapshots()
-        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.canCompare == true }
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 2 }
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[0]), as: .earlier)
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[1]), as: .later)
         let earlier = try #require(model.pendingComparisonSetup?.earlier)
         #expect(earlier.overview == nil)
 
@@ -4266,7 +4271,9 @@ struct AppModelDependencyTests {
                 scanArchiveService: fixture.makeService(replacingImports: [fixture.urls[0]: other])
             ))
         model.compareScanSnapshots()
-        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.canCompare == true }
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 2 }
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[0]), as: .earlier)
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[1]), as: .later)
 
         model.confirmComparisonSetup()
         try await waitUntil("the file is refused") { model.lastErrorMessage != nil }
@@ -4286,7 +4293,9 @@ struct AppModelDependencyTests {
         model.comparisonFlow.setScanComparison(
             try await ScanComparisonService().compare(before: fixture.snapshots[0], after: fixture.snapshots[1]))
         model.compareScanSnapshots()
-        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.canCompare == true }
+        try await waitUntil("snapshots are listed") { model.pendingComparisonSetup?.scans.count == 2 }
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[0]), as: .earlier)
+        model.chooseComparisonScan(.snapshotFile(at: fixture.urls[1]), as: .later)
         model.confirmComparisonSetup()
         try await waitUntil("the files are read") { await imports.isWaiting }
         #expect(model.scanComparison != nil)

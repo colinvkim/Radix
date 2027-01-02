@@ -4,9 +4,10 @@ import SwiftUI
 
 struct ScanComparisonPickerActions {
     let compare: (_ earlierID: ScanComparisonCandidate.ID) -> Void
-    let chooseEarlier: (ScanComparisonCandidate.ID) -> Void
     let chooseLater: (ScanComparisonCandidate.ID) -> Void
-    let chooseFolder: (ScanComparisonLocation) -> Void
+    /// Only when nothing is on screen.
+    let choose: (ScanComparisonCandidate.ID, ScanComparisonSetup.Slot) -> Void
+    let chooseFile: (ScanComparisonSetup.Slot) -> Void
     let chooseFiles: () -> Void
     let addDroppedFiles: ([URL]) -> Void
     let remove: (ScanComparisonCandidate.ID) -> Void
@@ -182,7 +183,7 @@ struct ScanComparisonPickerView: View {
             highlightedID = nil
             isOtherHighlighted = false
         }
-        .loadsComparisonOverviews(earlier: highlighted, later: setup.later, using: actions.loadOverview)
+        .loadsComparisonOverviews(of: highlighted == nil ? [] : [highlighted, setup.later], using: actions.loadOverview)
     }
 
     // MARK: Maps

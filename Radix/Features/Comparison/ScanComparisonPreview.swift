@@ -69,12 +69,12 @@ struct ScanComparisonSetupNote: View {
 
 extension View {
     /// Reads the maps of snapshots that were saved without one. That reads a whole file, so it
-    /// isn't done for a scan that the pointer only passes, or while no maps show.
+    /// isn't done for a scan that the pointer only passes.
     func loadsComparisonOverviews(
-        earlier: ScanComparisonCandidate?, later: ScanComparisonCandidate?,
+        of scans: [ScanComparisonCandidate?],
         using load: @escaping (ScanComparisonCandidate.ID) async -> Void
     ) -> some View {
-        let missing = earlier == nil ? [] : [earlier, later].compactMap { $0 }.filter { $0.overview == nil }.map(\.id)
+        let missing = scans.compactMap { $0 }.filter { $0.overview == nil }.map(\.id)
         return task(id: missing) {
             guard !missing.isEmpty, (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             for id in missing where !Task.isCancelled { await load(id) }

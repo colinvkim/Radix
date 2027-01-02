@@ -1281,8 +1281,8 @@ final class AppModel: ObservableObject {
         comparisonFlow.updateSetup { $0.chooseLater(id) }
     }
 
-    func chooseComparisonFolder(_ location: ScanComparisonLocation) {
-        comparisonFlow.updateSetup { $0.chooseFolder(location) }
+    func chooseComparisonScan(_ id: ScanComparisonCandidate.ID, as slot: ScanComparisonSetup.Slot) {
+        comparisonFlow.updateSetup { $0.choose(id, as: slot) }
     }
 
     func chooseEarlierComparisonScan(_ id: ScanComparisonCandidate.ID?) {
@@ -1290,7 +1290,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Asks for snapshot files and adds them to the comparison setup.
-    func chooseComparisonSnapshots() {
+    func chooseComparisonSnapshots(as slot: ScanComparisonSetup.Slot? = nil) {
         guard let setupID = pendingComparisonSetup?.id else { return }
 
         comparisonPanelTask?.cancel()
@@ -1312,12 +1312,12 @@ final class AppModel: ObservableObject {
                   self.pendingComparisonSetup?.id == setupID else {
                 return
             }
-            self.addComparisonSnapshots(urls)
+            self.addComparisonSnapshots(urls, as: slot)
         }
     }
 
     /// Adds files to the comparison setup and chooses them, or says why that isn't possible.
-    func addComparisonSnapshots(_ urls: [URL]) {
+    func addComparisonSnapshots(_ urls: [URL], as slot: ScanComparisonSetup.Slot? = nil) {
         guard !urls.isEmpty else { return }
         let snapshotURLs = urls.filter { $0.pathExtension.lowercased() == ScanArchiveService.fileExtension }
         guard !snapshotURLs.isEmpty else {
@@ -1334,7 +1334,7 @@ final class AppModel: ObservableObject {
         loadComparisonSnapshots { snapshotURLs } onLoaded: { [weak self] setupID, scans, failure in
             self?.comparisonFlow.updateSetup(id: setupID) { setup in
                 self?.dependencies.savedSnapshots.record(scans.filter(setup.accepts).compactMap(\.fileURL))
-                setup.addChosenScans(scans, choice: choice)
+                setup.addChosenScans(scans, choice: choice, as: slot)
                 if let failure { setup.errorMessage = failure }
             }
         }

@@ -5,6 +5,7 @@ import Testing
 
 struct ScanComparisonSetupTests {
     private static let home = "/Users/example"
+    private static let homeLocation = ScanComparisonLocation(path: home, kind: .folder)
 
     // MARK: Defaults
 
@@ -36,15 +37,18 @@ struct ScanComparisonSetupTests {
     }
 
     @Test
-    func savedScansStartWithALocationThatHasTwo() {
-        let setup = ScanComparisonSetup(savedScans: [
-            scan("only", root: "/Volumes/Backup", day: 30), scan("old", day: 1), scan("new", day: 20),
-        ])
+    func nothingIsChosenWhenNoFolderIsOnScreen() {
+        var setup = ScanComparisonSetup()
+        #expect(setup.scans.isEmpty)
 
-        #expect(setup.later?.fileName == "new")
-        #expect(setup.earlier?.fileName == "old")
-        // A scan without an earlier one can't be the later one.
-        #expect(setup.folders.map(\.location.path) == [Self.home])
+        setup.addKnownScans([scan("only", root: "/Applications", day: 30)])
+        #expect(setup.chosenNames.isEmpty)
+
+        setup.addKnownScans([scan("old", day: 1), scan("new", day: 20)])
+        #expect(setup.chosenNames.isEmpty)
+        #expect(!setup.canCompare)
+        #expect(setup.folders.map(\.title) == ["Applications", "example"])
+        #expect(setup.folders.map { $0.scans.map(\.fileName) } == [["only"], ["new", "old"]])
     }
 
     @Test
@@ -102,7 +106,7 @@ struct ScanComparisonSetupTests {
         let original = scan(names.original, day: 30, size: 90, id: id, savedAt: 100)
         let cleaned = scan(names.cleaned, day: 30, size: 10, id: id, savedAt: 200)
         for scans in [[original, cleaned], [cleaned, original]] {
-            let setup = ScanComparisonSetup(savedScans: scans)
+            let setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: scans)
             #expect(setup.chosenNames == [names.original, names.cleaned])
         }
         #expect(original.isBeforeCleanup(of: cleaned))
@@ -121,7 +125,7 @@ struct ScanComparisonSetupTests {
         let versions = [90, 50, 10].enumerated().map { index, size in
             scan("v\(index)", day: 10, size: Int64(size), id: id, savedAt: Double(index))
         }
-        var setup = ScanComparisonSetup(savedScans: versions)
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: versions)
         #expect(setup.chosenNames == ["v1", "v2"])
         setup.chooseAgain(before: versions[0], after: versions[2])
         #expect(setup.chosenNames == ["v0", "v2"])
@@ -134,14 +138,14 @@ struct ScanComparisonSetupTests {
         #expect(first.isSameScan(as: scan("copy", day: 1, id: id, digest: "x")))
         // A renamed file changes neither the size nor the counts.
         #expect(!first.isSameScan(as: scan("renamed", day: 1, id: id, digest: "y")))
-        #expect(ScanComparisonSetup(savedScans: [first, scan("renamed", day: 1, id: id, digest: "y")]).canCompare)
+        #expect(ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [first, scan("renamed", day: 1, id: id, digest: "y")]).canCompare)
     }
 
     @Test
     func manyLocationsAreFast() {
         let scans = (0..<3_000).map { scan("\($0)", root: "/folder\($0)", day: Double($0)) }
         let duration = ContinuousClock().measure {
-            #expect(!ScanComparisonSetup(savedScans: scans).canCompare)
+            #expect(ScanComparisonSetup(savedScans: scans).folders.count == 3_000)
         }
         #expect(duration < .seconds(1))
     }
@@ -150,7 +154,7 @@ struct ScanComparisonSetupTests {
 
     @Test
     func choosingALaterScanKeepsTheEarlierOneWhilePossible() {
-        var setup = ScanComparisonSetup(savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)])
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)])
         let ids = ids(in: setup)
         setup.chooseEarlier(ids["a"])
         #expect(setup.earlier?.fileName == "a")
@@ -166,7 +170,7 @@ struct ScanComparisonSetupTests {
 
     @Test
     func onlyAnOlderScanOfTheSameLocationCanBeTheEarlierOne() {
-        var setup = ScanComparisonSetup(savedScans: [
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [
             scan("a", day: 1), scan("b", day: 10), scan("c", day: 20), scan("other", root: "/Volumes/Backup", day: 5),
         ])
         let ids = ids(in: setup)
@@ -245,7 +249,7 @@ struct ScanComparisonSetupTests {
     @Test
     func choosingAgainStartsFromTheScansOnScreen() {
         let known = [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)]
-        var setup = ScanComparisonSetup()
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation)
         setup.addKnownScans(known)
         setup.chooseAgain(before: known[0], after: known[1])
         #expect(setup.chosenNames == ["a", "b"])
@@ -271,7 +275,7 @@ struct ScanComparisonSetupTests {
 
     @Test
     func addedNewerScanBecomesTheLaterOne() {
-        var setup = ScanComparisonSetup(savedScans: [scan("a", day: 1), scan("b", day: 10)])
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [scan("a", day: 1), scan("b", day: 10)])
         setup.addChosenScans([scan("c", day: 20)])
 
         // The scan that was the later one is what the new scan is compared with.
@@ -324,24 +328,80 @@ struct ScanComparisonSetupTests {
     // MARK: Folders
 
     @Test
-    func choosingAFolderStartsWithItsLatestTwoScans() {
+    func bothScansCanBeChosenFromAnyFolder() {
         var setup = ScanComparisonSetup(savedScans: [
-            scan("a", day: 1), scan("b", day: 10), scan("only", root: "/Volumes/Single", day: 40),
-            scan("x", root: "/Volumes/Backup", day: 2), scan("y", root: "/Volumes/Backup", day: 3), scan("z", root: "/Volumes/Backup", day: 4),
+            scan("a", day: 1), scan("b", day: 10), scan("c", day: 20), scan("only", root: "/Applications", day: 30),
         ])
-        #expect(setup.chosenNames == ["a", "b"])
-        #expect(setup.folders.map(\.title) == ["Backup", "example"])
-
-        setup.chooseFolder(setup.folders[0].location)
-        #expect(setup.chosenNames == ["y", "z"])
-        #expect(setup.folders.map(\.title) == ["Backup", "example"])
-
-        // A folder with one scan is only there while it is chosen, so that there is a way back.
-        setup.addChosenScans([scan("only", root: "/Volumes/Single", day: 40)])
+        let ids = ids(in: setup)
+        setup.choose(ids["b"]!, as: .earlier)
+        #expect(setup.earlier?.fileName == "b")
+        #expect(setup.later == nil)
         #expect(!setup.canCompare)
-        #expect(setup.folders.map(\.title) == ["Backup", "example", "Single"])
-        setup.chooseFolder(setup.folders[1].location)
+
+        setup.choose(ids["c"]!, as: .later)
+        #expect(setup.chosenNames == ["b", "c"])
+        #expect(setup.canCompare)
+
+        // The older one is always the earlier one, whichever menu it was chosen in.
+        setup.choose(ids["a"]!, as: .later)
         #expect(setup.chosenNames == ["a", "b"])
+        setup.choose(ids["c"]!, as: .earlier)
+        #expect(setup.chosenNames == ["b", "c"])
+
+        // Two folders can't be compared, so the other side is empty again.
+        setup.choose(ids["only"]!, as: .later)
+        #expect(setup.earlier == nil)
+        #expect(setup.later?.fileName == "only")
+
+        // Scans that are found later don't change it.
+        setup.addKnownScans([scan("older", root: "/Applications", day: 2)])
+        #expect(setup.chosenNames == ["only"])
+    }
+
+    @Test
+    func addedSnapshotsFillTheEmptySides() {
+        var setup = ScanComparisonSetup(savedScans: [scan("listed", day: 5)])
+        setup.addChosenScans([scan("b", day: 10)])
+        #expect(setup.earlier?.fileName == "b")
+        #expect(setup.later == nil)
+
+        setup.addChosenScans([scan("b", day: 10)])
+        #expect(setup.errorMessage != nil)
+        setup.addChosenScans([scan("a", day: 1)])
+        #expect(setup.chosenNames == ["a", "b"])
+        #expect(setup.errorMessage == nil)
+
+        setup.addChosenScans([scan("c", day: 20)])
+        #expect(setup.chosenNames == ["a", "c"])
+        setup.addChosenScans([scan("x", root: "/Applications", day: 3)])
+        #expect(setup.chosenNames == ["x"])
+    }
+
+    @Test
+    func aFileGoesToTheSideItWasPickedFor() {
+        var setup = ScanComparisonSetup()
+        setup.addChosenScans([scan("b", day: 10)], as: .later)
+        #expect(setup.earlier == nil)
+        #expect(setup.later?.fileName == "b")
+
+        // The same scan on both sides says why that isn't possible.
+        setup.addChosenScans([scan("b", day: 10)], as: .earlier)
+        #expect(setup.later?.fileName == "b")
+        #expect(setup.errorMessage != nil)
+
+        setup.addChosenScans([scan("a", day: 1)], as: .earlier)
+        #expect(setup.chosenNames == ["a", "b"])
+        setup.addChosenScans([scan("c", day: 20)], as: .later)
+        #expect(setup.chosenNames == ["a", "c"])
+    }
+
+    @Test
+    func removingAChosenScanLeavesItsSideEmpty() {
+        var setup = ScanComparisonSetup()
+        setup.addChosenScans([scan("a", day: 1), scan("b", day: 10)])
+        setup.remove(ids(in: setup)["b"]!)
+        #expect(setup.earlier?.fileName == "a")
+        #expect(setup.later == nil)
     }
 
     @Test
@@ -373,7 +433,7 @@ struct ScanComparisonSetupTests {
 
     @Test
     func removingTheEarlierScanChoosesTheOneAfterIt() {
-        var setup = ScanComparisonSetup(savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20), scan("d", day: 30)])
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20), scan("d", day: 30)])
         let ids = ids(in: setup)
         setup.chooseEarlier(ids["b"])
 
@@ -388,7 +448,7 @@ struct ScanComparisonSetupTests {
 
     @Test
     func removingTheLaterScanStartsOver() {
-        var setup = ScanComparisonSetup(savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)])
+        var setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [scan("a", day: 1), scan("b", day: 10), scan("c", day: 20)])
         setup.remove(ids(in: setup)["c"]!)
 
         #expect(setup.chosenNames == ["a", "b"])
@@ -418,7 +478,7 @@ struct ScanComparisonSetupTests {
         )
 
         func note(before: ScanOptions?, after: ScanOptions?) -> String? {
-            let setup = ScanComparisonSetup(savedScans: [
+            let setup = ScanComparisonSetup(fixedLocation: Self.homeLocation, savedScans: [
                 scan("a", day: 1, options: before), scan("b", day: 10, options: after),
             ])
             #expect(setup.canCompare)

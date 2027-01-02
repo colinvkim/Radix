@@ -11,20 +11,19 @@ struct ScanComparisonSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            Text("Compare Scans")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, 20)
 
-            if let earlier = setup.earlier, let later = setup.later {
-                maps(earlier: earlier, later: later)
+            maps
 
-                Text(ScanComparisonText.change(from: earlier, to: later))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-                    .padding(.top, 18)
-            } else {
-                emptyMessage
-                    .frame(maxWidth: .infinity, minHeight: 210)
-            }
+            summary
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .multilineTextAlignment(.center)
+                .padding(.top, 18)
 
             ScanComparisonSetupNote(setup: setup, earlier: setup.earlier)
                 .padding(.top, 10)
@@ -43,51 +42,29 @@ struct ScanComparisonSheet: View {
         } isTargeted: {
             isDropTargeted = $0
         }
-        .loadsComparisonOverviews(earlier: setup.earlier, later: setup.later, using: actions.loadOverview)
+        .loadsComparisonOverviews(of: [setup.earlier, setup.later], using: actions.loadOverview)
     }
 
-    private var header: some View {
-        HStack {
-            Text("Compare Scans")
-                .font(.headline)
-                .accessibilityAddTraits(.isHeader)
-
-            Spacer(minLength: 20)
-
-            let folders = setup.folders
-            if folders.count > 1, let later = setup.later {
-                Picker("Folder", selection: Binding(get: { later.location }, set: { actions.chooseFolder($0) })) {
-                    ForEach(folders) { folder in
-                        Text(folder.title).tag(folder.location)
-                    }
-                }
-                .frame(maxWidth: 300, alignment: .trailing)
-                .fixedSize(horizontal: folders.allSatisfy { $0.title.count < 30 }, vertical: true)
-                .help(later.location.path)
-            } else if let later = setup.later {
-                Text(later.displayName)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .help(later.location.path)
-            }
+    private var summary: Text {
+        if let scans = setup.chosenScans {
+            Text(ScanComparisonText.change(from: scans.before, to: scans.after))
+        } else {
+            Text("Choose two snapshots of the same folder.")
         }
-        // The same with and without the menu.
-        .frame(height: 24)
     }
 
     // MARK: Scans
 
-    private func maps(earlier: ScanComparisonCandidate, later: ScanComparisonCandidate) -> some View {
-        let style = ScanMapOverviewStyle(later: later.overview, rootPath: later.location.path)
-        let titles = ScanComparisonText.menuTitles(of: setup.scans.filter { $0.location == later.location })
+    private var maps: some View {
+        let latest = setup.later ?? setup.earlier
+        let style = ScanMapOverviewStyle(later: latest?.overview, rootPath: latest?.location.path ?? "/")
+        let folders = setup.folders
+        let titles = folders.reduce(into: [:]) { titles, folder in
+            titles.merge(ScanComparisonText.menuTitles(of: folder.scans)) { title, _ in title }
+        }
 
         return HStack(spacing: 20) {
-            map(of: earlier, style: style) {
-                menu(Text("Earlier Scan"), scans: setup.earlierScans, titles: titles, selection: earlier.id) {
-                    actions.chooseEarlier($0)
-                }
-            }
+            map(of: setup.earlier, as: .earlier, style: style, folders: folders, titles: titles)
 
             Image(systemName: "arrow.right")
                 .font(.title2.weight(.medium))
@@ -95,80 +72,78 @@ struct ScanComparisonSheet: View {
                 .padding(.bottom, 58)
                 .accessibilityHidden(true)
 
-            map(of: later, style: style) {
-                menu(
-                    Text("Later Scan"), scans: setup.laterScans.filter { $0.location == later.location },
-                    titles: titles, selection: later.id
-                ) {
-                    actions.chooseLater($0)
-                }
-            }
+            map(of: setup.later, as: .later, style: style, folders: folders, titles: titles)
         }
     }
 
     private func map(
-        of scan: ScanComparisonCandidate, style: ScanMapOverviewStyle, @ViewBuilder menu: () -> some View
+        of scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot, style: ScanMapOverviewStyle,
+        folders: [ScanComparisonSetup.Folder], titles: [ScanComparisonCandidate.ID: String]
     ) -> some View {
         VStack(spacing: 0) {
-            ScanComparisonPreview(overview: scan.overview, style: style, size: Self.mapSize)
+            ScanComparisonPreview(overview: scan?.overview, style: style, size: Self.mapSize)
                 .padding(.bottom, 12)
 
-            menu()
+            menu(for: scan, as: slot, folders: folders, titles: titles)
 
-            Text(RadixFormatters.size(scan.totalAllocatedSize))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .padding(.top, 5)
+            Group {
+                if let scan {
+                    Text(verbatim: "\(scan.displayName) · \(RadixFormatters.size(scan.totalAllocatedSize))")
+                        .help(scan.location.path)
+                } else {
+                    // Keeps the height.
+                    Text(verbatim: " ")
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.top, 5)
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
     }
 
     private func menu(
-        _ label: Text, scans: [ScanComparisonCandidate], titles: [ScanComparisonCandidate.ID: String],
-        selection: ScanComparisonCandidate.ID, choose: @escaping (ScanComparisonCandidate.ID) -> Void
+        for scan: ScanComparisonCandidate?, as slot: ScanComparisonSetup.Slot,
+        folders: [ScanComparisonSetup.Folder], titles: [ScanComparisonCandidate.ID: String]
     ) -> some View {
-        Picker(selection: Binding(get: { selection }, set: choose)) {
-            ForEach(scans) { scan in
-                Text(titles[scan.id] ?? "").tag(scan.id)
-            }
-        } label: {
-            label
-        }
-        .labelsHidden()
-        .fixedSize()
-        .help(scans.first { $0.id == selection }?.fileURL?.path ?? "")
-    }
+        let other = slot == .earlier ? setup.later : setup.earlier
+        let title = scan.flatMap { titles[$0.id] }.map { Text($0) } ?? Text("Choose Snapshot")
 
-    // MARK: Nothing to choose
-
-    @ViewBuilder
-    private var emptyMessage: some View {
-        if setup.isLoading {
-            ProgressView()
-                .controlSize(.small)
-                .accessibilityLabel(Text("Looking for Snapshots"))
-        } else {
-            ContentUnavailableView {
-                ScanComparisonEmptyTitle(title: setup.later == nil ? Text("No Snapshots Yet") : Text("One More Snapshot Needed"))
-            } description: {
-                if let later = setup.later {
-                    Text("Add another snapshot of “\(later.displayName)”, or drag it here.")
-                } else {
-                    Text("Add two snapshots of the same folder, or drag them here.")
+        return Menu {
+            Picker(selection: Binding(get: { scan?.id }, set: { if let id = $0 { actions.choose(id, slot) } })) {
+                ForEach(folders) { folder in
+                    Section(folder.title) {
+                        ForEach(folder.scans) { scan in
+                            Text(titles[scan.id] ?? "")
+                                .tag(Optional(scan.id))
+                                .selectionDisabled(scan.id == other?.id)
+                        }
+                    }
                 }
-            } actions: {
-                Button("Add Snapshots…", action: actions.chooseFiles)
+            } label: {
+                EmptyView()
             }
+            .pickerStyle(.inline)
+
+            Divider()
+
+            Button("Other Snapshot…") { actions.chooseFile(slot) }
+        } label: {
+            title
         }
+        .fixedSize()
+        .help(scan?.fileURL?.path ?? "")
+        .accessibilityLabel(slot == .earlier ? Text("Earlier Scan") : Text("Later Scan"))
+        .accessibilityValue(title)
     }
 
     private var buttons: some View {
         HStack {
-            if setup.canCompare {
-                Button("Add Snapshots…", action: actions.chooseFiles)
-            }
             Spacer()
             Button("Cancel", role: .cancel, action: actions.cancel)
                 .keyboardShortcut(.cancelAction)

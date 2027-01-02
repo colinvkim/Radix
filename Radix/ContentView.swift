@@ -808,9 +808,9 @@ private extension ContentView {
     var comparisonPickerActions: ScanComparisonPickerActions {
         ScanComparisonPickerActions(
             compare: { appModel.confirmComparisonSetup(earlierID: $0) },
-            chooseEarlier: { appModel.chooseEarlierComparisonScan($0) },
             chooseLater: { appModel.chooseLaterComparisonScan($0) },
-            chooseFolder: { appModel.chooseComparisonFolder($0) },
+            choose: { appModel.chooseComparisonScan($0, as: $1) },
+            chooseFile: { appModel.chooseComparisonSnapshots(as: $0) },
             chooseFiles: { appModel.chooseComparisonSnapshots() },
             addDroppedFiles: { appModel.addComparisonSnapshots($0) },
             remove: { appModel.removeComparisonSnapshot($0) },

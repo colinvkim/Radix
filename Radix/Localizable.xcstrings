@@ -141,94 +141,94 @@
         }
       }
     },
-    "Add another snapshot of “%@”, or drag it here." : {
+    "Choose Snapshot" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Fügen Sie einen weiteren Snapshot von „%@“ hinzu oder ziehen Sie ihn hierher."
+            "value" : "Snapshot auswählen"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Añade otra instantánea de «%@» o arrástrala aquí."
+            "value" : "Elegir instantánea"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ajoutez un autre instantané de « %@ » ou faites-le glisser ici."
+            "value" : "Choisir un instantané"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aggiungi un’altra istantanea di “%@” o trascinala qui."
+            "value" : "Scegli istantanea"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「%@」の別のスナップショットを追加するか、ここにドラッグしてください。"
+            "value" : "スナップショットを選択"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Добавьте ещё один снимок «%@» или перетащите его сюда."
+            "value" : "Выбрать снимок"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加“%@”的另一个快照，或将其拖到此处。"
+            "value" : "选择快照"
           }
         }
       }
     },
-    "Add Snapshots…" : {
+    "Choose two snapshots of the same folder." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Snapshots hinzufügen …"
+            "value" : "Wählen Sie zwei Snapshots desselben Ordners aus."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Añadir instantáneas…"
+            "value" : "Elige dos instantáneas de la misma carpeta."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ajouter des instantanés…"
+            "value" : "Choisissez deux instantanés du même dossier."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Aggiungi istantanee…"
+            "value" : "Scegli due istantanee della stessa cartella."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "スナップショットを追加…"
+            "value" : "同じフォルダのスナップショットを2つ選択してください。"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Добавить снимки…"
+            "value" : "Выберите два снимка одной папки."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加快照…"
+            "value" : "选择同一文件夹的两个快照。"
           }
         }
       }
@@ -460,52 +460,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无快照"
-          }
-        }
-      }
-    },
-    "One More Snapshot Needed" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein weiterer Snapshot wird benötigt"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Se necesita otra instantánea"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un autre instantané est nécessaire"
-          }
-        },
-        "it" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Serve un’altra istantanea"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "スナップショットがもう1つ必要です"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Нужен ещё один снимок"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "还需要一个快照"
           }
         }
       }
