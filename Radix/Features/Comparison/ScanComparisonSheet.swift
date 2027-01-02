@@ -9,7 +9,7 @@ struct ScanComparisonSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("Compare Scans")
+            Text("Compare Snapshots")
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,13 +118,13 @@ struct ScanComparisonSheet: View {
 
             Divider()
 
-            Button("Other Snapshot…") { actions.chooseFiles(slot) }
+            Button("Choose File…") { actions.chooseFiles(slot) }
         } label: {
             title
         }
         .fixedSize()
         .help(scan?.fileURL?.path ?? "")
-        .accessibilityLabel(slot == .earlier ? Text("Earlier Scan") : Text("Later Scan"))
+        .accessibilityLabel(slot == .earlier ? Text("Earlier Snapshot") : Text("Later Snapshot"))
         .accessibilityValue(title)
     }
 
