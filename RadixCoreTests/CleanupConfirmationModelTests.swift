@@ -55,28 +55,43 @@ struct CleanupConfirmationModelTests {
 
     @Test
     func testCancelledPreparationDoesNotAskOrEndTheNextOne() async throws {
-        let started = OSAllocatedUnfairLock(initialState: 0)
-        let gate = DispatchSemaphore(value: 0)
+        let started = OSAllocatedUnfairLock(initialState: Set<String>())
+        let gates = ["first": DispatchSemaphore(value: 0), "second": DispatchSemaphore(value: 0)]
+        defer { gates.values.forEach { $0.signal() } }
         var actions = AppSystemActions.inert
-        actions.verifyTrashIdentity = { _ in
-            started.withLock { $0 += 1 }
-            gate.wait()
-            return .matches
+        // The last step of a check, so a cancelled one still returns a result.
+        actions.inspectContents = { url in
+            started.withLock { _ = $0.insert(url.lastPathComponent) }
+            gates[url.lastPathComponent]?.wait()
+            return .init(newestChange: .init(timespec()), usesLocalClock: true, movedWhileRead: false)
         }
         let model = CleanupConfirmationModel(systemActions: actions)
-        let first = Task { try await prepare(model) }
-        try await waitUntil("the first check starts") { started.withLock { $0 } == 1 }
+        func prepare(_ name: String) -> Task<Void, any Error> {
+            let node = makeTestFileNode(id: "/scan/" + name, name: name, fileIdentity: file.fileIdentity)
+            return Task {
+                try await model.prepare(
+                    marks: [.init(node: node, scannedAt: .now)], action: .deletePermanently,
+                    trashSafetyPolicy: .live(), canAsk: { true }
+                )
+            }
+        }
+
+        let first = prepare("first")
+        try await waitUntil("the first check starts") { started.withLock { $0.contains("first") } }
         model.cancelPreparation()
         #expect(!model.isPreparing)
-        let second = Task { try await prepare(model) }
-        try await waitUntil("the second check starts") { started.withLock { $0 } == 2 }
+        // Its check may only start once the first one makes room for it.
+        let second = prepare("second")
+        try await waitUntil("the second preparation starts") { model.isPreparing }
 
-        gate.signal()
-        gate.signal()
-        // The first one can end either way, depending on when it notices.
-        _ = await first.result
+        gates["first"]?.signal()
+        try await first.value
+        #expect(model.selection == nil)
+        #expect(model.isPreparing)
+
+        gates["second"]?.signal()
         try await second.value
-        #expect(model.discardPileSelection?.nodes == [file])
+        #expect(model.discardPileSelection?.nodes.map(\.name) == ["second"])
         #expect(!model.isPreparing)
     }
 
